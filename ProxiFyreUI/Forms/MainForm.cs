@@ -191,6 +191,7 @@ namespace ProxiFyreUI.Forms
                 return;
 
             var validation = _workspace.Validate();
+            var dnsProxyIndex = DnsProxyRuleIndex(configuration);
             for (var index = 0; index < configuration.Proxies.Count; index++)
             {
                 var rule = configuration.Proxies[index];
@@ -210,7 +211,8 @@ namespace ProxiFyreUI.Forms
                 // A null entry has no flag to toggle; validation reports it on the row.
                 if (rule == null)
                     row.Cells[enabledColumn.Index].ReadOnly = true;
-                ApplyRoutingRowState(row, rule, validation, index, index < configuration.Proxies.Count - 1);
+                ApplyRoutingRowState(row, rule, validation, index, index < configuration.Proxies.Count - 1,
+                    index == dnsProxyIndex);
             }
 
             if (selectIndex >= 0 && selectIndex < routingGrid.Rows.Count)
@@ -218,6 +220,12 @@ namespace ProxiFyreUI.Forms
                 routingGrid.ClearSelection();
                 routingGrid.Rows[selectIndex].Selected = true;
                 routingGrid.CurrentCell = routingGrid.Rows[selectIndex].Cells[orderColumn.Index];
+            }
+            else if (routingGrid.CurrentCell != null && routingGrid.CurrentCell.ColumnIndex == enabledColumn.Index)
+            {
+                // The grid puts the current cell in the first column, the Enabled check box, where
+                // Space would silently toggle the rule. Keep the row, move off the check box.
+                routingGrid.CurrentCell = routingGrid.Rows[routingGrid.CurrentCell.RowIndex].Cells[orderColumn.Index];
             }
             UpdateRoutingButtons();
             RefreshDnsProxyChoices();
@@ -227,11 +235,18 @@ namespace ProxiFyreUI.Forms
         /// Shows a rule's validation issues and its enabled state on its row: disabled rules in
         /// gray, rules with issues highlighted. A disabled catch-all that is not last also gets the
         /// rule editor's warning, which the validator does not report because disabled rules
-        /// shadow nothing at startup.
+        /// shadow nothing at startup. The Enabled check box is brought in line with the rule, and
+        /// the DNS proxy rule's check box explains why it cannot be cleared.
         /// </summary>
         private void ApplyRoutingRowState(DataGridViewRow row, ProxyRule rule, ValidationResult validation, int index,
-            bool hasLaterRules)
+            bool hasLaterRules, bool isDnsProxy)
         {
+            var enabledCell = row.Cells[enabledColumn.Index];
+            var enabled = rule != null && rule.Enabled;
+            if (!(enabledCell.Value is bool shown) || shown != enabled)
+                enabledCell.Value = enabled;
+            enabledCell.ToolTipText = enabled && isDnsProxy ? ProxyRuleEditorForm.DisabledDnsProxyMessage : string.Empty;
+
             var messages = validation.Issues
                 .Where(issue => issue.ProxyRuleIndex == index)
                 .Select(issue => issue.Message)
@@ -274,19 +289,47 @@ namespace ProxiFyreUI.Forms
             }
 
             var validation = _workspace.Validate();
+            var dnsProxyIndex = DnsProxyRuleIndex(configuration);
             var previous = _suppressChanges;
             _suppressChanges = true;
             try
             {
                 for (var index = 0; index < configuration.Proxies.Count; index++)
                     ApplyRoutingRowState(routingGrid.Rows[index], configuration.Proxies[index], validation, index,
-                        index < configuration.Proxies.Count - 1);
+                        index < configuration.Proxies.Count - 1, index == dnsProxyIndex);
             }
             finally
             {
                 _suppressChanges = previous;
             }
             RefreshDnsProxyChoices();
+        }
+
+        /// <summary>
+        /// The index of the rule DNS Proxy mode routes through (the first rule with dns.proxyId,
+        /// as validation and the service resolve it), or -1 when DNS does not use a rule.
+        /// </summary>
+        private static int DnsProxyRuleIndex(ProxiFyreConfiguration configuration)
+        {
+            return DnsConfiguration.FindProxyRuleIndex(configuration?.Proxies,
+                DnsConfiguration.GetReferencedProxyId(configuration?.Dns));
+        }
+
+        /// <summary>
+        /// Puts the Enabled check boxes back in line with the rules after a change that was not
+        /// applied, then shows <paramref name="message"/> if given. Deferred for the same reason
+        /// as <see cref="RefreshRoutingRowStates"/>: the check box cell is still in use.
+        /// </summary>
+        private void RestoreRoutingRowStatesLater(string message = null)
+        {
+            BeginInvoke(new Action(() =>
+            {
+                // Leave the check box cell's edit state first, so the restored value is shown.
+                routingGrid.EndEdit();
+                RefreshRoutingRowStates();
+                if (message != null)
+                    MessageBox.Show(this, message, "Proxy rule", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }));
         }
 
         /// <summary>
@@ -588,8 +631,7 @@ namespace ProxiFyreUI.Forms
             var configuration = _workspace.Configuration;
             // The editor does not change the rule's id, so whether DNS uses the rule is fixed
             // while it is open.
-            var isDnsProxy = DnsConfiguration.FindProxyRuleIndex(configuration.Proxies,
-                DnsConfiguration.GetReferencedProxyId(configuration.Dns)) == index;
+            var isDnsProxy = DnsProxyRuleIndex(configuration) == index;
             using (var editor = new ProxyRuleEditorForm(configuration.Proxies[index], index,
                 configuration.Proxies.Skip(index + 1), isDnsProxy))
             {
@@ -684,20 +726,28 @@ namespace ProxiFyreUI.Forms
 
         private void RoutingGrid_CellValueChanged(object sender, DataGridViewCellEventArgs e)
         {
-            if (_suppressChanges || ConfigurationMutationBlocked || e.RowIndex < 0 ||
-                e.ColumnIndex != enabledColumn.Index)
-                return;
-            if (!(routingGrid.Rows[e.RowIndex].Tag is int index))
+            if (_suppressChanges || e.RowIndex < 0 || e.ColumnIndex != enabledColumn.Index)
                 return;
             var configuration = _workspace.Configuration;
-            if (configuration?.Proxies == null || index < 0 || index >= configuration.Proxies.Count)
+            var index = routingGrid.Rows[e.RowIndex].Tag is int tag ? tag : -1;
+            var rule = configuration?.Proxies != null && index >= 0 && index < configuration.Proxies.Count
+                ? configuration.Proxies[index]
+                : null;
+            // The check box has already changed; when the rule cannot follow it, change it back.
+            if (ConfigurationMutationBlocked || rule == null)
+            {
+                RestoreRoutingRowStatesLater();
                 return;
-            var rule = configuration.Proxies[index];
-            if (rule == null)
-                return;
+            }
             var enabled = routingGrid.Rows[e.RowIndex].Cells[enabledColumn.Index].Value is bool value && value;
             if (rule.Enabled == enabled)
                 return;
+            // Same rule as the editor: DNS_PROXY_DISABLED would stop the service from starting.
+            if (!enabled && DnsProxyRuleIndex(configuration) == index)
+            {
+                RestoreRoutingRowStatesLater(ProxyRuleEditorForm.DisabledDnsProxyMessage);
+                return;
+            }
             rule.Enabled = enabled;
             MarkConfigurationChanged();
             // Not RefreshRoutingGrid: this event can be raised from inside the check box cell's

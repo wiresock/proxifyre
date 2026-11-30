@@ -80,6 +80,15 @@ namespace ProxiFyre.Configuration
         [DefaultValue(true)]
         public bool Enabled { get; set; }
 
+        /// <summary>
+        /// The JSON text of an "enabled" flag that could not be read as one true or false value
+        /// (for example <c>"enabled":1</c>, or two keys differing only in case), or null. Such a
+        /// flag is ignored, so <see cref="Enabled"/> stays true as in releases before the flag
+        /// existed; the validator reports it, and it is not written back when saving.
+        /// </summary>
+        [JsonIgnore]
+        public string IgnoredEnabledFlag { get; set; }
+
         [JsonProperty("appNames")]
         public List<string> AppNames { get; set; }
 

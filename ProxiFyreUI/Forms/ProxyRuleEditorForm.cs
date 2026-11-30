@@ -242,7 +242,8 @@ namespace ProxiFyreUI.Forms
             if (_isDnsProxy && !enabledCheckBox.Checked)
             {
                 errorProvider.SetError(enabledCheckBox, DisabledDnsProxyMessage);
-                warnings.Add("Error: " + DisabledDnsProxyMessage);
+                // First, so the reason OK is unavailable is not cut off by the fixed-size label.
+                warnings.Insert(0, "Error: " + DisabledDnsProxyMessage);
                 blocking = true;
             }
 

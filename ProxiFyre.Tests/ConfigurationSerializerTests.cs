@@ -3,6 +3,7 @@ using NUnit.Framework;
 using ProxiFyre.Configuration;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace ProxiFyre.Tests
 {
@@ -85,16 +86,16 @@ namespace ProxiFyre.Tests
             Assert.That(JObject.Parse(_serializer.Serialize(configuration))["proxies"][0]["enabled"], Is.Null);
         }
 
-        [TestCase(@"""Enabled"":false,""enabled"":true", "'Enabled', 'enabled'")]
-        [TestCase(@"""enabled"":null,""ENABLED"":false", "'enabled', 'ENABLED'")]
-        public void EnabledKeysDifferingOnlyInCaseAreRejected(string flags, string names)
+        [TestCase(@"""Enabled"":false,""enabled"":true", @"""Enabled"":false, ""enabled"":true")]
+        [TestCase(@"""enabled"":null,""ENABLED"":false", @"""enabled"":null, ""ENABLED"":false")]
+        public void EnabledKeysDifferingOnlyInCaseAreIgnoredAndTheRuleStaysEnabled(string flags, string ignored)
         {
+            // Earlier releases ignored these keys, so such a configuration must keep loading.
             var json = @"{""proxies"":[{""appNames"":[""a""],""socks5ProxyEndpoint"":""127.0.0.1:1080""},{" + flags +
                        @",""appNames"":[""b""],""socks5ProxyEndpoint"":""127.0.0.1:1081""}]}";
 
-            var exception = Assert.Throws<ConfigurationFormatException>(() => _serializer.Deserialize(json));
-            StringAssert.Contains("Proxy rule 2", exception.Message);
-            StringAssert.Contains(names, exception.Message);
+            var configuration = _serializer.Deserialize(json);
+            AssertEnabledFlagIgnored(configuration, 1, ignored);
         }
 
         [TestCase(@"""""")]
@@ -105,13 +106,36 @@ namespace ProxiFyre.Tests
         [TestCase("1.5")]
         [TestCase("[]")]
         [TestCase("{}")]
-        public void NonBooleanEnabledValuesAreRejectedWithTheRuleAndPropertyNamed(string value)
+        public void NonBooleanEnabledValuesAreIgnoredAndTheRuleStaysEnabled(string value)
         {
+            // Earlier releases ignored "enabled", so such a configuration must keep loading.
             var json = @"{""proxies"":[{""appNames"":[""a""],""socks5ProxyEndpoint"":""127.0.0.1:1080""},{""enabled"":" + value +
                        @",""appNames"":[""b""],""socks5ProxyEndpoint"":""127.0.0.1:1081""}]}";
 
-            var exception = Assert.Throws<ConfigurationFormatException>(() => _serializer.Deserialize(json));
-            StringAssert.Contains("Proxy rule 2 'enabled'", exception.Message);
+            var configuration = _serializer.Deserialize(json);
+            AssertEnabledFlagIgnored(configuration, 1, @"""enabled"":" + value);
+        }
+
+        private void AssertEnabledFlagIgnored(ProxiFyreConfiguration configuration, int index, string ignored)
+        {
+            var rule = configuration.Proxies[index];
+            Assert.That(rule.Enabled, Is.True);
+            Assert.That(rule.IgnoredEnabledFlag, Is.EqualTo(ignored));
+            Assert.That(rule.ExtensionData.Keys, Has.None.EqualTo("enabled").IgnoreCase);
+            Assert.That(configuration.Proxies.Where((other, position) => position != index)
+                .All(other => other.IgnoredEnabledFlag == null), Is.True);
+
+            var issue = new ConfigurationValidator().Validate(configuration).Issues
+                .SingleOrDefault(item => item.Code == "ENABLED_FLAG_IGNORED");
+            Assert.That(issue, Is.Not.Null);
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            Assert.That(issue.Path, Is.EqualTo("proxies[" + index + "].enabled"));
+            Assert.That(issue.ProxyRuleIndex, Is.EqualTo(index));
+
+            // Not written back: the saved rule is plainly enabled.
+            var saved = JObject.Parse(_serializer.Serialize(configuration))["proxies"][index];
+            Assert.That(((JObject)saved).Properties().Any(p => string.Equals(p.Name, "enabled",
+                System.StringComparison.OrdinalIgnoreCase)), Is.False);
         }
 
         [TestCase(@"""false""", false)]
@@ -138,9 +162,9 @@ namespace ProxiFyre.Tests
                 @"{""proxies"":[{""ENABLED"":false,""appNames"":[""browser""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]}");
             Assert.That(configuration.Proxies[0].Enabled, Is.False);
 
-            var exception = Assert.Throws<ConfigurationFormatException>(() => _serializer.Deserialize(
-                @"{""proxies"":[{""Enabled"":""no"",""appNames"":[""browser""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]}"));
-            StringAssert.Contains("Proxy rule 1 'Enabled'", exception.Message);
+            var ignored = _serializer.Deserialize(
+                @"{""proxies"":[{""Enabled"":""no"",""appNames"":[""browser""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]}");
+            AssertEnabledFlagIgnored(ignored, 0, @"""Enabled"":""no""");
         }
 
         [Test]

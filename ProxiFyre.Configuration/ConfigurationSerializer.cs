@@ -1,6 +1,7 @@
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -74,7 +75,7 @@ namespace ProxiFyre.Configuration
                     "The configuration is not a valid JSON object.", ex);
             }
 
-            PrepareKeysEarlierReleasesIgnored(root);
+            var ignoredEnabledFlags = PrepareKeysEarlierReleasesIgnored(root);
 
             ProxiFyreConfiguration configuration;
             try
@@ -99,6 +100,15 @@ namespace ProxiFyre.Configuration
             if (configuration.ExtensionData == null)
                 configuration.ExtensionData = new System.Collections.Generic.Dictionary<string, JToken>(StringComparer.Ordinal);
 
+            foreach (var ignored in ignoredEnabledFlags)
+            {
+                if (configuration.Proxies != null && ignored.Key < configuration.Proxies.Count &&
+                    configuration.Proxies[ignored.Key] != null)
+                {
+                    configuration.Proxies[ignored.Key].IgnoredEnabledFlag = ignored.Value;
+                }
+            }
+
             return configuration;
         }
 
@@ -109,11 +119,13 @@ namespace ProxiFyre.Configuration
         /// configuration still loads. A "dns" value that is not an object, or a DNS setting that
         /// is an object or array, is a configuration error that names the property. So are two
         /// "id" (or "dns") keys that differ only in case: earlier releases kept both, and reading
-        /// one would silently discard the other. The same applies to a rule's "enabled" flag,
-        /// which must also be a boolean (or "true"/"false"); see PrepareEnabledFlag.
+        /// one would silently discard the other. A rule's "enabled" flag that is not a single
+        /// boolean (or "true"/"false") is removed so the rule stays enabled, as earlier releases
+        /// ran it; see PrepareEnabledFlag. Returns those flags' JSON text by rule index.
         /// </summary>
-        private static void PrepareKeysEarlierReleasesIgnored(JObject root)
+        private static Dictionary<int, string> PrepareKeysEarlierReleasesIgnored(JObject root)
         {
+            var ignoredEnabledFlags = new Dictionary<int, string>();
             RejectCaseVariants(root, "dns", "The configuration");
             foreach (var proxies in PropertiesNamed(root, "proxies"))
             {
@@ -126,15 +138,15 @@ namespace ProxiFyre.Configuration
                     if (rule == null)
                         continue;
                     RejectCaseVariants(rule, "id", "Proxy rule " + (index + 1));
-                    RejectCaseVariants(rule, "enabled", "Proxy rule " + (index + 1));
                     foreach (var id in PropertiesNamed(rule, "id"))
                     {
                         if (id.Value.Type == JTokenType.Object || id.Value.Type == JTokenType.Array)
                             id.Value = new JValue(id.Value.ToString(Formatting.None));
                     }
 
-                    foreach (var enabled in PropertiesNamed(rule, "enabled"))
-                        PrepareEnabledFlag(enabled, "Proxy rule " + (index + 1));
+                    var ignored = PrepareEnabledFlag(PropertiesNamed(rule, "enabled"));
+                    if (ignored != null)
+                        ignoredEnabledFlags[index] = ignored;
                 }
             }
 
@@ -161,36 +173,50 @@ namespace ProxiFyre.Configuration
                     }
                 }
             }
+
+            return ignoredEnabledFlags;
         }
 
         /// <summary>
         /// An explicit null means the same as an omitted flag: the rule is enabled. The strings
         /// "true" and "false" (any letter case, surrounding white space ignored) are accepted and
-        /// stored as booleans, as for the other boolean settings. Any other value, including
-        /// numbers, is rejected instead of being coerced, so a typo cannot silently enable or
-        /// disable a rule.
+        /// stored as booleans, as for the other boolean settings. Any other value, such as a
+        /// number or "yes", is not coerced, so a typo cannot silently disable a rule. Neither is
+        /// more than one key differing only in case, since reading one would discard the other.
+        /// Such flags are removed, which leaves the rule enabled as earlier releases ran it, and
+        /// their JSON text is returned so the validator can report them (ENABLED_FLAG_IGNORED);
+        /// a configuration that loaded before keeps loading. Returns null when nothing was ignored.
         /// </summary>
-        private static void PrepareEnabledFlag(JProperty enabled, string owner)
+        private static string PrepareEnabledFlag(JProperty[] variants)
         {
-            switch (enabled.Value.Type)
+            if (variants.Length == 1)
             {
-                case JTokenType.Null:
-                    enabled.Remove();
-                    return;
-                case JTokenType.Boolean:
-                    return;
-                case JTokenType.String:
-                    bool parsed;
-                    if (bool.TryParse((string)enabled.Value, out parsed))
-                    {
-                        enabled.Value = new JValue(parsed);
-                        return;
-                    }
-                    break;
+                var enabled = variants[0];
+                switch (enabled.Value.Type)
+                {
+                    case JTokenType.Null:
+                        enabled.Remove();
+                        return null;
+                    case JTokenType.Boolean:
+                        return null;
+                    case JTokenType.String:
+                        bool parsed;
+                        if (bool.TryParse((string)enabled.Value, out parsed))
+                        {
+                            enabled.Value = new JValue(parsed);
+                            return null;
+                        }
+                        break;
+                }
             }
 
-            throw new ConfigurationFormatException(
-                owner + " '" + enabled.Name + "' property must be true or false, or be removed to keep the rule enabled.");
+            if (variants.Length == 0)
+                return null;
+
+            var text = string.Join(", ", variants.Select(property => property.ToString(Formatting.None)));
+            foreach (var property in variants)
+                property.Remove();
+            return text;
         }
 
         private static void RejectCaseVariants(JObject parent, string name, string owner)

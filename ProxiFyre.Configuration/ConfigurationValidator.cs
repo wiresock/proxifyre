@@ -130,6 +130,17 @@ namespace ProxiFyre.Configuration
         {
             var prefix = index.HasValue ? RulePath(index.Value) : "proxy";
 
+            if (rule.IgnoredEnabledFlag != null)
+            {
+                issues.Add(Warning(
+                    "ENABLED_FLAG_IGNORED",
+                    "The rule's enabled flag (" + rule.IgnoredEnabledFlag + ") is not a single true or false value, so " +
+                    "it is ignored and the rule stays enabled. Set \"enabled\" to true or false; saving from the GUI " +
+                    "removes the ignored value.",
+                    prefix + ".enabled",
+                    index));
+            }
+
             ProxyEndpoint endpoint;
             EndpointParseError endpointError;
             if (!EndpointParser.TryParse(rule.Socks5ProxyEndpoint, out endpoint, out endpointError))
