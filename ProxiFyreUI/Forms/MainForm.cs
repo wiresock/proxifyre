@@ -194,8 +194,9 @@ namespace ProxiFyreUI.Forms
             for (var index = 0; index < configuration.Proxies.Count; index++)
             {
                 var rule = configuration.Proxies[index];
+                // A null entry is not a rule that runs; validation reports it on the row.
                 var rowIndex = routingGrid.Rows.Add(
-                    rule == null || rule.Enabled,
+                    rule != null && rule.Enabled,
                     index + 1,
                     FormatApplications(rule?.AppNames),
                     rule?.Socks5ProxyEndpoint ?? string.Empty,
@@ -209,7 +210,7 @@ namespace ProxiFyreUI.Forms
                 // A null entry has no flag to toggle; validation reports it on the row.
                 if (rule == null)
                     row.Cells[enabledColumn.Index].ReadOnly = true;
-                ApplyRoutingRowState(row, rule, validation, index);
+                ApplyRoutingRowState(row, rule, validation, index, index < configuration.Proxies.Count - 1);
             }
 
             if (selectIndex >= 0 && selectIndex < routingGrid.Rows.Count)
@@ -224,15 +225,23 @@ namespace ProxiFyreUI.Forms
 
         /// <summary>
         /// Shows a rule's validation issues and its enabled state on its row: disabled rules in
-        /// gray, rules with issues highlighted.
+        /// gray, rules with issues highlighted. A disabled catch-all that is not last also gets the
+        /// rule editor's warning, which the validator does not report because disabled rules
+        /// shadow nothing at startup.
         /// </summary>
-        private void ApplyRoutingRowState(DataGridViewRow row, ProxyRule rule, ValidationResult validation, int index)
+        private void ApplyRoutingRowState(DataGridViewRow row, ProxyRule rule, ValidationResult validation, int index,
+            bool hasLaterRules)
         {
-            var warnings = validation.Issues
+            var messages = validation.Issues
                 .Where(issue => issue.ProxyRuleIndex == index)
                 .Select(issue => issue.Message)
-                .Distinct()
-                .ToArray();
+                .ToList();
+            if (rule != null && !rule.Enabled && hasLaterRules && rule.AppNames != null &&
+                rule.AppNames.Contains(string.Empty))
+            {
+                messages.Add(ProxyRuleEditorForm.DisabledCatchAllNotLastMessage);
+            }
+            var warnings = messages.Distinct().ToArray();
             row.Cells[warningsColumn.Index].Value = string.Join("; ", warnings);
             row.DefaultCellStyle.ForeColor = rule != null && !rule.Enabled ? SystemColors.GrayText : Color.Empty;
             row.DefaultCellStyle.BackColor = warnings.Length > 0 ? Color.FromArgb(255, 249, 222) : Color.Empty;
@@ -270,7 +279,8 @@ namespace ProxiFyreUI.Forms
             try
             {
                 for (var index = 0; index < configuration.Proxies.Count; index++)
-                    ApplyRoutingRowState(routingGrid.Rows[index], configuration.Proxies[index], validation, index);
+                    ApplyRoutingRowState(routingGrid.Rows[index], configuration.Proxies[index], validation, index,
+                        index < configuration.Proxies.Count - 1);
             }
             finally
             {
@@ -555,7 +565,7 @@ namespace ProxiFyreUI.Forms
                 return;
             var configuration = _workspace.Configuration;
             var count = configuration.Proxies.Count;
-            using (var editor = new ProxyRuleEditorForm(null, count, null))
+            using (var editor = new ProxyRuleEditorForm(null, count, null, false))
             {
                 editor.Text = "Add proxy rule";
                 if (ShowConfigurationDialog(editor) != DialogResult.OK)
@@ -576,8 +586,12 @@ namespace ProxiFyreUI.Forms
             if (index < 0 || _workspace.Configuration?.Proxies == null)
                 return;
             var configuration = _workspace.Configuration;
+            // The editor does not change the rule's id, so whether DNS uses the rule is fixed
+            // while it is open.
+            var isDnsProxy = DnsConfiguration.FindProxyRuleIndex(configuration.Proxies,
+                DnsConfiguration.GetReferencedProxyId(configuration.Dns)) == index;
             using (var editor = new ProxyRuleEditorForm(configuration.Proxies[index], index,
-                configuration.Proxies.Skip(index + 1)))
+                configuration.Proxies.Skip(index + 1), isDnsProxy))
             {
                 editor.Text = "Edit proxy rule";
                 if (ShowConfigurationDialog(editor) != DialogResult.OK)

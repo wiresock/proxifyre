@@ -73,9 +73,10 @@ namespace ProxiFyre.Configuration
         /// <summary>
         /// When false, the engine skips this rule at startup and leaves it in the configuration
         /// so it can be turned back on later. Omitted or missing means true, so existing
-        /// configurations keep their current behavior.
+        /// configurations keep their current behavior. Like the other properties without an
+        /// explicit Order, it is written in declaration order, after "id".
         /// </summary>
-        [JsonProperty("enabled", DefaultValueHandling = DefaultValueHandling.IgnoreAndPopulate, Order = -1)]
+        [JsonProperty("enabled", DefaultValueHandling = DefaultValueHandling.IgnoreAndPopulate)]
         [DefaultValue(true)]
         public bool Enabled { get; set; }
 

@@ -60,11 +60,13 @@ namespace ProxiFyre.Configuration
                 ValidateSingleRule(rule, index, issues);
             }
 
-            if (configuration.Proxies.All(rule => rule != null && !rule.Enabled))
+            // A null entry is not an enabled rule either (PROXY_NULL reports it); a list of only
+            // null entries gets no warning because it has no rule to enable.
+            if (configuration.Proxies.Any(rule => rule != null) && !configuration.Proxies.Any(IsEnabled))
             {
                 issues.Add(Warning(
                     "PROXIES_ALL_DISABLED",
-                    "Every proxy rule is disabled, so no application traffic is proxied. Enable at least one rule.",
+                    "No proxy rule is enabled, so no application traffic is proxied. Enable at least one rule.",
                     "proxies"));
             }
 
@@ -669,7 +671,8 @@ namespace ProxiFyre.Configuration
                     "DNS is never switched to another proxy automatically.",
                     "dns.proxyId",
                     ruleIndex));
-                return;
+                // Keep checking the rest of the DNS settings, so that re-enabling the rule does
+                // not reveal further errors that were present all along.
             }
 
             ProxyProtocolSelection protocols;

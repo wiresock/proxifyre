@@ -76,7 +76,7 @@ namespace ProxiFyre.Tests
             {
                 new InputDialog("Test", "Value:"),
                 new ProcessPickerForm(),
-                new ProxyRuleEditorForm(null, 0, null)
+                new ProxyRuleEditorForm(null, 0, null, false)
             };
             foreach (var form in forms)
             {

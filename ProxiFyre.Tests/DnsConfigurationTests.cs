@@ -197,6 +197,18 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void DisabledDnsProxyStillReportsItsOtherDnsErrors()
+        {
+            var configuration = TwoProxyConfiguration();
+            configuration.Proxies[1].Enabled = false;
+            configuration.Proxies[1].SupportedProtocols = new List<string> { "TCP" };
+
+            var result = _validator.Validate(configuration);
+            HasError(result, "DNS_PROXY_DISABLED", "dns.proxyId");
+            HasError(result, "DNS_PROXY_PROTOCOLS_UNSUPPORTED", "dns.proxyId");
+        }
+
+        [Test]
         public void DisabledDnsProxyIsAcceptedInDirectMode()
         {
             var configuration = TwoProxyConfiguration();

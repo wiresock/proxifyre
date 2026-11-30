@@ -1,5 +1,7 @@
 using NUnit.Framework;
 using ProxiFyreUI.Forms;
+using System.Threading;
+using System.Windows.Forms;
 
 namespace ProxiFyre.Tests
 {
@@ -31,6 +33,33 @@ namespace ProxiFyre.Tests
         {
             Assert.That(ProxyRuleEditorForm.CatchAllOrderingWarning(true, false, true, true), Is.Null);
             Assert.That(ProxyRuleEditorForm.CatchAllOrderingWarning(false, false, true, true), Is.Null);
+        }
+
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void DisablingTheDnsProxyRuleIsBlockedInTheEditor()
+        {
+            var disabled = TestModels.ValidRule();
+            disabled.Enabled = false;
+            using (var dnsProxy = new ProxyRuleEditorForm(disabled, 0, null, true))
+            using (var otherRule = new ProxyRuleEditorForm(disabled, 0, null, false))
+            using (var enabledDnsProxy = new ProxyRuleEditorForm(TestModels.ValidRule(), 0, null, true))
+            {
+                Assert.That(Find<Button>(dnsProxy, "okButton").Enabled, Is.False);
+                Assert.That(Find<Label>(dnsProxy, "validationLabel").Text,
+                    Does.Contain(ProxyRuleEditorForm.DisabledDnsProxyMessage));
+                Assert.That(Find<Label>(otherRule, "validationLabel").Text,
+                    Does.Not.Contain(ProxyRuleEditorForm.DisabledDnsProxyMessage));
+                Assert.That(Find<Label>(enabledDnsProxy, "validationLabel").Text,
+                    Does.Not.Contain(ProxyRuleEditorForm.DisabledDnsProxyMessage));
+            }
+        }
+
+        private static T Find<T>(Form form, string name) where T : Control
+        {
+            var matches = form.Controls.Find(name, true);
+            Assert.That(matches.Length, Is.EqualTo(1), name);
+            return (T)matches[0];
         }
     }
 }

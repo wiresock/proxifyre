@@ -315,6 +315,23 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void AllDisabledWarningTreatsNullEntriesAsNotEnabled()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].Enabled = false;
+            configuration.Proxies.Insert(0, null);
+
+            var result = _validator.Validate(configuration);
+            HasIssue(result, "PROXY_NULL", ValidationSeverity.Error);
+            HasIssue(result, "PROXIES_ALL_DISABLED", ValidationSeverity.Warning);
+
+            // Only null entries: PROXY_NULL alone, since there is no rule to enable.
+            var onlyNull = TestModels.ValidConfiguration();
+            onlyNull.Proxies[0] = null;
+            NoIssueWithPrefix(_validator.Validate(onlyNull), "PROXIES_ALL_DISABLED");
+        }
+
+        [Test]
         public void DisabledRulesAreStillValidated()
         {
             var configuration = TestModels.ValidConfiguration();

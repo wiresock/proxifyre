@@ -17,6 +17,7 @@ namespace ProxiFyreUI.Forms
         private readonly int _ruleIndex;
         private readonly bool _hasLaterRules;
         private readonly bool _hasEnabledLaterRules;
+        private readonly bool _isDnsProxy;
         private bool _initializing;
         private bool _confirmedInvalidCertificate;
         private string[] _unsupportedProtocols = new string[0];
@@ -25,9 +26,13 @@ namespace ProxiFyreUI.Forms
         /// <param name="laterRules">The rules after this one in the configuration, in order;
         /// null or empty when the rule is last. They decide the catch-all ordering warning, which
         /// must agree with <see cref="ConfigurationValidator"/>.</param>
-        public ProxyRuleEditorForm(ProxyRule rule, int ruleIndex, IEnumerable<ProxyRule> laterRules)
+        /// <param name="isDnsProxy">DNS is in Proxy mode and routes through this rule, so the
+        /// rule must stay enabled (the validator's DNS_PROXY_DISABLED).</param>
+        public ProxyRuleEditorForm(ProxyRule rule, int ruleIndex, IEnumerable<ProxyRule> laterRules,
+            bool isDnsProxy)
         {
             _ruleIndex = Math.Max(0, ruleIndex);
+            _isDnsProxy = isDnsProxy;
             var later = (laterRules ?? Enumerable.Empty<ProxyRule>()).ToList();
             _hasLaterRules = later.Count > 0;
             _hasEnabledLaterRules = later.Any(laterRule => laterRule != null && laterRule.Enabled);
@@ -234,6 +239,13 @@ namespace ProxiFyreUI.Forms
                 warnings.Add("Error: Rule validation could not be completed. Review the entered values.");
             }
 
+            if (_isDnsProxy && !enabledCheckBox.Checked)
+            {
+                errorProvider.SetError(enabledCheckBox, DisabledDnsProxyMessage);
+                warnings.Add("Error: " + DisabledDnsProxyMessage);
+                blocking = true;
+            }
+
             var catchAllOrderingWarning = CatchAllOrderingWarning(
                 enabledCheckBox.Checked, catchAllCheckBox.Checked, _hasLaterRules, _hasEnabledLaterRules);
             if (catchAllOrderingWarning != null)
@@ -339,10 +351,21 @@ namespace ProxiFyreUI.Forms
                     ? "Warning: This catch-all rule is not last and will shadow all later enabled rules."
                     : null;
             }
-            return "Warning: This disabled catch-all rule is not last. If it is enabled again, or this " +
-                   "configuration is run by ProxiFyre 2.7.0 or earlier (which ignore \"enabled\"), it will " +
-                   "shadow every later rule. Move it last to avoid that.";
+            return "Warning: " + DisabledCatchAllNotLastMessage;
         }
+
+        /// <summary>
+        /// Shown, without a severity prefix, for a disabled catch-all rule that is not last, in
+        /// this editor and on the rule's row in the main window.
+        /// </summary>
+        internal const string DisabledCatchAllNotLastMessage =
+            "This disabled catch-all rule is not last. If it is enabled again, or this configuration is run by " +
+            "ProxiFyre 2.7.0 or earlier (which ignore \"enabled\"), it will shadow every later rule. Move it last " +
+            "to avoid that.";
+
+        internal const string DisabledDnsProxyMessage =
+            "DNS is in Proxy mode and sends all DNS through this rule, so it must stay enabled. Select another " +
+            "DNS proxy or switch DNS to Direct first.";
 
         private void EnabledCheckBox_CheckedChanged(object sender, EventArgs e)
         {

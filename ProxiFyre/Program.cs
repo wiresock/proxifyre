@@ -325,9 +325,13 @@ namespace ProxiFyre
 
         private static string FormatDisabledRuleMessage(int index, ProxyRule rule)
         {
-            var applications = rule.AppNames != null && rule.AppNames.Count > 0
-                ? string.Join(", ", rule.AppNames.Select(name => string.IsNullOrEmpty(name) ? "<catch-all>" : name))
-                : "(no applications)";
+            // Only an explicit empty string is the catch-all; null and whitespace-only entries
+            // are ignored by matching, so they are left out here too.
+            var names = (rule.AppNames ?? Enumerable.Empty<string>())
+                .Where(name => name != null && (name.Length == 0 || !string.IsNullOrWhiteSpace(name)))
+                .Select(name => name.Length == 0 ? "<catch-all>" : name)
+                .ToList();
+            var applications = names.Count > 0 ? string.Join(", ", names) : "(no applications)";
             var id = string.IsNullOrWhiteSpace(rule.Id) ? string.Empty : $" id '{rule.Id.Trim()}'";
             return $"Skipping disabled proxy rule {index + 1}{id} ({applications} -> {rule.Socks5ProxyEndpoint}).";
         }
