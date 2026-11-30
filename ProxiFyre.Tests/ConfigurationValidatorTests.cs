@@ -334,9 +334,17 @@ namespace ProxiFyre.Tests
             overlapping.AppNames = new List<string> { "firefox.exe" };
             configuration.Proxies.Add(overlapping);
 
-            var overlap = _validator.Validate(configuration);
-            NoIssueWithPrefix(overlap, "APP_MATCH_SHADOWED");
-            NoIssueWithPrefix(overlap, "APP_MATCH_DUPLICATE");
+            NoIssueWithPrefix(_validator.Validate(configuration), "APP_MATCH_SHADOWED");
+
+            // Positive control: the same two rules, both enabled, do overlap.
+            configuration.Proxies[0].Enabled = true;
+            HasIssue(_validator.Validate(configuration), "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
+
+            // Duplicates within one rule are still reported when that rule is disabled.
+            var duplicateInDisabled = TestModels.ValidConfiguration();
+            duplicateInDisabled.Proxies[0].AppNames = new List<string> { "firefox", "FIREFOX" };
+            duplicateInDisabled.Proxies[0].Enabled = false;
+            HasIssue(_validator.Validate(duplicateInDisabled), "APP_MATCH_DUPLICATE", ValidationSeverity.Warning);
 
             var catchAllFirst = TestModels.ValidConfiguration();
             catchAllFirst.Proxies[0].AppNames = new List<string> { string.Empty };
@@ -344,6 +352,8 @@ namespace ProxiFyre.Tests
             laterDisabled.Enabled = false;
             catchAllFirst.Proxies.Add(laterDisabled);
             NoIssueWithPrefix(_validator.Validate(catchAllFirst), "CATCH_ALL_NOT_LAST");
+            laterDisabled.Enabled = true;
+            HasIssue(_validator.Validate(catchAllFirst), "CATCH_ALL_NOT_LAST", ValidationSeverity.Warning);
 
             var disabledCatchAll = TestModels.ValidConfiguration();
             disabledCatchAll.Proxies[0].AppNames = new List<string> { string.Empty };

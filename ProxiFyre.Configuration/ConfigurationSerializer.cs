@@ -110,7 +110,7 @@ namespace ProxiFyre.Configuration
         /// is an object or array, is a configuration error that names the property. So are two
         /// "id" (or "dns") keys that differ only in case: earlier releases kept both, and reading
         /// one would silently discard the other. The same applies to a rule's "enabled" flag,
-        /// where an explicit null means enabled, as an omitted flag does.
+        /// which must also be a boolean (or "true"/"false"); see PrepareEnabledFlag.
         /// </summary>
         private static void PrepareKeysEarlierReleasesIgnored(JObject root)
         {
@@ -133,12 +133,8 @@ namespace ProxiFyre.Configuration
                             id.Value = new JValue(id.Value.ToString(Formatting.None));
                     }
 
-                    // An explicit null means the same as an omitted flag: the rule is enabled.
                     foreach (var enabled in PropertiesNamed(rule, "enabled"))
-                    {
-                        if (enabled.Value.Type == JTokenType.Null)
-                            enabled.Remove();
-                    }
+                        PrepareEnabledFlag(enabled, "Proxy rule " + (index + 1));
                 }
             }
 
@@ -165,6 +161,36 @@ namespace ProxiFyre.Configuration
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// An explicit null means the same as an omitted flag: the rule is enabled. The strings
+        /// "true" and "false" (any letter case, surrounding white space ignored) are accepted and
+        /// stored as booleans, as for the other boolean settings. Any other value, including
+        /// numbers, is rejected instead of being coerced, so a typo cannot silently enable or
+        /// disable a rule.
+        /// </summary>
+        private static void PrepareEnabledFlag(JProperty enabled, string owner)
+        {
+            switch (enabled.Value.Type)
+            {
+                case JTokenType.Null:
+                    enabled.Remove();
+                    return;
+                case JTokenType.Boolean:
+                    return;
+                case JTokenType.String:
+                    bool parsed;
+                    if (bool.TryParse((string)enabled.Value, out parsed))
+                    {
+                        enabled.Value = new JValue(parsed);
+                        return;
+                    }
+                    break;
+            }
+
+            throw new ConfigurationFormatException(
+                owner + " '" + enabled.Name + "' property must be true or false, or be removed to keep the rule enabled.");
         }
 
         private static void RejectCaseVariants(JObject parent, string name, string owner)
