@@ -332,6 +332,18 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void IgnoredEnabledFlagIsAbbreviatedWithoutSplittingASurrogatePair()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            // The emoji's high surrogate is the last character a plain cut would keep.
+            configuration.Proxies[0].IgnoredEnabledFlag = new string('a', 62) + "\U0001F600" + "tail";
+
+            var issue = _validator.Validate(configuration).Issues.Single(item => item.Code == "ENABLED_FLAG_IGNORED");
+            StringAssert.Contains(new string('a', 62) + "…", issue.Message);
+            Assert.That(issue.Message.Any(char.IsSurrogate), Is.False);
+        }
+
+        [Test]
         public void DisabledRulesAreStillValidated()
         {
             var configuration = TestModels.ValidConfiguration();

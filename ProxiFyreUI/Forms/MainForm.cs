@@ -35,6 +35,9 @@ namespace ProxiFyreUI.Forms
         // selection moves on (arrow keys, mouse wheel), that rule gets its previous id back, so
         // passing through the list does not leave an id on every rule.
         private ProxyRule _dnsIdAssignedRule;
+        // DNS Proxy mode now points at a disabled rule and the user has not yet been asked to
+        // enable it; asked once the choice is final (see DnsChoiceCommitted).
+        private bool _dnsProxyEnableOfferPending;
         private string _dnsIdAssignedRulePreviousId;
         private string _dnsIdAssigned;
         private bool _operationInProgress;
@@ -355,6 +358,7 @@ namespace ProxiFyreUI.Forms
         {
             var dns = _workspace.Configuration?.Dns;
             _dnsIdAssignedRule = null;
+            _dnsProxyEnableOfferPending = false;
             var previous = _suppressChanges;
             _suppressChanges = true;
             try
@@ -438,13 +442,18 @@ namespace ProxiFyreUI.Forms
             // reference, so a shown rule whose id cannot be used is repaired without re-selecting it.
             var referenceChanged = ReferenceEquals(sender, dnsProxyComboBox) ||
                                    (ReferenceEquals(sender, dnsModeComboBox) && dnsModeComboBox.SelectedIndex == 1);
-            ProxyRule disabledDnsProxyRule = null;
             if (referenceChanged &&
                 dnsProxyComboBox.SelectedItem is DnsProxyChoice choice && choice.Rule != null)
             {
                 ReferenceDnsProxyRule(configuration, dns, choice.Rule);
-                if (!choice.Rule.Enabled && DnsConfiguration.GetMode(dns) == DnsRoutingMode.Proxy)
-                    disabledDnsProxyRule = choice.Rule;
+                // Not asked here: arrow keys and the mouse wheel change the selection one rule at
+                // a time, and each rule passed over must not raise a question.
+                _dnsProxyEnableOfferPending = !choice.Rule.Enabled &&
+                                              DnsConfiguration.GetMode(dns) == DnsRoutingMode.Proxy;
+            }
+            else if (ReferenceEquals(sender, dnsModeComboBox))
+            {
+                _dnsProxyEnableOfferPending = false;
             }
 
             var serverOverride = dnsServerOverrideTextBox.Text.Trim();
@@ -457,27 +466,38 @@ namespace ProxiFyreUI.Forms
             // own change event.
             if (ReferenceEquals(sender, dnsProxyComboBox) || ReferenceEquals(sender, dnsModeComboBox))
             {
-                BeginInvoke(new Action(() =>
-                {
-                    if (disabledDnsProxyRule != null)
-                        OfferToEnableDnsProxyRule(configuration, disabledDnsProxyRule);
-                    RefreshRoutingGrid(SelectedRuleIndex);
-                }));
+                BeginInvoke(new Action(() => RefreshRoutingGrid(SelectedRuleIndex)));
             }
+        }
+
+        /// <summary>
+        /// Raised when a DNS mode or proxy choice is final: its list closed, or the box lost
+        /// focus after arrow-key or mouse-wheel changes. Deferred so the selection change that
+        /// closing the list commits has been handled first.
+        /// </summary>
+        private void DnsChoiceCommitted(object sender, EventArgs e)
+        {
+            if (_dnsProxyEnableOfferPending)
+                BeginInvoke(new Action(OfferToEnableDnsProxyRule));
         }
 
         /// <summary>
         /// DNS Proxy mode was pointed at a disabled rule, which DNS_PROXY_DISABLED rejects. The
         /// grid and the rule editor refuse to disable the DNS proxy rule; here the user is offered
-        /// to enable it instead. Declining keeps the choice, and validation reports the error.
+        /// to enable it instead, once per choice. Declining keeps the choice, and validation
+        /// reports the error.
         /// </summary>
-        private void OfferToEnableDnsProxyRule(ProxiFyreConfiguration configuration, ProxyRule rule)
+        private void OfferToEnableDnsProxyRule()
         {
-            if (!ReferenceEquals(_workspace.Configuration, configuration) || ConfigurationMutationBlocked ||
-                rule.Enabled)
+            if (!_dnsProxyEnableOfferPending)
+                return;
+            _dnsProxyEnableOfferPending = false;
+            var configuration = _workspace.Configuration;
+            if (configuration?.Proxies == null || ConfigurationMutationBlocked)
                 return;
             var index = DnsProxyRuleIndex(configuration);
-            if (index < 0 || !ReferenceEquals(configuration.Proxies[index], rule))
+            var rule = index < 0 ? null : configuration.Proxies[index];
+            if (rule == null || rule.Enabled)
                 return;
 
             var number = index + 1;
@@ -488,6 +508,7 @@ namespace ProxiFyreUI.Forms
                 return;
             rule.Enabled = true;
             MarkConfigurationChanged();
+            RefreshRoutingGrid(SelectedRuleIndex);
         }
 
         /// <summary>
@@ -531,6 +552,7 @@ namespace ProxiFyreUI.Forms
         /// </summary>
         private void DnsProxyDropDownClosed(object sender, EventArgs e)
         {
+            DnsChoiceCommitted(sender, e);
             var configuration = _workspace.Configuration;
             if (_suppressChanges || ConfigurationMutationBlocked || configuration?.Proxies == null ||
                 dnsModeComboBox.SelectedIndex != 1)

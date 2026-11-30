@@ -159,6 +159,15 @@ namespace ProxiFyre.Tests
             StringAssert.Contains("…", issue.Message);
         }
 
+        [Test]
+        public void DuplicateIdKeysNameTheRuleByItsPositionAcrossProxiesKeys()
+        {
+            var exception = Assert.Throws<ConfigurationFormatException>(() => _serializer.Deserialize(
+                @"{""proxies"":[{""appNames"":[""a""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]," +
+                @"""Proxies"":[{""id"":""a"",""ID"":""b"",""appNames"":[""b""],""socks5ProxyEndpoint"":""127.0.0.1:1081""}]}"));
+            StringAssert.Contains("Proxy rule 2", exception.Message);
+        }
+
         private void AssertEnabledFlagIgnored(ProxiFyreConfiguration configuration, int index, string ignored)
         {
             var rule = configuration.Proxies[index];

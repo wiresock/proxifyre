@@ -150,7 +150,7 @@ namespace ProxiFyre.Configuration
                     var rule = rules[index] as JObject;
                     if (rule == null)
                         continue;
-                    RejectCaseVariants(rule, "id", "Proxy rule " + (index + 1));
+                    RejectCaseVariants(rule, "id", "Proxy rule " + (arrayOffset + index + 1));
                     foreach (var id in PropertiesNamed(rule, "id"))
                     {
                         if (id.Value.Type == JTokenType.Object || id.Value.Type == JTokenType.Array)

@@ -768,7 +768,13 @@ namespace ProxiFyre.Configuration
         /// </summary>
         private static string Abbreviate(string text, int maximumLength)
         {
-            return text.Length <= maximumLength ? text : text.Substring(0, maximumLength - 1) + "\u2026";
+            if (text.Length <= maximumLength)
+                return text;
+            var length = maximumLength - 1;
+            // Never split a surrogate pair, which would leave half a character in the message.
+            if (char.IsHighSurrogate(text[length - 1]))
+                length--;
+            return text.Substring(0, length) + "\u2026";
         }
 
         private static bool IsEnabled(ProxyRule rule)
