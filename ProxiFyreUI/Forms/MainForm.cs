@@ -757,8 +757,10 @@ namespace ProxiFyreUI.Forms
                 return;
             // A double-click on the check box itself toggles it (each click is a check box click);
             // anywhere else in the cell, including the Enabled cell around the box, opens the
-            // editor like the other cells do.
-            if (e.ColumnIndex == enabledColumn.Index && IsOverCellContent(e.ColumnIndex, e.RowIndex))
+            // editor like the other cells do. So does a read-only box (a null entry), which does
+            // not toggle and is replaced in the editor.
+            if (e.ColumnIndex == enabledColumn.Index && !routingGrid[e.ColumnIndex, e.RowIndex].ReadOnly &&
+                IsOverCellContent(e.ColumnIndex, e.RowIndex))
                 return;
             EditRuleButton_Click(sender, EventArgs.Empty);
         }
