@@ -127,11 +127,24 @@ namespace ProxiFyre.Configuration
         {
             var ignoredEnabledFlags = new Dictionary<int, string>();
             RejectCaseVariants(root, "dns", "The configuration");
+            // Ignored flags are keyed by the rule's position in the deserialized Proxies list.
+            // With several "proxies" keys differing only in case, Json.NET binds all of them,
+            // appending each array to the list the constructor created; a null value replaces
+            // the list, so the next array starts a new one. Track positions the same way.
+            var offset = 0;
             foreach (var proxies in PropertiesNamed(root, "proxies"))
             {
+                if (proxies.Value.Type == JTokenType.Null)
+                {
+                    ignoredEnabledFlags.Clear();
+                    offset = 0;
+                    continue;
+                }
                 var rules = proxies.Value as JArray;
                 if (rules == null)
                     continue;
+                var arrayOffset = offset;
+                offset += rules.Count;
                 for (var index = 0; index < rules.Count; index++)
                 {
                     var rule = rules[index] as JObject;
@@ -146,7 +159,7 @@ namespace ProxiFyre.Configuration
 
                     var ignored = PrepareEnabledFlag(PropertiesNamed(rule, "enabled"));
                     if (ignored != null)
-                        ignoredEnabledFlags[index] = ignored;
+                        ignoredEnabledFlags[arrayOffset + index] = ignored;
                 }
             }
 

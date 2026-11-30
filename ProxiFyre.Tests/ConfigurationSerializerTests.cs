@@ -116,6 +116,32 @@ namespace ProxiFyre.Tests
             AssertEnabledFlagIgnored(configuration, 1, @"""enabled"":" + value);
         }
 
+        [Test]
+        public void IgnoredEnabledFlagStaysOnItsRuleWithProxiesKeysDifferingInCase()
+        {
+            const string flagged = @"{""enabled"":1,""appNames"":[""flagged""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}";
+            const string clean = @"{""appNames"":[""clean""],""socks5ProxyEndpoint"":""127.0.0.1:1081""}";
+
+            // Every "proxies" array is appended to the same list.
+            var flaggedFirst = _serializer.Deserialize(
+                @"{""proxies"":[" + flagged + @"],""Proxies"":[" + clean + "]}");
+            CollectionAssert.AreEqual(new[] { "flagged", "clean" }, flaggedFirst.Proxies.Select(rule => rule.AppNames[0]));
+            Assert.That(flaggedFirst.Proxies[0].IgnoredEnabledFlag, Is.EqualTo(@"""enabled"":1"));
+            Assert.That(flaggedFirst.Proxies[1].IgnoredEnabledFlag, Is.Null);
+
+            var flaggedSecond = _serializer.Deserialize(
+                @"{""proxies"":[" + clean + @"],""Proxies"":[" + flagged + "]}");
+            CollectionAssert.AreEqual(new[] { "clean", "flagged" }, flaggedSecond.Proxies.Select(rule => rule.AppNames[0]));
+            Assert.That(flaggedSecond.Proxies[0].IgnoredEnabledFlag, Is.Null);
+            Assert.That(flaggedSecond.Proxies[1].IgnoredEnabledFlag, Is.EqualTo(@"""enabled"":1"));
+
+            // A null value replaces the list, so the flagged rule before it is gone.
+            var reset = _serializer.Deserialize(
+                @"{""proxies"":[" + flagged + @"],""Proxies"":null,""PROXIES"":[" + clean + "]}");
+            CollectionAssert.AreEqual(new[] { "clean" }, reset.Proxies.Select(rule => rule.AppNames[0]));
+            Assert.That(reset.Proxies[0].IgnoredEnabledFlag, Is.Null);
+        }
+
         private void AssertEnabledFlagIgnored(ProxiFyreConfiguration configuration, int index, string ignored)
         {
             var rule = configuration.Proxies[index];

@@ -749,6 +749,8 @@ namespace ProxiFyreUI.Forms
                 return;
             }
             rule.Enabled = enabled;
+            // The user has now set the flag, so an ignored value from the file no longer applies.
+            rule.IgnoredEnabledFlag = null;
             MarkConfigurationChanged();
             // Not RefreshRoutingGrid: this event can be raised from inside the check box cell's
             // OnKeyUp or OnMouseUp, which keep using the cell afterwards, and Rows.Clear would
