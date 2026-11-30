@@ -35,9 +35,6 @@ namespace ProxiFyreUI.Forms
         // selection moves on (arrow keys, mouse wheel), that rule gets its previous id back, so
         // passing through the list does not leave an id on every rule.
         private ProxyRule _dnsIdAssignedRule;
-        // DNS Proxy mode now points at a disabled rule and the user has not yet been asked to
-        // enable it; asked once the choice is final (see DnsChoiceCommitted).
-        private bool _dnsProxyEnableOfferPending;
         private string _dnsIdAssignedRulePreviousId;
         private string _dnsIdAssigned;
         private bool _operationInProgress;
@@ -358,7 +355,6 @@ namespace ProxiFyreUI.Forms
         {
             var dns = _workspace.Configuration?.Dns;
             _dnsIdAssignedRule = null;
-            _dnsProxyEnableOfferPending = false;
             var previous = _suppressChanges;
             _suppressChanges = true;
             try
@@ -422,6 +418,8 @@ namespace ProxiFyreUI.Forms
             {
                 dnsProxyComboBox.EndUpdate();
                 _suppressChanges = previous;
+                // Also when there are no rules, so a notice from an earlier configuration is hidden.
+                UpdateDnsProxyDisabledNotice();
             }
         }
 
@@ -446,14 +444,6 @@ namespace ProxiFyreUI.Forms
                 dnsProxyComboBox.SelectedItem is DnsProxyChoice choice && choice.Rule != null)
             {
                 ReferenceDnsProxyRule(configuration, dns, choice.Rule);
-                // Not asked here: arrow keys and the mouse wheel change the selection one rule at
-                // a time, and each rule passed over must not raise a question.
-                _dnsProxyEnableOfferPending = !choice.Rule.Enabled &&
-                                              DnsConfiguration.GetMode(dns) == DnsRoutingMode.Proxy;
-            }
-            else if (ReferenceEquals(sender, dnsModeComboBox))
-            {
-                _dnsProxyEnableOfferPending = false;
             }
 
             var serverOverride = dnsServerOverrideTextBox.Text.Trim();
@@ -465,51 +455,46 @@ namespace ProxiFyreUI.Forms
             // refreshes the DNS proxy choices. Deferred so the combo box is not rebuilt inside its
             // own change event.
             if (ReferenceEquals(sender, dnsProxyComboBox) || ReferenceEquals(sender, dnsModeComboBox))
-            {
                 BeginInvoke(new Action(() => RefreshRoutingGrid(SelectedRuleIndex)));
-            }
         }
 
         /// <summary>
-        /// Raised when a DNS mode or proxy choice is final: its list closed, or the box lost
-        /// focus after arrow-key or mouse-wheel changes. The pending flag is checked only in the
-        /// deferred call: Windows can report the list closing before the selection change it
-        /// commits, which is what sets the flag.
+        /// While DNS Proxy mode points at a disabled rule (DNS_PROXY_DISABLED), shows a notice
+        /// with a button that enables it, in place of the DNS explanation. The grid and the rule
+        /// editor refuse to disable the DNS proxy rule; this covers choosing a rule that is
+        /// already disabled. A notice rather than a question, so choosing in the DNS boxes with
+        /// the keyboard, the mouse wheel, or the list never interrupts the user.
         /// </summary>
-        private void DnsChoiceCommitted(object sender, EventArgs e)
+        private void UpdateDnsProxyDisabledNotice()
         {
-            BeginInvoke(new Action(OfferToEnableDnsProxyRule));
-        }
-
-        /// <summary>
-        /// DNS Proxy mode was pointed at a disabled rule, which DNS_PROXY_DISABLED rejects. The
-        /// grid and the rule editor refuse to disable the DNS proxy rule; here the user is offered
-        /// to enable it instead, once per choice. Declining keeps the choice, and validation
-        /// reports the error.
-        /// </summary>
-        private void OfferToEnableDnsProxyRule()
-        {
-            if (!_dnsProxyEnableOfferPending)
-                return;
-            _dnsProxyEnableOfferPending = false;
             var configuration = _workspace.Configuration;
-            if (configuration?.Proxies == null || ConfigurationMutationBlocked)
+            var index = DnsProxyRuleIndex(configuration);
+            var rule = index < 0 ? null : configuration.Proxies[index];
+            var show = rule != null && !rule.Enabled;
+            if (show)
+            {
+                var number = index + 1;
+                dnsProxyDisabledLabel.Text = "Rule " + number + " is disabled, but DNS Proxy mode sends all DNS " +
+                                             "through it. Enable it, or choose another DNS proxy, before saving.";
+                enableDnsProxyRuleButton.Text = "Enable rule " + number;
+            }
+            dnsProxyDisabledLabel.Visible = show;
+            enableDnsProxyRuleButton.Visible = show;
+            enableDnsProxyRuleButton.Enabled = show && !ConfigurationMutationBlocked;
+            dnsExplanationLabel.Visible = !show;
+        }
+
+        private void EnableDnsProxyRuleButton_Click(object sender, EventArgs e)
+        {
+            var configuration = _workspace.Configuration;
+            if (ConfigurationMutationBlocked || configuration?.Proxies == null)
                 return;
             var index = DnsProxyRuleIndex(configuration);
             var rule = index < 0 ? null : configuration.Proxies[index];
             if (rule == null || rule.Enabled)
                 return;
-
-            var number = index + 1;
-            if (MessageBox.Show(this,
-                    "Rule " + number + " is disabled, but DNS Proxy mode sends all DNS through it, so it must be " +
-                    "enabled. Enable rule " + number + "?",
-                    "DNS proxy rule is disabled", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
-                return;
-            // As for the other dialogs: an operation or reload may have happened while it was open.
-            if (!CanCommitDialogMutation(configuration))
-                return;
             rule.Enabled = true;
+            rule.IgnoredEnabledFlag = null;
             MarkConfigurationChanged();
             RefreshRoutingGrid(SelectedRuleIndex);
         }
@@ -555,13 +540,6 @@ namespace ProxiFyreUI.Forms
         /// </summary>
         private void DnsProxyDropDownClosed(object sender, EventArgs e)
         {
-            // Choosing the disabled rule that is already shown changes nothing, so it would not
-            // otherwise be offered for enabling. A different choice that the list commits after
-            // closing resets the flag in DnsControlChanged before the deferred offer runs.
-            if (!_suppressChanges && dnsModeComboBox.SelectedIndex == 1 &&
-                dnsProxyComboBox.SelectedItem is DnsProxyChoice shown && shown.Rule != null && !shown.Rule.Enabled)
-                _dnsProxyEnableOfferPending = true;
-            DnsChoiceCommitted(sender, e);
             var configuration = _workspace.Configuration;
             if (_suppressChanges || ConfigurationMutationBlocked || configuration?.Proxies == null ||
                 dnsModeComboBox.SelectedIndex != 1)
@@ -582,6 +560,7 @@ namespace ProxiFyreUI.Forms
             dnsProxyLabel.Enabled = proxyMode;
             dnsServerOverrideLabel.Enabled = proxyMode;
             dnsServerOverrideHintLabel.Enabled = proxyMode;
+            UpdateDnsProxyDisabledNotice();
         }
 
         private void RefreshExclusionsList(int selectIndex = -1)
@@ -776,9 +755,20 @@ namespace ProxiFyreUI.Forms
         {
             if (ConfigurationMutationBlocked || e.RowIndex < 0)
                 return;
-            if (e.ColumnIndex == enabledColumn.Index)
+            // A double-click on the check box itself toggles it (each click is a check box click);
+            // anywhere else in the cell, including the Enabled cell around the box, opens the
+            // editor like the other cells do.
+            if (e.ColumnIndex == enabledColumn.Index && IsOverCellContent(e.ColumnIndex, e.RowIndex))
                 return;
             EditRuleButton_Click(sender, EventArgs.Empty);
+        }
+
+        private bool IsOverCellContent(int columnIndex, int rowIndex)
+        {
+            var cellBounds = routingGrid.GetCellDisplayRectangle(columnIndex, rowIndex, false);
+            var content = routingGrid[columnIndex, rowIndex].ContentBounds;
+            content.Offset(cellBounds.Location);
+            return content.Contains(routingGrid.PointToClient(MousePosition));
         }
 
         private void RoutingGrid_CurrentCellDirtyStateChanged(object sender, EventArgs e)
