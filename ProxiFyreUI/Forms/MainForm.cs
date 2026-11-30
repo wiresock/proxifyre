@@ -506,6 +506,9 @@ namespace ProxiFyreUI.Forms
                     "enabled. Enable rule " + number + "?",
                     "DNS proxy rule is disabled", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
                 return;
+            // As for the other dialogs: an operation or reload may have happened while it was open.
+            if (!CanCommitDialogMutation(configuration))
+                return;
             rule.Enabled = true;
             MarkConfigurationChanged();
             RefreshRoutingGrid(SelectedRuleIndex);
@@ -552,6 +555,12 @@ namespace ProxiFyreUI.Forms
         /// </summary>
         private void DnsProxyDropDownClosed(object sender, EventArgs e)
         {
+            // Choosing the disabled rule that is already shown changes nothing, so it would not
+            // otherwise be offered for enabling. A different choice that the list commits after
+            // closing resets the flag in DnsControlChanged before the deferred offer runs.
+            if (!_suppressChanges && dnsModeComboBox.SelectedIndex == 1 &&
+                dnsProxyComboBox.SelectedItem is DnsProxyChoice shown && shown.Rule != null && !shown.Rule.Enabled)
+                _dnsProxyEnableOfferPending = true;
             DnsChoiceCommitted(sender, e);
             var configuration = _workspace.Configuration;
             if (_suppressChanges || ConfigurationMutationBlocked || configuration?.Proxies == null ||
