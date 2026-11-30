@@ -67,10 +67,12 @@ runs:
         if ($LASTEXITCODE -ne 0) { throw "vcpkg integrate install failed with exit code $LASTEXITCODE." }
 
         # Package installation downloads port sources; vcpkg install is idempotent, so retry it.
-        $packages = $env:VCPKG_PACKAGES -split '\s+' | Where-Object { $_ }
+        # @() keeps a single package an array; each element is passed as its own argument.
+        $packages = @($env:VCPKG_PACKAGES -split '\s+' | Where-Object { $_ })
+        if ($packages.Count -eq 0) { throw 'No vcpkg packages were given.' }
         $delays = @(20, 40, 60)
         for ($attempt = 1; ; $attempt++) {
-          & ./vcpkg/vcpkg install @packages
+          & ./vcpkg/vcpkg install $packages
           if ($LASTEXITCODE -eq 0) { break }
           if ($attempt -gt $delays.Count) { throw "vcpkg install failed after $attempt attempts (exit code $LASTEXITCODE)." }
           $delay = $delays[$attempt - 1]
