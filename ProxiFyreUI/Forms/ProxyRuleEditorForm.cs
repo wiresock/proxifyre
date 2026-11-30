@@ -228,7 +228,8 @@ namespace ProxiFyreUI.Forms
                 warnings.Add("Error: Rule validation could not be completed. Review the entered values.");
             }
 
-            if (catchAllCheckBox.Checked && _ruleIndex < _ruleCount - 1)
+            // A disabled rule is skipped at startup, so it shadows nothing.
+            if (enabledCheckBox.Checked && catchAllCheckBox.Checked && _ruleIndex < _ruleCount - 1)
                 warnings.Add("Warning: This catch-all rule is not last and will shadow all later rules.");
             if (catchAllCheckBox.Checked && applicationsListBox.Items.Count > 0)
                 warnings.Add("Warning: Named application entries in a catch-all rule are redundant because the empty match reaches every remaining application.");
@@ -311,6 +312,11 @@ namespace ProxiFyreUI.Forms
                 Multiselect = true,
                 CheckFileExists = true
             };
+        }
+
+        private void EnabledCheckBox_CheckedChanged(object sender, EventArgs e)
+        {
+            ValidateInput();
         }
 
         private void CatchAllCheckBox_CheckedChanged(object sender, EventArgs e)

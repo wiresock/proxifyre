@@ -192,6 +192,8 @@ namespace ProxiFyre.Tests
 
             var issue = HasError(_validator.Validate(configuration), "DNS_PROXY_DISABLED", "dns.proxyId");
             StringAssert.Contains("rule 2", issue.Message);
+            // Shown on the disabled rule's row in the GUI as well as in the global list.
+            Assert.That(issue.ProxyRuleIndex, Is.EqualTo(1));
         }
 
         [Test]

@@ -107,6 +107,7 @@ namespace ProxiFyreUI.Forms
             this.enabledCheckBox.TabIndex = 0;
             this.enabledCheckBox.Text = "Enable this rule (clear to keep it without sending traffic through the proxy)";
             this.enabledCheckBox.UseVisualStyleBackColor = true;
+            this.enabledCheckBox.CheckedChanged += new System.EventHandler(this.EnabledCheckBox_CheckedChanged);
             this.applicationsGroupBox.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) | System.Windows.Forms.AnchorStyles.Right)));
             this.applicationsGroupBox.Controls.Add(this.catchAllExplanationLabel);
             this.applicationsGroupBox.Controls.Add(this.catchAllCheckBox);
@@ -119,7 +120,7 @@ namespace ProxiFyreUI.Forms
             this.applicationsGroupBox.Location = new System.Drawing.Point(12, 42);
             this.applicationsGroupBox.Name = "applicationsGroupBox";
             this.applicationsGroupBox.Size = new System.Drawing.Size(820, 190);
-            this.applicationsGroupBox.TabIndex = 0;
+            this.applicationsGroupBox.TabIndex = 1;
             this.applicationsGroupBox.TabStop = false;
             this.applicationsGroupBox.Text = "Applications (matching is ordered; first proxy rule wins)";
             this.applicationsListBox.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) | System.Windows.Forms.AnchorStyles.Right)));
@@ -197,7 +198,7 @@ namespace ProxiFyreUI.Forms
             this.proxyGroupBox.Location = new System.Drawing.Point(12, 238);
             this.proxyGroupBox.Name = "proxyGroupBox";
             this.proxyGroupBox.Size = new System.Drawing.Size(820, 132);
-            this.proxyGroupBox.TabIndex = 1;
+            this.proxyGroupBox.TabIndex = 2;
             this.proxyGroupBox.TabStop = false;
             this.proxyGroupBox.Text = "SOCKS5 endpoint and authentication (credentials: 255 encoded bytes each)";
             this.hostLabel.AutoSize = true;
@@ -272,7 +273,7 @@ namespace ProxiFyreUI.Forms
             this.trafficGroupBox.Location = new System.Drawing.Point(12, 376);
             this.trafficGroupBox.Name = "trafficGroupBox";
             this.trafficGroupBox.Size = new System.Drawing.Size(820, 74);
-            this.trafficGroupBox.TabIndex = 2;
+            this.trafficGroupBox.TabIndex = 3;
             this.trafficGroupBox.TabStop = false;
             this.trafficGroupBox.Text = "Traffic";
             this.tcpCheckBox.AutoSize = true;
@@ -326,7 +327,7 @@ namespace ProxiFyreUI.Forms
             this.transportGroupBox.Location = new System.Drawing.Point(12, 456);
             this.transportGroupBox.Name = "transportGroupBox";
             this.transportGroupBox.Size = new System.Drawing.Size(820, 148);
-            this.transportGroupBox.TabIndex = 3;
+            this.transportGroupBox.TabIndex = 4;
             this.transportGroupBox.TabStop = false;
             this.transportGroupBox.Text = "Upstream transport";
             this.transportLabel.AutoSize = true;
@@ -390,13 +391,13 @@ namespace ProxiFyreUI.Forms
             this.validationLabel.Name = "validationLabel";
             this.validationLabel.Padding = new System.Windows.Forms.Padding(6);
             this.validationLabel.Size = new System.Drawing.Size(820, 72);
-            this.validationLabel.TabIndex = 4;
+            this.validationLabel.TabIndex = 5;
             this.validationLabel.Text = "Rule validation";
             this.okButton.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Right)));
             this.okButton.Location = new System.Drawing.Point(676, 695);
             this.okButton.Name = "okButton";
             this.okButton.Size = new System.Drawing.Size(75, 28);
-            this.okButton.TabIndex = 5;
+            this.okButton.TabIndex = 6;
             this.okButton.Text = "OK";
             this.okButton.UseVisualStyleBackColor = true;
             this.okButton.Click += new System.EventHandler(this.OkButton_Click);
@@ -405,7 +406,7 @@ namespace ProxiFyreUI.Forms
             this.cancelButton.Location = new System.Drawing.Point(757, 695);
             this.cancelButton.Name = "cancelButton";
             this.cancelButton.Size = new System.Drawing.Size(75, 28);
-            this.cancelButton.TabIndex = 6;
+            this.cancelButton.TabIndex = 7;
             this.cancelButton.Text = "Cancel";
             this.cancelButton.UseVisualStyleBackColor = true;
             this.errorProvider.BlinkStyle = System.Windows.Forms.ErrorBlinkStyle.NeverBlink;

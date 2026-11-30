@@ -128,7 +128,8 @@ namespace ProxiFyre
                 proxyHandles[ruleIndex] = new IntPtr(-1);
                 if (!appSettings.Enabled)
                 {
-                    LoggerInstance.Info(FormatDisabledRuleMessage(ruleIndex, appSettings));
+                    if (_logLevel >= LogLevel.Info)
+                        LoggerInstance.Info(FormatDisabledRuleMessage(ruleIndex, appSettings));
                     continue;
                 }
 

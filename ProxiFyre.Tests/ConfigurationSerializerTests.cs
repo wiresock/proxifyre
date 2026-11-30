@@ -75,6 +75,29 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void NullEnabledPropertyMeansEnabled()
+        {
+            var configuration = _serializer.Deserialize(
+                @"{""proxies"":[{""enabled"":null,""appNames"":[""browser""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]}");
+
+            Assert.That(configuration.Proxies[0].Enabled, Is.True);
+            Assert.That(configuration.Proxies[0].ExtensionData.ContainsKey("enabled"), Is.False);
+            Assert.That(JObject.Parse(_serializer.Serialize(configuration))["proxies"][0]["enabled"], Is.Null);
+        }
+
+        [TestCase(@"""Enabled"":false,""enabled"":true", "'Enabled', 'enabled'")]
+        [TestCase(@"""enabled"":null,""ENABLED"":false", "'enabled', 'ENABLED'")]
+        public void EnabledKeysDifferingOnlyInCaseAreRejected(string flags, string names)
+        {
+            var json = @"{""proxies"":[{""appNames"":[""a""],""socks5ProxyEndpoint"":""127.0.0.1:1080""},{" + flags +
+                       @",""appNames"":[""b""],""socks5ProxyEndpoint"":""127.0.0.1:1081""}]}";
+
+            var exception = Assert.Throws<ConfigurationFormatException>(() => _serializer.Deserialize(json));
+            StringAssert.Contains("Proxy rule 2", exception.Message);
+            StringAssert.Contains(names, exception.Message);
+        }
+
+        [Test]
         public void UnknownRootAndRulePropertiesSurviveRoundTrip()
         {
             const string json = @"{

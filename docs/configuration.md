@@ -71,7 +71,7 @@ Process ownership lookup is best effort for a standard user. ProxiFyre can route
 | Property | Description |
 | --- | --- |
 | `id` | Optional stable identifier used to reference this rule's proxy, for example from `dns.proxyId`. 1–64 letters, digits, `-`, `_`, or `.`; unique, case-insensitive. Unlike the rule position it survives reordering. An empty or whitespace id means no id. An invalid or duplicate id is an error only when `dns.proxyId` in `Proxy` mode refers to it; otherwise it is reported as a warning, has no effect, and is removed when the GUI saves the configuration. Two exceptions: every rule with an id that `dns.proxyId` names keeps it, and of rules sharing any other valid id, the first keeps it. |
-| `enabled` | When `false`, the engine skips the rule at startup and leaves it in the file so it can be turned back on later. Omitted or `true` means the rule is active. Existing configurations without this property are unchanged. |
+| `enabled` | When `false`, the engine skips the rule at startup and leaves it in the file so it can be turned back on later. Omitted, `null`, or `true` means the rule is active. Existing configurations without this property are unchanged. |
 | `appNames` | Application names or paths matched by this rule. An explicit empty string is the catch-all. |
 | `socks5ProxyEndpoint` | SOCKS5 hostname or IPv4 address plus port, for example `proxy.example.com:1080`. |
 | `username`, `password` | Optional SOCKS5 authentication. Configure both or neither. |
@@ -93,7 +93,7 @@ Routing rules are evaluated from top to bottom. The first matching rule wins.
 
 The validator warns about duplicate, overlapping, or shadowed matches without changing rule order. Those warnings consider only enabled rules, so you can keep an unused alternative rule disabled beside an active one for the same application.
 
-At least one proxy rule is required; every rule may be disabled, in which case the service starts but proxies no applications. Disabled rules are still validated (a broken endpoint remains an error) so they can be re-enabled safely. A rule with no meaningful `appNames` entry is retained for compatibility but never matches a process, and validation reports a warning.
+At least one proxy rule is required; every rule may be disabled, in which case the service starts but proxies no applications and validation reports a warning. Disabled rules are still validated (a broken endpoint remains an error) so they can be re-enabled safely. A rule with no meaningful `appNames` entry is retained for compatibility but never matches a process, and validation reports a warning.
 
 ## Exclusions
 

@@ -109,7 +109,8 @@ namespace ProxiFyre.Configuration
         /// configuration still loads. A "dns" value that is not an object, or a DNS setting that
         /// is an object or array, is a configuration error that names the property. So are two
         /// "id" (or "dns") keys that differ only in case: earlier releases kept both, and reading
-        /// one would silently discard the other.
+        /// one would silently discard the other. The same applies to a rule's "enabled" flag,
+        /// where an explicit null means enabled, as an omitted flag does.
         /// </summary>
         private static void PrepareKeysEarlierReleasesIgnored(JObject root)
         {
@@ -125,10 +126,18 @@ namespace ProxiFyre.Configuration
                     if (rule == null)
                         continue;
                     RejectCaseVariants(rule, "id", "Proxy rule " + (index + 1));
+                    RejectCaseVariants(rule, "enabled", "Proxy rule " + (index + 1));
                     foreach (var id in PropertiesNamed(rule, "id"))
                     {
                         if (id.Value.Type == JTokenType.Object || id.Value.Type == JTokenType.Array)
                             id.Value = new JValue(id.Value.ToString(Formatting.None));
+                    }
+
+                    // An explicit null means the same as an omitted flag: the rule is enabled.
+                    foreach (var enabled in PropertiesNamed(rule, "enabled"))
+                    {
+                        if (enabled.Value.Type == JTokenType.Null)
+                            enabled.Remove();
                     }
                 }
             }

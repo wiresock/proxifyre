@@ -60,6 +60,14 @@ namespace ProxiFyre.Configuration
                 ValidateSingleRule(rule, index, issues);
             }
 
+            if (configuration.Proxies.All(rule => rule != null && !rule.Enabled))
+            {
+                issues.Add(Warning(
+                    "PROXIES_ALL_DISABLED",
+                    "Every proxy rule is disabled, so no application traffic is proxied. Enable at least one rule.",
+                    "proxies"));
+            }
+
             ValidateCatchAllOrdering(configuration.Proxies, issues);
             ValidateApplicationOverlap(configuration.Proxies, issues);
             ValidateProxyIds(configuration.Proxies, configuration.Dns, issues);
@@ -659,7 +667,8 @@ namespace ProxiFyre.Configuration
                     "DNS_PROXY_DISABLED",
                     "The DNS proxy (rule " + (ruleIndex + 1) + ") is disabled. Enable that rule or select another proxy; " +
                     "DNS is never switched to another proxy automatically.",
-                    "dns.proxyId"));
+                    "dns.proxyId",
+                    ruleIndex));
                 return;
             }
 

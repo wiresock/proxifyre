@@ -194,11 +194,6 @@ namespace ProxiFyreUI.Forms
             for (var index = 0; index < configuration.Proxies.Count; index++)
             {
                 var rule = configuration.Proxies[index];
-                var warnings = validation.Issues
-                    .Where(issue => issue.ProxyRuleIndex == index)
-                    .Select(issue => issue.Message)
-                    .Distinct()
-                    .ToArray();
                 var rowIndex = routingGrid.Rows.Add(
                     rule == null || rule.Enabled,
                     index + 1,
@@ -208,12 +203,13 @@ namespace ProxiFyreUI.Forms
                     FormatTransport(rule?.Socks5Transport),
                     FormatValues(rule?.SupportedProtocols, "TCP, UDP (default)"),
                     FormatValues(rule?.SupportedAddressFamilies, "IPv4, IPv6 (default)"),
-                    string.Join("; ", warnings));
-                routingGrid.Rows[rowIndex].Tag = index;
-                if (rule != null && !rule.Enabled)
-                    routingGrid.Rows[rowIndex].DefaultCellStyle.ForeColor = SystemColors.GrayText;
-                if (warnings.Length > 0)
-                    routingGrid.Rows[rowIndex].DefaultCellStyle.BackColor = Color.FromArgb(255, 249, 222);
+                    string.Empty);
+                var row = routingGrid.Rows[rowIndex];
+                row.Tag = index;
+                // A null entry has no flag to toggle; validation reports it on the row.
+                if (rule == null)
+                    row.Cells[enabledColumn.Index].ReadOnly = true;
+                ApplyRoutingRowState(row, rule, validation, index);
             }
 
             if (selectIndex >= 0 && selectIndex < routingGrid.Rows.Count)
@@ -223,6 +219,63 @@ namespace ProxiFyreUI.Forms
                 routingGrid.CurrentCell = routingGrid.Rows[selectIndex].Cells[orderColumn.Index];
             }
             UpdateRoutingButtons();
+            RefreshDnsProxyChoices();
+        }
+
+        /// <summary>
+        /// Shows a rule's validation issues and its enabled state on its row: disabled rules in
+        /// gray, rules with issues highlighted.
+        /// </summary>
+        private void ApplyRoutingRowState(DataGridViewRow row, ProxyRule rule, ValidationResult validation, int index)
+        {
+            var warnings = validation.Issues
+                .Where(issue => issue.ProxyRuleIndex == index)
+                .Select(issue => issue.Message)
+                .Distinct()
+                .ToArray();
+            row.Cells[warningsColumn.Index].Value = string.Join("; ", warnings);
+            row.DefaultCellStyle.ForeColor = rule != null && !rule.Enabled ? SystemColors.GrayText : Color.Empty;
+            row.DefaultCellStyle.BackColor = warnings.Length > 0 ? Color.FromArgb(255, 249, 222) : Color.Empty;
+        }
+
+        /// <summary>
+        /// Refreshes every row's validation issues and enabled state, and the DNS proxy choices,
+        /// without rebuilding the grid. Used from cell events: DataGridViewCheckBoxCell keeps
+        /// using the cell after raising CellValueChanged from its key and mouse handlers, so the
+        /// rows must not be cleared there. Falls back to a deferred rebuild when the rows no
+        /// longer line up with the rules.
+        /// </summary>
+        private void RefreshRoutingRowStates()
+        {
+            var configuration = _workspace.Configuration;
+            if (configuration?.Proxies == null)
+                return;
+
+            var rowsMatchRules = routingGrid.Rows.Count == configuration.Proxies.Count;
+            for (var rowIndex = 0; rowsMatchRules && rowIndex < routingGrid.Rows.Count; rowIndex++)
+                rowsMatchRules = routingGrid.Rows[rowIndex].Tag is int tag && tag == rowIndex;
+            if (!rowsMatchRules)
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    if (ReferenceEquals(_workspace.Configuration, configuration))
+                        RefreshRoutingGrid(SelectedRuleIndex);
+                }));
+                return;
+            }
+
+            var validation = _workspace.Validate();
+            var previous = _suppressChanges;
+            _suppressChanges = true;
+            try
+            {
+                for (var index = 0; index < configuration.Proxies.Count; index++)
+                    ApplyRoutingRowState(routingGrid.Rows[index], configuration.Proxies[index], validation, index);
+            }
+            finally
+            {
+                _suppressChanges = previous;
+            }
             RefreshDnsProxyChoices();
         }
 
@@ -633,16 +686,10 @@ namespace ProxiFyreUI.Forms
                 return;
             rule.Enabled = enabled;
             MarkConfigurationChanged();
-            var previous = _suppressChanges;
-            _suppressChanges = true;
-            try
-            {
-                RefreshRoutingGrid(index);
-            }
-            finally
-            {
-                _suppressChanges = previous;
-            }
+            // Not RefreshRoutingGrid: this event can be raised from inside the check box cell's
+            // OnKeyUp or OnMouseUp, which keep using the cell afterwards, and Rows.Clear would
+            // detach it (an unchecked null DataGridView dereference on .NET Framework).
+            RefreshRoutingRowStates();
         }
 
         private void RoutingGrid_SelectionChanged(object sender, EventArgs e)

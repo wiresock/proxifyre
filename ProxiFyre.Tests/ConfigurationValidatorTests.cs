@@ -308,6 +308,10 @@ namespace ProxiFyre.Tests
             var result = _validator.Validate(configuration);
             Assert.That(result.HasErrors, Is.False);
             NoIssueWithPrefix(result, "PROXIES_EMPTY");
+            HasIssue(result, "PROXIES_ALL_DISABLED", ValidationSeverity.Warning);
+
+            second.Enabled = true;
+            NoIssueWithPrefix(_validator.Validate(configuration), "PROXIES_ALL_DISABLED");
         }
 
         [Test]
