@@ -126,6 +126,12 @@ namespace ProxiFyre
             {
                 ruleIndex++;
                 proxyHandles[ruleIndex] = new IntPtr(-1);
+                if (!appSettings.Enabled)
+                {
+                    LoggerInstance.Info(FormatDisabledRuleMessage(ruleIndex, appSettings));
+                    continue;
+                }
+
                 var protocolSelection = ConfigurationValueParser.GetProtocols(appSettings.SupportedProtocols);
                 var addressFamilySelection =
                     ConfigurationValueParser.GetAddressFamilies(appSettings.SupportedAddressFamilies);
@@ -314,6 +320,15 @@ namespace ProxiFyre
         {
             var location = string.IsNullOrWhiteSpace(issue.Path) ? string.Empty : $" at {issue.Path}";
             return $"Configuration {issue.Severity.ToString().ToLowerInvariant()} {issue.Code}{location}: {issue.Message}";
+        }
+
+        private static string FormatDisabledRuleMessage(int index, ProxyRule rule)
+        {
+            var applications = rule.AppNames != null && rule.AppNames.Count > 0
+                ? string.Join(", ", rule.AppNames.Select(name => string.IsNullOrEmpty(name) ? "<catch-all>" : name))
+                : "(no applications)";
+            var id = string.IsNullOrWhiteSpace(rule.Id) ? string.Empty : $" id '{rule.Id.Trim()}'";
+            return $"Skipping disabled proxy rule {index + 1}{id} ({applications} -> {rule.Socks5ProxyEndpoint}).";
         }
 
         private static SupportedProtocolsEnum MapProtocols(ProxyProtocolSelection selection)

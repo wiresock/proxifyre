@@ -53,6 +53,25 @@ namespace ProxiFyre.Tests
             Assert.That(rule.TlsAllowInvalidCertificate, Is.True);
             CollectionAssert.AreEqual(new[] { "TCP", "UDP" }, rule.SupportedProtocols);
             CollectionAssert.AreEqual(new[] { "IPv4", "IPv6" }, rule.SupportedAddressFamilies);
+            Assert.That(rule.Enabled, Is.True);
+        }
+
+        [Test]
+        public void MissingEnabledPropertyDefaultsToTrueAndIsOmittedWhenTrue()
+        {
+            var configuration = _serializer.Deserialize(
+                @"{""proxies"":[{""appNames"":[""browser""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]}");
+
+            Assert.That(configuration.Proxies[0].Enabled, Is.True);
+
+            configuration.Proxies[0].Enabled = true;
+            var json = JObject.Parse(_serializer.Serialize(configuration));
+            Assert.That(json["proxies"][0]["enabled"], Is.Null);
+
+            configuration.Proxies[0].Enabled = false;
+            var disabled = _serializer.Deserialize(_serializer.Serialize(configuration));
+            Assert.That(disabled.Proxies[0].Enabled, Is.False);
+            Assert.That((bool)JObject.Parse(_serializer.Serialize(configuration))["proxies"][0]["enabled"], Is.False);
         }
 
         [Test]
@@ -91,6 +110,7 @@ namespace ProxiFyre.Tests
             Assert.That(configuration.Proxies[0].SupportedProtocols, Is.Null);
             Assert.That(configuration.Proxies[0].SupportedAddressFamilies, Is.Null);
             Assert.That(configuration.Proxies[0].Socks5Transport, Is.Null);
+            Assert.That(configuration.Proxies[0].Enabled, Is.True);
         }
 
         [Test]

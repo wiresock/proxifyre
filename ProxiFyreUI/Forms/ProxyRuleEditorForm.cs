@@ -48,6 +48,7 @@ namespace ProxiFyreUI.Forms
         private void LoadRule(ProxyRule rule)
         {
             ResultRule = _serializer.CloneRule(rule);
+            enabledCheckBox.Checked = rule.Enabled;
             var applications = rule.AppNames ?? new List<string>();
             catchAllCheckBox.Checked = applications.Any(value => value != null && value.Length == 0);
             foreach (var application in applications.Where(value => !string.IsNullOrEmpty(value)))
@@ -99,6 +100,7 @@ namespace ProxiFyreUI.Forms
                 ? new ProxyRule()
                 : _serializer.CloneRule(ResultRule);
 
+            candidate.Enabled = enabledCheckBox.Checked;
             candidate.AppNames = applicationsListBox.Items.Cast<object>()
                 .Select(item => item?.ToString())
                 .Where(value => !string.IsNullOrEmpty(value))

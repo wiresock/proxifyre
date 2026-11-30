@@ -403,14 +403,23 @@ namespace ProxiFyre.Configuration
 
         private static void ValidateCatchAllOrdering(IList<ProxyRule> rules, ICollection<ValidationIssue> issues)
         {
-            var catchAllRules = new List<int>();
+            // Disabled rules are skipped at startup, so only enabled rules can shadow or be shadowed.
+            var enabledIndexes = new List<int>();
             for (var index = 0; index < rules.Count; index++)
             {
+                if (IsEnabled(rules[index]))
+                    enabledIndexes.Add(index);
+            }
+
+            var catchAllRules = new List<int>();
+            for (var position = 0; position < enabledIndexes.Count; position++)
+            {
+                var index = enabledIndexes[position];
                 var rule = rules[index];
-                if (rule != null && rule.AppNames != null && rule.AppNames.Contains(string.Empty))
+                if (rule.AppNames != null && rule.AppNames.Contains(string.Empty))
                 {
                     catchAllRules.Add(index);
-                    if (index < rules.Count - 1)
+                    if (position < enabledIndexes.Count - 1)
                     {
                         issues.Add(Warning(
                             "CATCH_ALL_NOT_LAST",
@@ -440,7 +449,7 @@ namespace ProxiFyre.Configuration
             for (var ruleIndex = 0; ruleIndex < rules.Count; ruleIndex++)
             {
                 var rule = rules[ruleIndex];
-                if (rule == null || rule.AppNames == null)
+                if (!IsEnabled(rule) || rule.AppNames == null)
                     continue;
 
                 var currentRuleMatches = new List<ApplicationMatch>();
@@ -644,6 +653,16 @@ namespace ProxiFyre.Configuration
             }
 
             var rule = rules[ruleIndex];
+            if (!rule.Enabled)
+            {
+                issues.Add(Error(
+                    "DNS_PROXY_DISABLED",
+                    "The DNS proxy (rule " + (ruleIndex + 1) + ") is disabled. Enable that rule or select another proxy; " +
+                    "DNS is never switched to another proxy automatically.",
+                    "dns.proxyId"));
+                return;
+            }
+
             ProxyProtocolSelection protocols;
             try
             {
@@ -718,6 +737,11 @@ namespace ProxiFyre.Configuration
                     "addressed to " + unsupported + " servers are blocked rather than sent directly.",
                     "dns.proxyId"));
             }
+        }
+
+        private static bool IsEnabled(ProxyRule rule)
+        {
+            return rule != null && rule.Enabled;
         }
 
         private static string RulePath(int index)

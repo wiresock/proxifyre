@@ -2,6 +2,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 
 namespace ProxiFyre.Configuration
 {
@@ -58,6 +59,7 @@ namespace ProxiFyre.Configuration
         {
             AppNames = new List<string>();
             ExtensionData = new Dictionary<string, JToken>(StringComparer.Ordinal);
+            Enabled = true;
         }
 
         /// <summary>
@@ -67,6 +69,15 @@ namespace ProxiFyre.Configuration
         /// </summary>
         [JsonProperty("id", NullValueHandling = NullValueHandling.Ignore, Order = -2)]
         public string Id { get; set; }
+
+        /// <summary>
+        /// When false, the engine skips this rule at startup and leaves it in the configuration
+        /// so it can be turned back on later. Omitted or missing means true, so existing
+        /// configurations keep their current behavior.
+        /// </summary>
+        [JsonProperty("enabled", DefaultValueHandling = DefaultValueHandling.IgnoreAndPopulate, Order = -1)]
+        [DefaultValue(true)]
+        public bool Enabled { get; set; }
 
         [JsonProperty("appNames")]
         public List<string> AppNames { get; set; }

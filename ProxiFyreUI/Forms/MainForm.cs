@@ -200,6 +200,7 @@ namespace ProxiFyreUI.Forms
                     .Distinct()
                     .ToArray();
                 var rowIndex = routingGrid.Rows.Add(
+                    rule == null || rule.Enabled,
                     index + 1,
                     FormatApplications(rule?.AppNames),
                     rule?.Socks5ProxyEndpoint ?? string.Empty,
@@ -209,6 +210,8 @@ namespace ProxiFyreUI.Forms
                     FormatValues(rule?.SupportedAddressFamilies, "IPv4, IPv6 (default)"),
                     string.Join("; ", warnings));
                 routingGrid.Rows[rowIndex].Tag = index;
+                if (rule != null && !rule.Enabled)
+                    routingGrid.Rows[rowIndex].DefaultCellStyle.ForeColor = SystemColors.GrayText;
                 if (warnings.Length > 0)
                     routingGrid.Rows[rowIndex].DefaultCellStyle.BackColor = Color.FromArgb(255, 249, 222);
             }
@@ -217,7 +220,7 @@ namespace ProxiFyreUI.Forms
             {
                 routingGrid.ClearSelection();
                 routingGrid.Rows[selectIndex].Selected = true;
-                routingGrid.CurrentCell = routingGrid.Rows[selectIndex].Cells[0];
+                routingGrid.CurrentCell = routingGrid.Rows[selectIndex].Cells[orderColumn.Index];
             }
             UpdateRoutingButtons();
             RefreshDnsProxyChoices();
@@ -287,7 +290,8 @@ namespace ProxiFyreUI.Forms
                         continue;
                     var text = "Rule " + (index + 1) + ": " + (rule.Socks5ProxyEndpoint ?? "(no endpoint)") +
                                " — " + FormatApplications(rule.AppNames) +
-                               (string.IsNullOrWhiteSpace(rule.Id) ? string.Empty : " [id: " + rule.Id.Trim() + "]");
+                               (string.IsNullOrWhiteSpace(rule.Id) ? string.Empty : " [id: " + rule.Id.Trim() + "]") +
+                               (rule.Enabled ? string.Empty : " (disabled)");
                     var itemIndex = dnsProxyComboBox.Items.Add(new DnsProxyChoice(rule, text));
                     // The first rule with the id, as validation and the service resolve it.
                     if (selectedIndex < 0 && !string.IsNullOrWhiteSpace(selectedId) && rule.Id != null &&
@@ -594,8 +598,51 @@ namespace ProxiFyreUI.Forms
 
         private void RoutingGrid_CellDoubleClick(object sender, DataGridViewCellEventArgs e)
         {
-            if (!ConfigurationMutationBlocked && e.RowIndex >= 0)
-                EditRuleButton_Click(sender, EventArgs.Empty);
+            if (ConfigurationMutationBlocked || e.RowIndex < 0)
+                return;
+            if (e.ColumnIndex == enabledColumn.Index)
+                return;
+            EditRuleButton_Click(sender, EventArgs.Empty);
+        }
+
+        private void RoutingGrid_CurrentCellDirtyStateChanged(object sender, EventArgs e)
+        {
+            if (routingGrid.IsCurrentCellDirty &&
+                routingGrid.CurrentCell != null &&
+                routingGrid.CurrentCell.OwningColumn == enabledColumn)
+            {
+                routingGrid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+            }
+        }
+
+        private void RoutingGrid_CellValueChanged(object sender, DataGridViewCellEventArgs e)
+        {
+            if (_suppressChanges || ConfigurationMutationBlocked || e.RowIndex < 0 ||
+                e.ColumnIndex != enabledColumn.Index)
+                return;
+            if (!(routingGrid.Rows[e.RowIndex].Tag is int index))
+                return;
+            var configuration = _workspace.Configuration;
+            if (configuration?.Proxies == null || index < 0 || index >= configuration.Proxies.Count)
+                return;
+            var rule = configuration.Proxies[index];
+            if (rule == null)
+                return;
+            var enabled = routingGrid.Rows[e.RowIndex].Cells[enabledColumn.Index].Value is bool value && value;
+            if (rule.Enabled == enabled)
+                return;
+            rule.Enabled = enabled;
+            MarkConfigurationChanged();
+            var previous = _suppressChanges;
+            _suppressChanges = true;
+            try
+            {
+                RefreshRoutingGrid(index);
+            }
+            finally
+            {
+                _suppressChanges = previous;
+            }
         }
 
         private void RoutingGrid_SelectionChanged(object sender, EventArgs e)

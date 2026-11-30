@@ -296,6 +296,59 @@ namespace ProxiFyre.Tests
             Assert.That(result.IsValid, Is.True);
         }
 
+        [Test]
+        public void AllDisabledRulesRemainValidAndAreNotAnEmptyProxyList()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].Enabled = false;
+            var second = TestModels.ValidRule();
+            second.Enabled = false;
+            configuration.Proxies.Add(second);
+
+            var result = _validator.Validate(configuration);
+            Assert.That(result.HasErrors, Is.False);
+            NoIssueWithPrefix(result, "PROXIES_EMPTY");
+        }
+
+        [Test]
+        public void DisabledRulesAreStillValidated()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].Enabled = false;
+            configuration.Proxies[0].Socks5ProxyEndpoint = "";
+
+            HasIssue(_validator.Validate(configuration), "ENDPOINT_MISSING", ValidationSeverity.Error);
+        }
+
+        [Test]
+        public void DisabledRulesAreIgnoredForOverlapAndCatchAllOrdering()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "firefox" };
+            configuration.Proxies[0].Enabled = false;
+            var overlapping = TestModels.ValidRule();
+            overlapping.AppNames = new List<string> { "firefox.exe" };
+            configuration.Proxies.Add(overlapping);
+
+            var overlap = _validator.Validate(configuration);
+            NoIssueWithPrefix(overlap, "APP_MATCH_SHADOWED");
+            NoIssueWithPrefix(overlap, "APP_MATCH_DUPLICATE");
+
+            var catchAllFirst = TestModels.ValidConfiguration();
+            catchAllFirst.Proxies[0].AppNames = new List<string> { string.Empty };
+            var laterDisabled = TestModels.ValidRule();
+            laterDisabled.Enabled = false;
+            catchAllFirst.Proxies.Add(laterDisabled);
+            NoIssueWithPrefix(_validator.Validate(catchAllFirst), "CATCH_ALL_NOT_LAST");
+
+            var disabledCatchAll = TestModels.ValidConfiguration();
+            disabledCatchAll.Proxies[0].AppNames = new List<string> { string.Empty };
+            disabledCatchAll.Proxies[0].Enabled = false;
+            disabledCatchAll.Proxies.Add(TestModels.ValidRule());
+            NoIssueWithPrefix(_validator.Validate(disabledCatchAll), "CATCH_ALL_NOT_LAST");
+            NoIssueWithPrefix(_validator.Validate(disabledCatchAll), "MULTIPLE_CATCH_ALL_RULES");
+        }
+
         private static void HasIssue(ValidationResult result, string code, ValidationSeverity severity)
         {
             Assert.That(
