@@ -10,6 +10,9 @@ on:
 jobs:
   build-and-package:
     strategy:
+      # Let the other platforms finish when one fails, so a flaky leg can be re-run on its own.
+      # upload-release still needs every leg to succeed.
+      fail-fast: false
       matrix:
         include:
           - platform: 'x86'
@@ -33,18 +36,12 @@ jobs:
         with:
           vs-version: '[17.0,18.0)'
 
-      - name: Install vcpkg
-        shell: bash
-        run: |
-          git clone https://github.com/Microsoft/vcpkg.git
-          cd vcpkg
-          ./bootstrap-vcpkg.sh
-          ./vcpkg integrate install
-
-      - name: Install dependencies via vcpkg
-        run: |
-          ./vcpkg/vcpkg install ms-gsl:x86-windows ms-gsl:x64-windows ms-gsl:arm64-windows
-          ./vcpkg/vcpkg install boost-pool:x86-windows boost-pool:x64-windows boost-pool:arm64-windows
+      - name: Install vcpkg and dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          packages: >-
+            ms-gsl:x86-windows ms-gsl:x64-windows ms-gsl:arm64-windows
+            boost-pool:x86-windows boost-pool:x64-windows boost-pool:arm64-windows
 
       - name: Install NuGet CLI
         run: choco install nuget.commandline
@@ -189,6 +186,16 @@ jobs:
           ) | ForEach-Object { Join-Path $payload $_ }
           ./scripts/Test-UnsignedArtifacts.ps1 -Path $modules
 
+      # The Windows Packet Filter MSI and Visual C++ runtime are pinned by size and hashes in
+      # Build-Installer.ps1, which verifies a cached copy like a downloaded one.
+      - name: Restore cached installer prerequisites
+        id: prerequisites-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}\installer-prerequisites
+          key: installer-prerequisites-${{ matrix.platform }}-${{ hashFiles('scripts/Build-Installer.ps1') }}
+          restore-keys: installer-prerequisites-${{ matrix.platform }}-
+
       - name: Build MSI and prerequisite setup bundle
         shell: pwsh
         run: |
@@ -197,8 +204,16 @@ jobs:
             -Version '${{ env.VERSION }}' `
             -PayloadDirectory 'bin\exe\${{ matrix.platform }}\${{ matrix.build_configuration }}' `
             -OutputDirectory 'bin\installer\${{ matrix.platform }}\${{ matrix.build_configuration }}' `
+            -DownloadCacheDirectory '${{ runner.temp }}\installer-prerequisites' `
             -NoRestore `
             -Force
+
+      - name: Cache installer prerequisites
+        if: steps.prerequisites-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}\installer-prerequisites
+          key: ${{ steps.prerequisites-cache.outputs.cache-primary-key }}
 
       - name: Package Release
         uses: thedoctor0/zip-release@0.7.1

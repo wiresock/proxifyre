@@ -3,6 +3,7 @@ namespace ProxiFyreUI.Forms
     partial class ProxyRuleEditorForm
     {
         private System.ComponentModel.IContainer components = null;
+        private System.Windows.Forms.CheckBox enabledCheckBox;
         private System.Windows.Forms.GroupBox applicationsGroupBox;
         private System.Windows.Forms.ListBox applicationsListBox;
         private System.Windows.Forms.Button addRunningProcessButton;
@@ -52,6 +53,7 @@ namespace ProxiFyreUI.Forms
         private void InitializeComponent()
         {
             this.components = new System.ComponentModel.Container();
+            this.enabledCheckBox = new System.Windows.Forms.CheckBox();
             this.applicationsGroupBox = new System.Windows.Forms.GroupBox();
             this.catchAllExplanationLabel = new System.Windows.Forms.Label();
             this.catchAllCheckBox = new System.Windows.Forms.CheckBox();
@@ -98,6 +100,15 @@ namespace ProxiFyreUI.Forms
             this.transportGroupBox.SuspendLayout();
             ((System.ComponentModel.ISupportInitialize)(this.errorProvider)).BeginInit();
             this.SuspendLayout();
+            this.enabledCheckBox.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Bottom | System.Windows.Forms.AnchorStyles.Left)));
+            this.enabledCheckBox.AutoSize = true;
+            this.enabledCheckBox.Location = new System.Drawing.Point(12, 668);
+            this.enabledCheckBox.Name = "enabledCheckBox";
+            this.enabledCheckBox.Size = new System.Drawing.Size(430, 19);
+            this.enabledCheckBox.TabIndex = 5;
+            this.enabledCheckBox.Text = "Enable this rule (clear to keep it without sending traffic through the proxy)";
+            this.enabledCheckBox.UseVisualStyleBackColor = true;
+            this.enabledCheckBox.CheckedChanged += new System.EventHandler(this.EnabledCheckBox_CheckedChanged);
             this.applicationsGroupBox.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) | System.Windows.Forms.AnchorStyles.Right)));
             this.applicationsGroupBox.Controls.Add(this.catchAllExplanationLabel);
             this.applicationsGroupBox.Controls.Add(this.catchAllCheckBox);
@@ -387,7 +398,7 @@ namespace ProxiFyreUI.Forms
             this.okButton.Location = new System.Drawing.Point(676, 663);
             this.okButton.Name = "okButton";
             this.okButton.Size = new System.Drawing.Size(75, 28);
-            this.okButton.TabIndex = 5;
+            this.okButton.TabIndex = 6;
             this.okButton.Text = "OK";
             this.okButton.UseVisualStyleBackColor = true;
             this.okButton.Click += new System.EventHandler(this.OkButton_Click);
@@ -396,7 +407,7 @@ namespace ProxiFyreUI.Forms
             this.cancelButton.Location = new System.Drawing.Point(757, 663);
             this.cancelButton.Name = "cancelButton";
             this.cancelButton.Size = new System.Drawing.Size(75, 28);
-            this.cancelButton.TabIndex = 6;
+            this.cancelButton.TabIndex = 7;
             this.cancelButton.Text = "Cancel";
             this.cancelButton.UseVisualStyleBackColor = true;
             this.errorProvider.BlinkStyle = System.Windows.Forms.ErrorBlinkStyle.NeverBlink;
@@ -413,6 +424,7 @@ namespace ProxiFyreUI.Forms
             this.Controls.Add(this.trafficGroupBox);
             this.Controls.Add(this.proxyGroupBox);
             this.Controls.Add(this.applicationsGroupBox);
+            this.Controls.Add(this.enabledCheckBox);
             this.Font = global::ProxiFyreUI.Infrastructure.WinFormsFontBootstrap.CreateUiFont("Segoe UI", 9F);
             this.FormBorderStyle = System.Windows.Forms.FormBorderStyle.Sizable;
             this.MaximizeBox = false;

@@ -42,7 +42,7 @@ The live configuration is always `app-config.json` beside the resolved engine. G
 
 ## Editing rules
 
-Routing rules are evaluated from top to bottom, and the first match wins. Use **Move Up** and **Move Down** to change the serialized order. The dedicated catch-all option is shown as **All unmatched applications** and is serialized as one explicit empty string in `appNames`. Put it last: an earlier catch-all shadows every later rule, and the validator reports that condition immediately.
+Routing rules are evaluated from top to bottom, and the first match wins. Use **Move Up** and **Move Down** to change the serialized order. Clear the **Enabled** checkbox on a row, or clear **Enable this rule** beside **OK** in the rule editor and click **OK**, then use **Save** or **Apply & Restart** to leave a rule in the configuration without routing traffic through it. Disabled rules are shown in gray, skipped when the service starts, and ignored when the validator reports overlap or catch-all shadowing. If DNS is in **Proxy** mode, the selected DNS proxy rule must be enabled, and neither its **Enabled** checkbox in the rule list nor **Enable this rule** in the rule editor can be cleared while it is. If **Proxy** mode points at a disabled rule, for example after choosing one as the DNS proxy, the DNS settings show a notice with an **Enable rule** button. The dedicated catch-all option is shown as **All unmatched applications** and is serialized as one explicit empty string in `appNames`. Put it last: an earlier catch-all shadows every later enabled rule, and the validator reports that condition immediately. The rule list and the rule editor also warn about a disabled catch-all that is not last, because it would shadow every later rule if enabled again or if the configuration were run by ProxiFyre 2.7.0 or earlier, which ignore the **Enabled** setting.
 
 Application entries without a slash match an executable name. Entries containing a slash or backslash match against the full path. Exclusions are separate from routing entries, take priority over catch-all routing, and deliberately use permissive process-name or path-substring matching. Exclude the carrier process of another VPN or tunnel when necessary to avoid recursive routing.
 
@@ -99,12 +99,12 @@ msbuild ProxiFyreSetupEngineExtension\ProxiFyreSetupEngineExtension.vcxproj -t:R
 dotnet restore ProxiFyre.Installer\ProxiFyre.Installer.wixproj --configfile NuGet.Installer.Config --locked-mode
 dotnet restore ProxiFyre.Bundle\ProxiFyre.Bundle.wixproj --configfile NuGet.Installer.Config --locked-mode
 
-msbuild socksify.sln -t:Rebuild -v:minimal -p:Configuration=Release -p:Platform=x64 -p:Version=2.7.0
+msbuild socksify.sln -t:Rebuild -v:minimal -p:Configuration=Release -p:Platform=x64 -p:Version=2.8.0
 vstest.console.exe bin\tests\x64\Release\ProxiFyre.Tests.dll /TestAdapterPath:packages\NUnit3TestAdapter.4.6.0\build\net462 /Platform:x64
-pwsh -File scripts\Build-Installer.ps1 -Platform x64 -Version 2.7.0 -NoRestore
+pwsh -File scripts\Build-Installer.ps1 -Platform x64 -Version 2.8.0 -NoRestore
 ```
 
-The legacy `packages.config` projects, the two native setup helpers, and the two WiX projects are restored separately so their package-management models and locked installer dependency graph do not interfere with one another. `Directory.Build.props` is the repository version source; the explicit `2.7.0` arguments above make release validation unambiguous and must match it. Replace `x64` with `x86` for tests on a matching host. The ARM64 payload can be cross-built when the Visual Studio toolchain is installed, but its tests must run on Windows ARM64 rather than an x64 CI host. Architecture-specific runtime files, including `ProxiFyre.exe`, the native `ProxiFyreUI.exe` host, `ProxiFyreUI.Managed.dll`, `socksify.dll`, `ProxiFyre.Configuration.dll`, managed dependencies, and the sample configuration, are placed in:
+The legacy `packages.config` projects, the two native setup helpers, and the two WiX projects are restored separately so their package-management models and locked installer dependency graph do not interfere with one another. `Directory.Build.props` is the repository version source; the explicit `2.8.0` arguments above make release validation unambiguous and must match it. Replace `x64` with `x86` for tests on a matching host. The ARM64 payload can be cross-built when the Visual Studio toolchain is installed, but its tests must run on Windows ARM64 rather than an x64 CI host. Architecture-specific runtime files, including `ProxiFyre.exe`, the native `ProxiFyreUI.exe` host, `ProxiFyreUI.Managed.dll`, `socksify.dll`, `ProxiFyre.Configuration.dll`, managed dependencies, and the sample configuration, are placed in:
 
 ```text
 bin\exe\<architecture>\Release\

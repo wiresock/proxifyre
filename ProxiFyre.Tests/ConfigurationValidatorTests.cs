@@ -296,6 +296,102 @@ namespace ProxiFyre.Tests
             Assert.That(result.IsValid, Is.True);
         }
 
+        [Test]
+        public void AllDisabledRulesRemainValidAndAreNotAnEmptyProxyList()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].Enabled = false;
+            var second = TestModels.ValidRule();
+            second.Enabled = false;
+            configuration.Proxies.Add(second);
+
+            var result = _validator.Validate(configuration);
+            Assert.That(result.HasErrors, Is.False);
+            NoIssueWithPrefix(result, "PROXIES_EMPTY");
+            HasIssue(result, "PROXIES_ALL_DISABLED", ValidationSeverity.Warning);
+
+            second.Enabled = true;
+            NoIssueWithPrefix(_validator.Validate(configuration), "PROXIES_ALL_DISABLED");
+        }
+
+        [Test]
+        public void AllDisabledWarningTreatsNullEntriesAsNotEnabled()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].Enabled = false;
+            configuration.Proxies.Insert(0, null);
+
+            var result = _validator.Validate(configuration);
+            HasIssue(result, "PROXY_NULL", ValidationSeverity.Error);
+            HasIssue(result, "PROXIES_ALL_DISABLED", ValidationSeverity.Warning);
+
+            // Only null entries: PROXY_NULL alone, since there is no rule to enable.
+            var onlyNull = TestModels.ValidConfiguration();
+            onlyNull.Proxies[0] = null;
+            NoIssueWithPrefix(_validator.Validate(onlyNull), "PROXIES_ALL_DISABLED");
+        }
+
+        [Test]
+        public void IgnoredEnabledFlagIsAbbreviatedWithoutSplittingASurrogatePair()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            // The emoji's high surrogate is the last character a plain cut would keep.
+            configuration.Proxies[0].IgnoredEnabledFlag = new string('a', 62) + "\U0001F600" + "tail";
+
+            var issue = _validator.Validate(configuration).Issues.Single(item => item.Code == "ENABLED_FLAG_IGNORED");
+            StringAssert.Contains(new string('a', 62) + "…", issue.Message);
+            Assert.That(issue.Message.Any(char.IsSurrogate), Is.False);
+        }
+
+        [Test]
+        public void DisabledRulesAreStillValidated()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].Enabled = false;
+            configuration.Proxies[0].Socks5ProxyEndpoint = "";
+
+            HasIssue(_validator.Validate(configuration), "ENDPOINT_MISSING", ValidationSeverity.Error);
+        }
+
+        [Test]
+        public void DisabledRulesAreIgnoredForOverlapAndCatchAllOrdering()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "firefox" };
+            configuration.Proxies[0].Enabled = false;
+            var overlapping = TestModels.ValidRule();
+            overlapping.AppNames = new List<string> { "firefox.exe" };
+            configuration.Proxies.Add(overlapping);
+
+            NoIssueWithPrefix(_validator.Validate(configuration), "APP_MATCH_SHADOWED");
+
+            // Positive control: the same two rules, both enabled, do overlap.
+            configuration.Proxies[0].Enabled = true;
+            HasIssue(_validator.Validate(configuration), "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
+
+            // Duplicates within one rule are still reported when that rule is disabled.
+            var duplicateInDisabled = TestModels.ValidConfiguration();
+            duplicateInDisabled.Proxies[0].AppNames = new List<string> { "firefox", "FIREFOX" };
+            duplicateInDisabled.Proxies[0].Enabled = false;
+            HasIssue(_validator.Validate(duplicateInDisabled), "APP_MATCH_DUPLICATE", ValidationSeverity.Warning);
+
+            var catchAllFirst = TestModels.ValidConfiguration();
+            catchAllFirst.Proxies[0].AppNames = new List<string> { string.Empty };
+            var laterDisabled = TestModels.ValidRule();
+            laterDisabled.Enabled = false;
+            catchAllFirst.Proxies.Add(laterDisabled);
+            NoIssueWithPrefix(_validator.Validate(catchAllFirst), "CATCH_ALL_NOT_LAST");
+            laterDisabled.Enabled = true;
+            HasIssue(_validator.Validate(catchAllFirst), "CATCH_ALL_NOT_LAST", ValidationSeverity.Warning);
+
+            var disabledCatchAll = TestModels.ValidConfiguration();
+            disabledCatchAll.Proxies[0].AppNames = new List<string> { string.Empty };
+            disabledCatchAll.Proxies[0].Enabled = false;
+            disabledCatchAll.Proxies.Add(TestModels.ValidRule());
+            NoIssueWithPrefix(_validator.Validate(disabledCatchAll), "CATCH_ALL_NOT_LAST");
+            NoIssueWithPrefix(_validator.Validate(disabledCatchAll), "MULTIPLE_CATCH_ALL_RULES");
+        }
+
         private static void HasIssue(ValidationResult result, string code, ValidationSeverity severity)
         {
             Assert.That(

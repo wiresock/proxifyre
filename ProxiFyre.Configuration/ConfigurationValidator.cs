@@ -60,6 +60,16 @@ namespace ProxiFyre.Configuration
                 ValidateSingleRule(rule, index, issues);
             }
 
+            // A null entry is not an enabled rule either (PROXY_NULL reports it); a list of only
+            // null entries gets no warning because it has no rule to enable.
+            if (configuration.Proxies.Any(rule => rule != null) && !configuration.Proxies.Any(IsEnabled))
+            {
+                issues.Add(Warning(
+                    "PROXIES_ALL_DISABLED",
+                    "No proxy rule is enabled, so no application traffic is proxied. Enable at least one rule.",
+                    "proxies"));
+            }
+
             ValidateCatchAllOrdering(configuration.Proxies, issues);
             ValidateApplicationOverlap(configuration.Proxies, issues);
             ValidateProxyIds(configuration.Proxies, configuration.Dns, issues);
@@ -119,6 +129,17 @@ namespace ProxiFyre.Configuration
         private static void ValidateSingleRule(ProxyRule rule, int? index, ICollection<ValidationIssue> issues)
         {
             var prefix = index.HasValue ? RulePath(index.Value) : "proxy";
+
+            if (rule.IgnoredEnabledFlag != null)
+            {
+                issues.Add(Warning(
+                    "ENABLED_FLAG_IGNORED",
+                    "The rule's enabled flag (" + Abbreviate(rule.IgnoredEnabledFlag, 64) + ") is not a single true or false value, so " +
+                    "it is ignored and the rule stays enabled. Set \"enabled\" to true or false; saving from the GUI " +
+                    "removes the ignored value.",
+                    prefix + ".enabled",
+                    index));
+            }
 
             ProxyEndpoint endpoint;
             EndpointParseError endpointError;
@@ -403,14 +424,23 @@ namespace ProxiFyre.Configuration
 
         private static void ValidateCatchAllOrdering(IList<ProxyRule> rules, ICollection<ValidationIssue> issues)
         {
-            var catchAllRules = new List<int>();
+            // Disabled rules are skipped at startup, so only enabled rules can shadow or be shadowed.
+            var enabledIndexes = new List<int>();
             for (var index = 0; index < rules.Count; index++)
             {
+                if (IsEnabled(rules[index]))
+                    enabledIndexes.Add(index);
+            }
+
+            var catchAllRules = new List<int>();
+            for (var position = 0; position < enabledIndexes.Count; position++)
+            {
+                var index = enabledIndexes[position];
                 var rule = rules[index];
-                if (rule != null && rule.AppNames != null && rule.AppNames.Contains(string.Empty))
+                if (rule.AppNames != null && rule.AppNames.Contains(string.Empty))
                 {
                     catchAllRules.Add(index);
-                    if (index < rules.Count - 1)
+                    if (position < enabledIndexes.Count - 1)
                     {
                         issues.Add(Warning(
                             "CATCH_ALL_NOT_LAST",
@@ -440,7 +470,7 @@ namespace ProxiFyre.Configuration
             for (var ruleIndex = 0; ruleIndex < rules.Count; ruleIndex++)
             {
                 var rule = rules[ruleIndex];
-                if (rule == null || rule.AppNames == null)
+                if (!IsEnabled(rule) || rule.AppNames == null)
                     continue;
 
                 var currentRuleMatches = new List<ApplicationMatch>();
@@ -644,6 +674,18 @@ namespace ProxiFyre.Configuration
             }
 
             var rule = rules[ruleIndex];
+            if (!rule.Enabled)
+            {
+                issues.Add(Error(
+                    "DNS_PROXY_DISABLED",
+                    "The DNS proxy (rule " + (ruleIndex + 1) + ") is disabled. Enable that rule or select another proxy; " +
+                    "DNS is never switched to another proxy automatically.",
+                    "dns.proxyId",
+                    ruleIndex));
+                // Keep checking the rest of the DNS settings, so that re-enabling the rule does
+                // not reveal further errors that were present all along.
+            }
+
             ProxyProtocolSelection protocols;
             try
             {
@@ -718,6 +760,26 @@ namespace ProxiFyre.Configuration
                     "addressed to " + unsupported + " servers are blocked rather than sent directly.",
                     "dns.proxyId"));
             }
+        }
+
+        /// <summary>
+        /// Shortens text quoted from the configuration, such as an ignored value that may be a
+        /// large object, so a message stays readable in the GUI and the service log.
+        /// </summary>
+        private static string Abbreviate(string text, int maximumLength)
+        {
+            if (text.Length <= maximumLength)
+                return text;
+            var length = maximumLength - 1;
+            // Never split a surrogate pair, which would leave half a character in the message.
+            if (char.IsHighSurrogate(text[length - 1]))
+                length--;
+            return text.Substring(0, length) + "\u2026";
+        }
+
+        private static bool IsEnabled(ProxyRule rule)
+        {
+            return rule != null && rule.Enabled;
         }
 
         private static string RulePath(int index)

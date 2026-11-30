@@ -3,6 +3,7 @@ using NUnit.Framework;
 using ProxiFyre.Configuration;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 
 namespace ProxiFyre.Tests
 {
@@ -53,6 +54,169 @@ namespace ProxiFyre.Tests
             Assert.That(rule.TlsAllowInvalidCertificate, Is.True);
             CollectionAssert.AreEqual(new[] { "TCP", "UDP" }, rule.SupportedProtocols);
             CollectionAssert.AreEqual(new[] { "IPv4", "IPv6" }, rule.SupportedAddressFamilies);
+            Assert.That(rule.Enabled, Is.True);
+        }
+
+        [Test]
+        public void MissingEnabledPropertyDefaultsToTrueAndIsOmittedWhenTrue()
+        {
+            var configuration = _serializer.Deserialize(
+                @"{""proxies"":[{""appNames"":[""browser""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]}");
+
+            Assert.That(configuration.Proxies[0].Enabled, Is.True);
+
+            configuration.Proxies[0].Enabled = true;
+            var json = JObject.Parse(_serializer.Serialize(configuration));
+            Assert.That(json["proxies"][0]["enabled"], Is.Null);
+
+            configuration.Proxies[0].Enabled = false;
+            var disabled = _serializer.Deserialize(_serializer.Serialize(configuration));
+            Assert.That(disabled.Proxies[0].Enabled, Is.False);
+            Assert.That((bool)JObject.Parse(_serializer.Serialize(configuration))["proxies"][0]["enabled"], Is.False);
+        }
+
+        [Test]
+        public void NullEnabledPropertyMeansEnabled()
+        {
+            var configuration = _serializer.Deserialize(
+                @"{""proxies"":[{""enabled"":null,""appNames"":[""browser""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]}");
+
+            Assert.That(configuration.Proxies[0].Enabled, Is.True);
+            Assert.That(configuration.Proxies[0].ExtensionData.ContainsKey("enabled"), Is.False);
+            Assert.That(JObject.Parse(_serializer.Serialize(configuration))["proxies"][0]["enabled"], Is.Null);
+        }
+
+        [TestCase(@"""Enabled"":false,""enabled"":true", @"""Enabled"":false, ""enabled"":true")]
+        [TestCase(@"""enabled"":null,""ENABLED"":false", @"""enabled"":null, ""ENABLED"":false")]
+        public void EnabledKeysDifferingOnlyInCaseAreIgnoredAndTheRuleStaysEnabled(string flags, string ignored)
+        {
+            // Earlier releases ignored these keys, so such a configuration must keep loading.
+            var json = @"{""proxies"":[{""appNames"":[""a""],""socks5ProxyEndpoint"":""127.0.0.1:1080""},{" + flags +
+                       @",""appNames"":[""b""],""socks5ProxyEndpoint"":""127.0.0.1:1081""}]}";
+
+            var configuration = _serializer.Deserialize(json);
+            AssertEnabledFlagIgnored(configuration, 1, ignored);
+        }
+
+        [TestCase(@"""""")]
+        [TestCase(@"""yes""")]
+        [TestCase(@"""0""")]
+        [TestCase("0")]
+        [TestCase("1")]
+        [TestCase("1.5")]
+        [TestCase("[]")]
+        [TestCase("{}")]
+        public void NonBooleanEnabledValuesAreIgnoredAndTheRuleStaysEnabled(string value)
+        {
+            // Earlier releases ignored "enabled", so such a configuration must keep loading.
+            var json = @"{""proxies"":[{""appNames"":[""a""],""socks5ProxyEndpoint"":""127.0.0.1:1080""},{""enabled"":" + value +
+                       @",""appNames"":[""b""],""socks5ProxyEndpoint"":""127.0.0.1:1081""}]}";
+
+            var configuration = _serializer.Deserialize(json);
+            AssertEnabledFlagIgnored(configuration, 1, @"""enabled"":" + value);
+        }
+
+        [Test]
+        public void IgnoredEnabledFlagStaysOnItsRuleWithProxiesKeysDifferingInCase()
+        {
+            const string flagged = @"{""enabled"":1,""appNames"":[""flagged""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}";
+            const string clean = @"{""appNames"":[""clean""],""socks5ProxyEndpoint"":""127.0.0.1:1081""}";
+
+            // Every "proxies" array is appended to the same list.
+            var flaggedFirst = _serializer.Deserialize(
+                @"{""proxies"":[" + flagged + @"],""Proxies"":[" + clean + "]}");
+            CollectionAssert.AreEqual(new[] { "flagged", "clean" }, flaggedFirst.Proxies.Select(rule => rule.AppNames[0]));
+            Assert.That(flaggedFirst.Proxies[0].IgnoredEnabledFlag, Is.EqualTo(@"""enabled"":1"));
+            Assert.That(flaggedFirst.Proxies[1].IgnoredEnabledFlag, Is.Null);
+
+            var flaggedSecond = _serializer.Deserialize(
+                @"{""proxies"":[" + clean + @"],""Proxies"":[" + flagged + "]}");
+            CollectionAssert.AreEqual(new[] { "clean", "flagged" }, flaggedSecond.Proxies.Select(rule => rule.AppNames[0]));
+            Assert.That(flaggedSecond.Proxies[0].IgnoredEnabledFlag, Is.Null);
+            Assert.That(flaggedSecond.Proxies[1].IgnoredEnabledFlag, Is.EqualTo(@"""enabled"":1"));
+
+            // A null value replaces the list, so the flagged rule before it is gone.
+            var reset = _serializer.Deserialize(
+                @"{""proxies"":[" + flagged + @"],""Proxies"":null,""PROXIES"":[" + clean + "]}");
+            CollectionAssert.AreEqual(new[] { "clean" }, reset.Proxies.Select(rule => rule.AppNames[0]));
+            Assert.That(reset.Proxies[0].IgnoredEnabledFlag, Is.Null);
+        }
+
+        [Test]
+        public void CloneKeepsAnIgnoredEnabledFlagAndLongValuesAreAbbreviated()
+        {
+            var configuration = _serializer.Deserialize(
+                @"{""proxies"":[{""enabled"":{""note"":""" + new string('x', 500) +
+                @"""},""appNames"":[""a""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]}");
+            var rule = configuration.Proxies[0];
+            Assert.That(rule.IgnoredEnabledFlag, Is.Not.Null);
+
+            Assert.That(_serializer.CloneRule(rule).IgnoredEnabledFlag, Is.EqualTo(rule.IgnoredEnabledFlag));
+
+            var issue = new ConfigurationValidator().Validate(configuration).Issues
+                .Single(item => item.Code == "ENABLED_FLAG_IGNORED");
+            Assert.That(issue.Message.Length, Is.LessThan(300));
+            StringAssert.Contains("…", issue.Message);
+        }
+
+        [Test]
+        public void DuplicateIdKeysNameTheRuleByItsPositionAcrossProxiesKeys()
+        {
+            var exception = Assert.Throws<ConfigurationFormatException>(() => _serializer.Deserialize(
+                @"{""proxies"":[{""appNames"":[""a""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]," +
+                @"""Proxies"":[{""id"":""a"",""ID"":""b"",""appNames"":[""b""],""socks5ProxyEndpoint"":""127.0.0.1:1081""}]}"));
+            StringAssert.Contains("Proxy rule 2", exception.Message);
+        }
+
+        private void AssertEnabledFlagIgnored(ProxiFyreConfiguration configuration, int index, string ignored)
+        {
+            var rule = configuration.Proxies[index];
+            Assert.That(rule.Enabled, Is.True);
+            Assert.That(rule.IgnoredEnabledFlag, Is.EqualTo(ignored));
+            Assert.That(rule.ExtensionData.Keys, Has.None.EqualTo("enabled").IgnoreCase);
+            Assert.That(configuration.Proxies.Where((other, position) => position != index)
+                .All(other => other.IgnoredEnabledFlag == null), Is.True);
+
+            var issue = new ConfigurationValidator().Validate(configuration).Issues
+                .SingleOrDefault(item => item.Code == "ENABLED_FLAG_IGNORED");
+            Assert.That(issue, Is.Not.Null);
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            Assert.That(issue.Path, Is.EqualTo("proxies[" + index + "].enabled"));
+            Assert.That(issue.ProxyRuleIndex, Is.EqualTo(index));
+
+            // Not written back: the saved rule is plainly enabled.
+            var saved = JObject.Parse(_serializer.Serialize(configuration))["proxies"][index];
+            Assert.That(((JObject)saved).Properties().Any(p => string.Equals(p.Name, "enabled",
+                System.StringComparison.OrdinalIgnoreCase)), Is.False);
+        }
+
+        [TestCase(@"""false""", false)]
+        [TestCase(@"""FALSE""", false)]
+        [TestCase(@""" true """, true)]
+        [TestCase(@"""True""", true)]
+        public void BooleanStringEnabledValuesAreAcceptedAndSavedAsBooleans(string value, bool expected)
+        {
+            var configuration = _serializer.Deserialize(
+                @"{""proxies"":[{""enabled"":" + value + @",""appNames"":[""browser""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]}");
+
+            Assert.That(configuration.Proxies[0].Enabled, Is.EqualTo(expected));
+            var saved = JObject.Parse(_serializer.Serialize(configuration))["proxies"][0]["enabled"];
+            if (expected)
+                Assert.That(saved, Is.Null);
+            else
+                Assert.That(saved.Type, Is.EqualTo(JTokenType.Boolean));
+        }
+
+        [Test]
+        public void EnabledPropertyNameIsMatchedCaseInsensitively()
+        {
+            var configuration = _serializer.Deserialize(
+                @"{""proxies"":[{""ENABLED"":false,""appNames"":[""browser""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]}");
+            Assert.That(configuration.Proxies[0].Enabled, Is.False);
+
+            var ignored = _serializer.Deserialize(
+                @"{""proxies"":[{""Enabled"":""no"",""appNames"":[""browser""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]}");
+            AssertEnabledFlagIgnored(ignored, 0, @"""Enabled"":""no""");
         }
 
         [Test]
@@ -91,6 +255,7 @@ namespace ProxiFyre.Tests
             Assert.That(configuration.Proxies[0].SupportedProtocols, Is.Null);
             Assert.That(configuration.Proxies[0].SupportedAddressFamilies, Is.Null);
             Assert.That(configuration.Proxies[0].Socks5Transport, Is.Null);
+            Assert.That(configuration.Proxies[0].Enabled, Is.True);
         }
 
         [Test]

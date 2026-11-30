@@ -28,6 +28,7 @@ namespace ProxiFyre.Tests
                         TlsPinnedSha256 = "AA:BB-CC " + new string('d', 58),
                         SupportedProtocols = new List<string> { "tcp", "UDP", "udp" },
                         SupportedAddressFamilies = new List<string> { "ipv6", "IPv4" },
+                        Enabled = false,
                         ExtensionData = new Dictionary<string, JToken> { { "next", new JValue(42) } }
                     }
                 }
@@ -45,6 +46,7 @@ namespace ProxiFyre.Tests
             CollectionAssert.AreEqual(new[] { "IPv6", "IPv4" }, normalized.Proxies[0].SupportedAddressFamilies);
             Assert.That((int)normalized.ExtensionData["future"]["x"], Is.EqualTo(1));
             Assert.That((int)normalized.Proxies[0].ExtensionData["next"], Is.EqualTo(42));
+            Assert.That(normalized.Proxies[0].Enabled, Is.False);
             Assert.That(configuration.Proxies[0].AppNames.Count, Is.EqualTo(5), "The source must not be mutated.");
         }
 

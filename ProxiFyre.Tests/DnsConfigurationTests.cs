@@ -185,6 +185,40 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void DisabledDnsProxyIsRejectedInProxyMode()
+        {
+            var configuration = TwoProxyConfiguration();
+            configuration.Proxies[1].Enabled = false;
+
+            var issue = HasError(_validator.Validate(configuration), "DNS_PROXY_DISABLED", "dns.proxyId");
+            StringAssert.Contains("rule 2", issue.Message);
+            // Shown on the disabled rule's row in the GUI as well as in the global list.
+            Assert.That(issue.ProxyRuleIndex, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void DisabledDnsProxyStillReportsItsOtherDnsErrors()
+        {
+            var configuration = TwoProxyConfiguration();
+            configuration.Proxies[1].Enabled = false;
+            configuration.Proxies[1].SupportedProtocols = new List<string> { "TCP" };
+
+            var result = _validator.Validate(configuration);
+            HasError(result, "DNS_PROXY_DISABLED", "dns.proxyId");
+            HasError(result, "DNS_PROXY_PROTOCOLS_UNSUPPORTED", "dns.proxyId");
+        }
+
+        [Test]
+        public void DisabledDnsProxyIsAcceptedInDirectMode()
+        {
+            var configuration = TwoProxyConfiguration();
+            configuration.Dns.Mode = "Direct";
+            configuration.Proxies[1].Enabled = false;
+
+            Assert.That(_validator.Validate(configuration).Issues.Any(issue => issue.Code == "DNS_PROXY_DISABLED"), Is.False);
+        }
+
+        [Test]
         public void UnknownModeIsRejected()
         {
             var configuration = TwoProxyConfiguration();

@@ -26,6 +26,7 @@ namespace ProxiFyreUI.Forms
         private System.Windows.Forms.Button moveUpRuleButton;
         private System.Windows.Forms.Button moveDownRuleButton;
         private System.Windows.Forms.DataGridView routingGrid;
+        private System.Windows.Forms.DataGridViewCheckBoxColumn enabledColumn;
         private System.Windows.Forms.DataGridViewTextBoxColumn orderColumn;
         private System.Windows.Forms.DataGridViewTextBoxColumn applicationsColumn;
         private System.Windows.Forms.DataGridViewTextBoxColumn endpointColumn;
@@ -85,6 +86,8 @@ namespace ProxiFyreUI.Forms
         private System.Windows.Forms.TextBox dnsServerOverrideTextBox;
         private System.Windows.Forms.Label dnsServerOverrideHintLabel;
         private System.Windows.Forms.Label dnsExplanationLabel;
+        private System.Windows.Forms.Label dnsProxyDisabledLabel;
+        private System.Windows.Forms.Button enableDnsProxyRuleButton;
         private System.Windows.Forms.GroupBox diagnosticsGroupBox;
         private System.Windows.Forms.Label serviceNameLabel;
         private System.Windows.Forms.Label serviceNameValueLabel;
@@ -143,6 +146,7 @@ namespace ProxiFyreUI.Forms
             this.mainTabControl = new System.Windows.Forms.TabControl();
             this.routingTabPage = new System.Windows.Forms.TabPage();
             this.routingGrid = new System.Windows.Forms.DataGridView();
+            this.enabledColumn = new System.Windows.Forms.DataGridViewCheckBoxColumn();
             this.orderColumn = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.applicationsColumn = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.endpointColumn = new System.Windows.Forms.DataGridViewTextBoxColumn();
@@ -207,6 +211,8 @@ namespace ProxiFyreUI.Forms
             this.dnsServerOverrideTextBox = new System.Windows.Forms.TextBox();
             this.dnsServerOverrideHintLabel = new System.Windows.Forms.Label();
             this.dnsExplanationLabel = new System.Windows.Forms.Label();
+            this.dnsProxyDisabledLabel = new System.Windows.Forms.Label();
+            this.enableDnsProxyRuleButton = new System.Windows.Forms.Button();
             this.bypassLanCheckBox = new System.Windows.Forms.CheckBox();
             this.logLevelComboBox = new System.Windows.Forms.ComboBox();
             this.logLevelLabel = new System.Windows.Forms.Label();
@@ -403,19 +409,26 @@ namespace ProxiFyreUI.Forms
             this.routingGrid.AutoSizeRowsMode = System.Windows.Forms.DataGridViewAutoSizeRowsMode.AllCells;
             this.routingGrid.BackgroundColor = System.Drawing.SystemColors.Window;
             this.routingGrid.ColumnHeadersHeightSizeMode = System.Windows.Forms.DataGridViewColumnHeadersHeightSizeMode.AutoSize;
-            this.routingGrid.Columns.AddRange(new System.Windows.Forms.DataGridViewColumn[] { this.orderColumn, this.applicationsColumn, this.endpointColumn, this.authenticationColumn, this.transportColumn, this.protocolsColumn, this.addressFamiliesColumn, this.warningsColumn });
+            this.routingGrid.Columns.AddRange(new System.Windows.Forms.DataGridViewColumn[] { this.enabledColumn, this.orderColumn, this.applicationsColumn, this.endpointColumn, this.authenticationColumn, this.transportColumn, this.protocolsColumn, this.addressFamiliesColumn, this.warningsColumn });
             this.routingGrid.Dock = System.Windows.Forms.DockStyle.Fill;
             this.routingGrid.Location = new System.Drawing.Point(8, 47);
             this.routingGrid.MultiSelect = false;
             this.routingGrid.Name = "routingGrid";
-            this.routingGrid.ReadOnly = true;
+            this.routingGrid.ReadOnly = false;
             this.routingGrid.RowHeadersVisible = false;
             this.routingGrid.SelectionMode = System.Windows.Forms.DataGridViewSelectionMode.FullRowSelect;
             this.routingGrid.Size = new System.Drawing.Size(1090, 432);
             this.routingGrid.TabIndex = 1;
             this.routingGrid.CellDoubleClick += new System.Windows.Forms.DataGridViewCellEventHandler(this.RoutingGrid_CellDoubleClick);
+            this.routingGrid.CellValueChanged += new System.Windows.Forms.DataGridViewCellEventHandler(this.RoutingGrid_CellValueChanged);
+            this.routingGrid.CurrentCellDirtyStateChanged += new System.EventHandler(this.RoutingGrid_CurrentCellDirtyStateChanged);
             this.routingGrid.SelectionChanged += new System.EventHandler(this.RoutingGrid_SelectionChanged);
             this.routingGrid.KeyDown += new System.Windows.Forms.KeyEventHandler(this.RoutingGrid_KeyDown);
+            this.enabledColumn.FalseValue = false;
+            this.enabledColumn.HeaderText = "Enabled";
+            this.enabledColumn.Name = "enabledColumn";
+            this.enabledColumn.TrueValue = true;
+            this.enabledColumn.Width = 64;
             this.orderColumn.HeaderText = "Order"; this.orderColumn.Name = "orderColumn"; this.orderColumn.ReadOnly = true; this.orderColumn.Width = 48;
             this.applicationsColumn.AutoSizeMode = System.Windows.Forms.DataGridViewAutoSizeColumnMode.Fill; this.applicationsColumn.FillWeight = 130F; this.applicationsColumn.HeaderText = "Applications"; this.applicationsColumn.Name = "applicationsColumn"; this.applicationsColumn.ReadOnly = true;
             this.endpointColumn.HeaderText = "Proxy endpoint"; this.endpointColumn.Name = "endpointColumn"; this.endpointColumn.ReadOnly = true; this.endpointColumn.Width = 145;
@@ -574,7 +587,7 @@ namespace ProxiFyreUI.Forms
             this.copyDiagnosticsButton.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right))); this.copyDiagnosticsButton.Location = new System.Drawing.Point(473, 25); this.copyDiagnosticsButton.Size = new System.Drawing.Size(151, 29); this.copyDiagnosticsButton.Text = "Copy diagnostics"; this.copyDiagnosticsButton.UseVisualStyleBackColor = true; this.copyDiagnosticsButton.Click += new System.EventHandler(this.CopyDiagnosticsButton_Click);
             // DNS routing
             this.dnsGroupBox.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) | System.Windows.Forms.AnchorStyles.Right))); this.dnsGroupBox.Location = new System.Drawing.Point(10, 358); this.dnsGroupBox.Name = "dnsGroupBox"; this.dnsGroupBox.Size = new System.Drawing.Size(1078, 154); this.dnsGroupBox.TabIndex = 3; this.dnsGroupBox.TabStop = false; this.dnsGroupBox.Text = "DNS routing (UDP/TCP port 53)";
-            this.dnsGroupBox.Controls.Add(this.dnsExplanationLabel); this.dnsGroupBox.Controls.Add(this.dnsServerOverrideHintLabel); this.dnsGroupBox.Controls.Add(this.dnsServerOverrideTextBox); this.dnsGroupBox.Controls.Add(this.dnsServerOverrideLabel); this.dnsGroupBox.Controls.Add(this.dnsProxyComboBox); this.dnsGroupBox.Controls.Add(this.dnsProxyLabel); this.dnsGroupBox.Controls.Add(this.dnsModeComboBox); this.dnsGroupBox.Controls.Add(this.dnsModeLabel);
+            this.dnsGroupBox.Controls.Add(this.enableDnsProxyRuleButton); this.dnsGroupBox.Controls.Add(this.dnsProxyDisabledLabel); this.dnsGroupBox.Controls.Add(this.dnsExplanationLabel); this.dnsGroupBox.Controls.Add(this.dnsServerOverrideHintLabel); this.dnsGroupBox.Controls.Add(this.dnsServerOverrideTextBox); this.dnsGroupBox.Controls.Add(this.dnsServerOverrideLabel); this.dnsGroupBox.Controls.Add(this.dnsProxyComboBox); this.dnsGroupBox.Controls.Add(this.dnsProxyLabel); this.dnsGroupBox.Controls.Add(this.dnsModeComboBox); this.dnsGroupBox.Controls.Add(this.dnsModeLabel);
             this.dnsModeLabel.AutoSize = true; this.dnsModeLabel.Location = new System.Drawing.Point(13, 31); this.dnsModeLabel.TabIndex = 0; this.dnsModeLabel.Text = "DNS &mode:";
             this.dnsModeComboBox.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList; this.dnsModeComboBox.Items.AddRange(new object[] { "Direct", "Proxy" }); this.dnsModeComboBox.Location = new System.Drawing.Point(122, 27); this.dnsModeComboBox.Size = new System.Drawing.Size(108, 23); this.dnsModeComboBox.TabIndex = 1; this.dnsModeComboBox.SelectedIndexChanged += new System.EventHandler(this.DnsControlChanged);
             this.dnsProxyLabel.AutoSize = true; this.dnsProxyLabel.Location = new System.Drawing.Point(250, 31); this.dnsProxyLabel.TabIndex = 2; this.dnsProxyLabel.Text = "DNS &proxy:";
@@ -583,6 +596,9 @@ namespace ProxiFyreUI.Forms
             this.dnsServerOverrideTextBox.Location = new System.Drawing.Point(122, 62); this.dnsServerOverrideTextBox.Size = new System.Drawing.Size(210, 23); this.dnsServerOverrideTextBox.TabIndex = 5; this.dnsServerOverrideTextBox.TextChanged += new System.EventHandler(this.DnsControlChanged);
             this.dnsServerOverrideHintLabel.AutoSize = true; this.dnsServerOverrideHintLabel.TabIndex = 6; this.dnsServerOverrideHintLabel.ForeColor = System.Drawing.SystemColors.GrayText; this.dnsServerOverrideHintLabel.Location = new System.Drawing.Point(340, 66); this.dnsServerOverrideHintLabel.Text = "Optional IP literal, e.g. 1.1.1.1 or [2606:4700:4700::1111]:53. Empty keeps the server Windows queried.";
             this.dnsExplanationLabel.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) | System.Windows.Forms.AnchorStyles.Right))); this.dnsExplanationLabel.TabIndex = 7; this.dnsExplanationLabel.ForeColor = System.Drawing.SystemColors.GrayText; this.dnsExplanationLabel.Location = new System.Drawing.Point(13, 96); this.dnsExplanationLabel.Size = new System.Drawing.Size(1050, 50); this.dnsExplanationLabel.Text = "Direct: DNS bypasses the proxies. Proxy: DNS from every application, including the Windows DNS Client service, uses the selected proxy (which must support TCP and UDP), takes precedence over LAN bypass, and is blocked rather than sent directly if that proxy cannot carry it. Encrypted DNS (DoH/DoT) is not affected. Takes effect after service restart.";
+            // Shown instead of the explanation while DNS Proxy mode points at a disabled rule.
+            this.dnsProxyDisabledLabel.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) | System.Windows.Forms.AnchorStyles.Right))); this.dnsProxyDisabledLabel.ForeColor = System.Drawing.Color.DarkRed; this.dnsProxyDisabledLabel.Location = new System.Drawing.Point(13, 100); this.dnsProxyDisabledLabel.Name = "dnsProxyDisabledLabel"; this.dnsProxyDisabledLabel.Size = new System.Drawing.Size(880, 46); this.dnsProxyDisabledLabel.TabIndex = 8; this.dnsProxyDisabledLabel.Visible = false;
+            this.enableDnsProxyRuleButton.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right))); this.enableDnsProxyRuleButton.Location = new System.Drawing.Point(905, 96); this.enableDnsProxyRuleButton.Name = "enableDnsProxyRuleButton"; this.enableDnsProxyRuleButton.Size = new System.Drawing.Size(158, 27); this.enableDnsProxyRuleButton.TabIndex = 9; this.enableDnsProxyRuleButton.Text = "Enable rule"; this.enableDnsProxyRuleButton.UseVisualStyleBackColor = true; this.enableDnsProxyRuleButton.Visible = false; this.enableDnsProxyRuleButton.Click += new System.EventHandler(this.EnableDnsProxyRuleButton_Click);
             this.uninstallServiceButton.Location = new System.Drawing.Point(10, 522); this.uninstallServiceButton.TabIndex = 4; this.uninstallServiceButton.Size = new System.Drawing.Size(125, 29); this.uninstallServiceButton.Text = "Uninstall service…"; this.uninstallServiceButton.UseVisualStyleBackColor = true; this.uninstallServiceButton.Click += new System.EventHandler(this.UninstallServiceButton_Click);
             this.uninstallNoteLabel.AutoSize = true; this.uninstallNoteLabel.Location = new System.Drawing.Point(145, 529); this.uninstallNoteLabel.Text = "Uninstalling preserves " + ProxiFyre.Configuration.ProxiFyrePaths.ConfigurationFileName + ", its backup, and all log files.";
             // action/status

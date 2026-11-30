@@ -2,6 +2,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 
 namespace ProxiFyre.Configuration
 {
@@ -58,6 +59,7 @@ namespace ProxiFyre.Configuration
         {
             AppNames = new List<string>();
             ExtensionData = new Dictionary<string, JToken>(StringComparer.Ordinal);
+            Enabled = true;
         }
 
         /// <summary>
@@ -67,6 +69,25 @@ namespace ProxiFyre.Configuration
         /// </summary>
         [JsonProperty("id", NullValueHandling = NullValueHandling.Ignore, Order = -2)]
         public string Id { get; set; }
+
+        /// <summary>
+        /// When false, the engine skips this rule at startup and leaves it in the configuration
+        /// so it can be turned back on later. Omitted or missing means true, so existing
+        /// configurations keep their current behavior. Like the other properties without an
+        /// explicit Order, it is written in declaration order, after "id".
+        /// </summary>
+        [JsonProperty("enabled", DefaultValueHandling = DefaultValueHandling.IgnoreAndPopulate)]
+        [DefaultValue(true)]
+        public bool Enabled { get; set; }
+
+        /// <summary>
+        /// The JSON text of an "enabled" flag that could not be read as one true or false value
+        /// (for example <c>"enabled":1</c>, or two keys differing only in case), or null. Such a
+        /// flag is ignored, so <see cref="Enabled"/> stays true as in releases before the flag
+        /// existed; the validator reports it, and it is not written back when saving.
+        /// </summary>
+        [JsonIgnore]
+        public string IgnoredEnabledFlag { get; set; }
 
         [JsonProperty("appNames")]
         public List<string> AppNames { get; set; }

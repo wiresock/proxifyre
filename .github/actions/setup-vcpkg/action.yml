@@ -1,0 +1,81 @@
+name: 'Set up vcpkg'
+description: >
+  Clones vcpkg into ./vcpkg, bootstraps it, integrates it with MSBuild, and installs the given
+  packages. Network steps are retried with backoff because GitHub release downloads, such as the
+  vcpkg.exe that bootstrapping fetches, intermittently fail on hosted runners (HTTP 618). The
+  bootstrapped vcpkg.exe is cached for the vcpkg-tool release that the clone pins, so a cache hit
+  skips that download entirely.
+
+inputs:
+  packages:
+    description: 'Space-separated vcpkg package specs to install, for example "ms-gsl:x64-windows".'
+    required: true
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Clone vcpkg
+      shell: bash
+      run: |
+        for attempt in 1 2 3 4; do
+          rm -rf vcpkg
+          git clone https://github.com/Microsoft/vcpkg.git && break
+          if [ "$attempt" -eq 4 ]; then echo "::error::Cloning vcpkg failed after $attempt attempts."; exit 1; fi
+          delay=$((attempt * 20))
+          echo "::warning::Cloning vcpkg failed (attempt $attempt); retrying in ${delay}s."
+          sleep "$delay"
+        done
+
+    # Keyed on the vcpkg-tool release the clone pins, so a new release is downloaded once and an
+    # outdated vcpkg.exe is never used.
+    - name: Restore cached vcpkg tool
+      id: vcpkg-tool-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: vcpkg/vcpkg.exe
+        key: vcpkg-tool-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('vcpkg/scripts/vcpkg-tool-metadata.txt') }}
+
+    - name: Bootstrap vcpkg
+      if: steps.vcpkg-tool-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        cd vcpkg
+        for attempt in 1 2 3 4 5; do
+          ./bootstrap-vcpkg.sh && break
+          if [ "$attempt" -eq 5 ]; then echo "::error::Bootstrapping vcpkg failed after $attempt attempts."; exit 1; fi
+          delay=$((attempt * 20))
+          echo "::warning::Bootstrapping vcpkg failed (attempt $attempt); retrying in ${delay}s."
+          sleep "$delay"
+        done
+
+    # Saved right away rather than at the end of the job, so a later failing step does not lose it.
+    - name: Cache vcpkg tool
+      if: steps.vcpkg-tool-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: vcpkg/vcpkg.exe
+        key: ${{ steps.vcpkg-tool-cache.outputs.cache-primary-key }}
+
+    - name: Integrate vcpkg and install packages
+      shell: pwsh
+      env:
+        VCPKG_PACKAGES: ${{ inputs.packages }}
+      run: |
+        & ./vcpkg/vcpkg version --disable-metrics
+        if ($LASTEXITCODE -ne 0) { throw "vcpkg is not usable (exit code $LASTEXITCODE)." }
+        & ./vcpkg/vcpkg integrate install
+        if ($LASTEXITCODE -ne 0) { throw "vcpkg integrate install failed with exit code $LASTEXITCODE." }
+
+        # Package installation downloads port sources; vcpkg install is idempotent, so retry it.
+        # @() keeps a single package an array; each element is passed as its own argument.
+        $packages = @($env:VCPKG_PACKAGES -split '\s+' | Where-Object { $_ })
+        if ($packages.Count -eq 0) { throw 'No vcpkg packages were given.' }
+        $delays = @(20, 40, 60)
+        for ($attempt = 1; ; $attempt++) {
+          & ./vcpkg/vcpkg install $packages
+          if ($LASTEXITCODE -eq 0) { break }
+          if ($attempt -gt $delays.Count) { throw "vcpkg install failed after $attempt attempts (exit code $LASTEXITCODE)." }
+          $delay = $delays[$attempt - 1]
+          Write-Host "::warning::vcpkg install failed (attempt $attempt, exit code $LASTEXITCODE); retrying in ${delay}s."
+          Start-Sleep -Seconds $delay
+        }

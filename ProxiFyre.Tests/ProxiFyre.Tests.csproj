@@ -93,6 +93,7 @@
     <Compile Include="LoggingConfigurationTests.cs" />
     <Compile Include="LogLevelMatcherTests.cs" />
     <Compile Include="PathUtilitiesTests.cs" />
+    <Compile Include="ProxyRuleEditorFormTests.cs" />
     <Compile Include="ServiceManagementTests.cs" />
     <Compile Include="ServiceInstallLocationPolicyTests.cs" />
     <Compile Include="SingleInstanceCoordinatorTests.cs" />

@@ -71,6 +71,7 @@ Process ownership lookup is best effort for a standard user. ProxiFyre can route
 | Property | Description |
 | --- | --- |
 | `id` | Optional stable identifier used to reference this rule's proxy, for example from `dns.proxyId`. 1–64 letters, digits, `-`, `_`, or `.`; unique, case-insensitive. Unlike the rule position it survives reordering. An empty or whitespace id means no id. An invalid or duplicate id is an error only when `dns.proxyId` in `Proxy` mode refers to it; otherwise it is reported as a warning, has no effect, and is removed when the GUI saves the configuration. Two exceptions: every rule with an id that `dns.proxyId` names keeps it, and of rules sharing any other valid id, the first keeps it. |
+| `enabled` | When `false`, the engine skips the rule at startup and leaves it in the file so it can be turned back on later. Omitted, `null`, or `true` means the rule is active. The strings `"true"` and `"false"` are also accepted and saved as booleans; any other value, such as a number or `"yes"`, or two keys that differ only in case (`enabled` and `Enabled`), is ignored with an `ENABLED_FLAG_IGNORED` warning, so the rule stays enabled as it was before this property existed; the GUI drops the ignored value when it saves. Existing configurations without this property are unchanged. When upgrading to 2.8.0, a `false` value that an earlier version ignored takes effect; if that rule is the DNS proxy in `Proxy` mode, the service does not start until the rule is enabled. ProxiFyre 2.7.0 and earlier do not recognize `enabled` and run every rule, including disabled ones; before going back to such a version, delete the disabled rules or at least move a disabled catch-all rule last, because it would otherwise shadow every later rule. |
 | `appNames` | Application names or paths matched by this rule. An explicit empty string is the catch-all. |
 | `socks5ProxyEndpoint` | SOCKS5 hostname or IPv4 address plus port, for example `proxy.example.com:1080`. |
 | `username`, `password` | Optional SOCKS5 authentication. Configure both or neither. |
@@ -90,9 +91,9 @@ Routing rules are evaluated from top to bottom. The first matching rule wins.
 - An explicit empty string (`""`) matches every application not already matched or excluded. Put this catch-all rule last because it shadows every later rule.
 - Null and whitespace-only entries are ignored; spaces are not a catch-all.
 
-The validator warns about duplicate, overlapping, or shadowed matches without changing rule order.
+The validator warns about duplicate, overlapping, or shadowed matches without changing rule order. Overlap and shadowing between rules, and catch-all ordering, consider only enabled rules, so you can keep an unused alternative rule disabled beside an active one for the same application. The GUI still warns, on the rule's row and in the rule editor, when a disabled catch-all rule is not last, because it would shadow every later rule if enabled again or run by ProxiFyre 2.7.0 or earlier. Duplicate matches within a single rule are reported whether or not that rule is enabled.
 
-At least one proxy rule is required. A rule with no meaningful `appNames` entry is retained for compatibility but never matches a process, and validation reports a warning.
+At least one proxy rule is required; every rule may be disabled, in which case the service starts but proxies no applications and validation reports a warning. The exception is DNS `Proxy` mode: the rule selected by `dns.proxyId` must stay enabled, otherwise validation reports the `DNS_PROXY_DISABLED` error, along with any other problem with that rule's DNS settings, and the service does not start (see [Proxy mode](#proxy-mode)). Disabled rules are still validated (a broken endpoint remains an error) so they can be re-enabled safely. A rule with no meaningful `appNames` entry is retained for compatibility but never matches a process, and validation reports a warning.
 
 ## Exclusions
 
@@ -167,7 +168,7 @@ UDP and TCP DNS to port 53 bypass every SOCKS5 proxy for both address families, 
 
 ### Proxy mode
 
-All captured UDP and TCP DNS is sent through the selected proxy. Queries from the Windows DNS Client service and from applications with their own resolvers are treated the same.
+All captured UDP and TCP DNS is sent through the selected proxy. The selected rule must be enabled; a disabled DNS proxy is a configuration error and the service will not start. Queries from the Windows DNS Client service and from applications with their own resolvers are treated the same.
 
 - **UDP** goes through one SOCKS5 control connection and one `UDP ASSOCIATE` per address family, shared by every query (see [Shared UDP association](#shared-udp-association)).
 - **TCP** goes through a SOCKS5 `CONNECT` per connection, the same path as application TCP traffic.

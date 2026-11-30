@@ -1,6 +1,7 @@
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -74,7 +75,7 @@ namespace ProxiFyre.Configuration
                     "The configuration is not a valid JSON object.", ex);
             }
 
-            PrepareKeysEarlierReleasesIgnored(root);
+            var ignoredEnabledFlags = PrepareKeysEarlierReleasesIgnored(root);
 
             ProxiFyreConfiguration configuration;
             try
@@ -99,6 +100,15 @@ namespace ProxiFyre.Configuration
             if (configuration.ExtensionData == null)
                 configuration.ExtensionData = new System.Collections.Generic.Dictionary<string, JToken>(StringComparer.Ordinal);
 
+            foreach (var ignored in ignoredEnabledFlags)
+            {
+                if (configuration.Proxies != null && ignored.Key < configuration.Proxies.Count &&
+                    configuration.Proxies[ignored.Key] != null)
+                {
+                    configuration.Proxies[ignored.Key].IgnoredEnabledFlag = ignored.Value;
+                }
+            }
+
             return configuration;
         }
 
@@ -109,27 +119,47 @@ namespace ProxiFyre.Configuration
         /// configuration still loads. A "dns" value that is not an object, or a DNS setting that
         /// is an object or array, is a configuration error that names the property. So are two
         /// "id" (or "dns") keys that differ only in case: earlier releases kept both, and reading
-        /// one would silently discard the other.
+        /// one would silently discard the other. A rule's "enabled" flag that is not a single
+        /// boolean (or "true"/"false") is removed so the rule stays enabled, as earlier releases
+        /// ran it; see PrepareEnabledFlag. Returns those flags' JSON text by rule index.
         /// </summary>
-        private static void PrepareKeysEarlierReleasesIgnored(JObject root)
+        private static Dictionary<int, string> PrepareKeysEarlierReleasesIgnored(JObject root)
         {
+            var ignoredEnabledFlags = new Dictionary<int, string>();
             RejectCaseVariants(root, "dns", "The configuration");
+            // Ignored flags are keyed by the rule's position in the deserialized Proxies list.
+            // With several "proxies" keys differing only in case, Json.NET binds all of them,
+            // appending each array to the list the constructor created; a null value replaces
+            // the list, so the next array starts a new one. Track positions the same way.
+            var offset = 0;
             foreach (var proxies in PropertiesNamed(root, "proxies"))
             {
+                if (proxies.Value.Type == JTokenType.Null)
+                {
+                    ignoredEnabledFlags.Clear();
+                    offset = 0;
+                    continue;
+                }
                 var rules = proxies.Value as JArray;
                 if (rules == null)
                     continue;
+                var arrayOffset = offset;
+                offset += rules.Count;
                 for (var index = 0; index < rules.Count; index++)
                 {
                     var rule = rules[index] as JObject;
                     if (rule == null)
                         continue;
-                    RejectCaseVariants(rule, "id", "Proxy rule " + (index + 1));
+                    RejectCaseVariants(rule, "id", "Proxy rule " + (arrayOffset + index + 1));
                     foreach (var id in PropertiesNamed(rule, "id"))
                     {
                         if (id.Value.Type == JTokenType.Object || id.Value.Type == JTokenType.Array)
                             id.Value = new JValue(id.Value.ToString(Formatting.None));
                     }
+
+                    var ignored = PrepareEnabledFlag(PropertiesNamed(rule, "enabled"));
+                    if (ignored != null)
+                        ignoredEnabledFlags[arrayOffset + index] = ignored;
                 }
             }
 
@@ -156,6 +186,50 @@ namespace ProxiFyre.Configuration
                     }
                 }
             }
+
+            return ignoredEnabledFlags;
+        }
+
+        /// <summary>
+        /// An explicit null means the same as an omitted flag: the rule is enabled. The strings
+        /// "true" and "false" (any letter case, surrounding white space ignored) are accepted and
+        /// stored as booleans, as for the other boolean settings. Any other value, such as a
+        /// number or "yes", is not coerced, so a typo cannot silently disable a rule. Neither is
+        /// more than one key differing only in case, since reading one would discard the other.
+        /// Such flags are removed, which leaves the rule enabled as earlier releases ran it, and
+        /// their JSON text is returned so the validator can report them (ENABLED_FLAG_IGNORED);
+        /// a configuration that loaded before keeps loading. Returns null when nothing was ignored.
+        /// </summary>
+        private static string PrepareEnabledFlag(JProperty[] variants)
+        {
+            if (variants.Length == 1)
+            {
+                var enabled = variants[0];
+                switch (enabled.Value.Type)
+                {
+                    case JTokenType.Null:
+                        enabled.Remove();
+                        return null;
+                    case JTokenType.Boolean:
+                        return null;
+                    case JTokenType.String:
+                        bool parsed;
+                        if (bool.TryParse((string)enabled.Value, out parsed))
+                        {
+                            enabled.Value = new JValue(parsed);
+                            return null;
+                        }
+                        break;
+                }
+            }
+
+            if (variants.Length == 0)
+                return null;
+
+            var text = string.Join(", ", variants.Select(property => property.ToString(Formatting.None)));
+            foreach (var property in variants)
+                property.Remove();
+            return text;
         }
 
         private static void RejectCaseVariants(JObject parent, string name, string owner)
@@ -192,6 +266,9 @@ namespace ProxiFyre.Configuration
                 var clone = JsonConvert.DeserializeObject<ProxyRule>(json, _settings);
                 if (clone == null)
                     throw new ConfigurationFormatException("The proxy rule could not be cloned.");
+                // Not serialized, so copied by hand: the copy must keep reporting the flag the
+                // file had until someone actually sets Enabled.
+                clone.IgnoredEnabledFlag = rule.IgnoredEnabledFlag;
                 return clone;
             }
             catch (JsonException ex)

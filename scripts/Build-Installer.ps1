@@ -15,6 +15,9 @@ param(
     [string] $BootstrapperExtensionPath,
     [string] $WindowsPacketFilterMsiPath,
     [string] $VisualCppRedistributablePath,
+    # Optional directory of previously downloaded prerequisites, reused when they match the pins
+    # and filled with new downloads. CI caches it between runs.
+    [string] $DownloadCacheDirectory,
     [switch] $NoRestore,
     [switch] $Force
 )
@@ -271,6 +274,60 @@ if ($visualCppDownloadUri.Scheme -cne 'https' -or
     throw 'The Visual C++ source must be an HTTPS Microsoft content-addressed URL whose path contains the pinned SHA-256 and filename.'
 }
 
+function Test-PinnedFile {
+    param(
+        [Parameter(Mandatory = $true)][string] $Path,
+        [Parameter(Mandatory = $true)][hashtable] $Pin
+    )
+    $item = Get-Item -LiteralPath $Path -Force
+    return ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and
+        $item.Length -eq [Int64]$Pin.Size -and
+        (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() -ceq $Pin.Sha256 -and
+        (Get-FileHash -LiteralPath $Path -Algorithm SHA512).Hash.ToLowerInvariant() -ceq $Pin.Sha512
+}
+
+# Downloads a pinned prerequisite to $Destination. A copy in $CacheDirectory is used instead when it
+# matches the pinned size and hashes; the cache is content-addressed by SHA-256, so it can only ever
+# supply the pinned file. Downloads are retried with backoff because hosted CI runners see
+# intermittent failures from GitHub release downloads (for example HTTP 618). The caller still
+# performs its full verification of the file, including its signature.
+function Save-PinnedDownload {
+    param(
+        [Parameter(Mandatory = $true)][string] $Uri,
+        [Parameter(Mandatory = $true)][string] $Destination,
+        [Parameter(Mandatory = $true)][hashtable] $Pin,
+        [string] $CacheDirectory
+    )
+    $cached = $null
+    if (-not [string]::IsNullOrWhiteSpace($CacheDirectory)) {
+        $cached = Join-Path (Join-Path $CacheDirectory $Pin.Sha256) $Pin.FileName
+        if ((Test-Path -LiteralPath $cached -PathType Leaf) -and (Test-PinnedFile -Path $cached -Pin $Pin)) {
+            Write-Host "Using the cached copy of $($Pin.FileName), which matches the pinned SHA-256 $($Pin.Sha256)."
+            Copy-Item -LiteralPath $cached -Destination $Destination
+            return
+        }
+    }
+
+    $delays = @(10, 30, 60, 120)
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            Invoke-WebRequest -Uri $Uri -OutFile $Destination
+            break
+        }
+        catch {
+            if ($attempt -gt $delays.Count) { throw }
+            $delay = $delays[$attempt - 1]
+            Write-Warning "Downloading $Uri failed (attempt $attempt): $($_.Exception.Message) Retrying in $delay seconds."
+            Start-Sleep -Seconds $delay
+        }
+    }
+
+    if ($null -ne $cached -and (Test-PinnedFile -Path $Destination -Pin $Pin)) {
+        $null = New-Item -ItemType Directory -Path (Split-Path -Parent $cached) -Force
+        Copy-Item -LiteralPath $Destination -Destination $cached -Force
+    }
+}
+
 function Get-DeterministicGuid {
     param([Parameter(Mandatory = $true)][string] $Identity)
     $sha256 = [Security.Cryptography.SHA256]::Create()
@@ -358,7 +415,8 @@ try {
 
     if ([string]::IsNullOrWhiteSpace($WindowsPacketFilterMsiPath)) {
         Write-Host "Downloading official Windows Packet Filter prerequisite metadata source from $($wpf.DownloadUrl)"
-        Invoke-WebRequest -Uri $wpf.DownloadUrl -OutFile $downloadedWpf
+        Save-PinnedDownload -Uri $wpf.DownloadUrl -Destination $downloadedWpf -Pin $wpf `
+            -CacheDirectory $DownloadCacheDirectory
         $resolvedWpfPath = $downloadedWpf
     }
     else {
@@ -386,7 +444,8 @@ try {
 
     if ([string]::IsNullOrWhiteSpace($VisualCppRedistributablePath)) {
         Write-Host "Downloading the pinned official Microsoft Visual C++ runtime metadata source from $($visualCpp.DownloadUrl)"
-        Invoke-WebRequest -Uri $visualCpp.DownloadUrl -OutFile $downloadedVisualCpp
+        Save-PinnedDownload -Uri $visualCpp.DownloadUrl -Destination $downloadedVisualCpp -Pin $visualCpp `
+            -CacheDirectory $DownloadCacheDirectory
         $resolvedVisualCppPath = $downloadedVisualCpp
     }
     else {
