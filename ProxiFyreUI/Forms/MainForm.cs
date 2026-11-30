@@ -472,13 +472,13 @@ namespace ProxiFyreUI.Forms
 
         /// <summary>
         /// Raised when a DNS mode or proxy choice is final: its list closed, or the box lost
-        /// focus after arrow-key or mouse-wheel changes. Deferred so the selection change that
-        /// closing the list commits has been handled first.
+        /// focus after arrow-key or mouse-wheel changes. The pending flag is checked only in the
+        /// deferred call: Windows can report the list closing before the selection change it
+        /// commits, which is what sets the flag.
         /// </summary>
         private void DnsChoiceCommitted(object sender, EventArgs e)
         {
-            if (_dnsProxyEnableOfferPending)
-                BeginInvoke(new Action(OfferToEnableDnsProxyRule));
+            BeginInvoke(new Action(OfferToEnableDnsProxyRule));
         }
 
         /// <summary>
@@ -717,6 +717,8 @@ namespace ProxiFyreUI.Forms
                 _workspace.Configuration.Proxies[index]);
             // Proxy ids are unique; the copy is a different proxy rule that DNS does not reference.
             clone.Id = null;
+            // The copy was not read from the file, so an enabled flag ignored there is not its own.
+            clone.IgnoredEnabledFlag = null;
             _workspace.Configuration.Proxies.Insert(index + 1, clone);
             MarkConfigurationChanged();
             RefreshRoutingGrid(index + 1);
