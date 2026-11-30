@@ -555,7 +555,7 @@ namespace ProxiFyreUI.Forms
                 return;
             var configuration = _workspace.Configuration;
             var count = configuration.Proxies.Count;
-            using (var editor = new ProxyRuleEditorForm(null, count, count + 1))
+            using (var editor = new ProxyRuleEditorForm(null, count, null))
             {
                 editor.Text = "Add proxy rule";
                 if (ShowConfigurationDialog(editor) != DialogResult.OK)
@@ -577,7 +577,7 @@ namespace ProxiFyreUI.Forms
                 return;
             var configuration = _workspace.Configuration;
             using (var editor = new ProxyRuleEditorForm(configuration.Proxies[index], index,
-                configuration.Proxies.Count))
+                configuration.Proxies.Skip(index + 1)))
             {
                 editor.Text = "Edit proxy rule";
                 if (ShowConfigurationDialog(editor) != DialogResult.OK)

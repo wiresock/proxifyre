@@ -15,16 +15,22 @@ namespace ProxiFyreUI.Forms
         private readonly ConfigurationValidator _validator = new ConfigurationValidator();
         private readonly ConfigurationSerializer _serializer = new ConfigurationSerializer();
         private readonly int _ruleIndex;
-        private readonly int _ruleCount;
+        private readonly bool _hasLaterRules;
+        private readonly bool _hasEnabledLaterRules;
         private bool _initializing;
         private bool _confirmedInvalidCertificate;
         private string[] _unsupportedProtocols = new string[0];
         private string[] _unsupportedAddressFamilies = new string[0];
 
-        public ProxyRuleEditorForm(ProxyRule rule, int ruleIndex, int ruleCount)
+        /// <param name="laterRules">The rules after this one in the configuration, in order;
+        /// null or empty when the rule is last. They decide the catch-all ordering warning, which
+        /// must agree with <see cref="ConfigurationValidator"/>.</param>
+        public ProxyRuleEditorForm(ProxyRule rule, int ruleIndex, IEnumerable<ProxyRule> laterRules)
         {
             _ruleIndex = Math.Max(0, ruleIndex);
-            _ruleCount = Math.Max(ruleCount, _ruleIndex + 1);
+            var later = (laterRules ?? Enumerable.Empty<ProxyRule>()).ToList();
+            _hasLaterRules = later.Count > 0;
+            _hasEnabledLaterRules = later.Any(laterRule => laterRule != null && laterRule.Enabled);
             InitializeComponent();
             _initializing = true;
             LoadRule(rule ?? CreateDefaultRule());
@@ -228,9 +234,10 @@ namespace ProxiFyreUI.Forms
                 warnings.Add("Error: Rule validation could not be completed. Review the entered values.");
             }
 
-            // A disabled rule is skipped at startup, so it shadows nothing.
-            if (enabledCheckBox.Checked && catchAllCheckBox.Checked && _ruleIndex < _ruleCount - 1)
-                warnings.Add("Warning: This catch-all rule is not last and will shadow all later rules.");
+            var catchAllOrderingWarning = CatchAllOrderingWarning(
+                enabledCheckBox.Checked, catchAllCheckBox.Checked, _hasLaterRules, _hasEnabledLaterRules);
+            if (catchAllOrderingWarning != null)
+                warnings.Add(catchAllOrderingWarning);
             if (catchAllCheckBox.Checked && applicationsListBox.Items.Count > 0)
                 warnings.Add("Warning: Named application entries in a catch-all rule are redundant because the empty match reaches every remaining application.");
             if (allowInvalidCertificateCheckBox.Checked)
@@ -312,6 +319,29 @@ namespace ProxiFyreUI.Forms
                 Multiselect = true,
                 CheckFileExists = true
             };
+        }
+
+        /// <summary>
+        /// The editor's catch-all ordering warning, or null. An enabled catch-all is reported
+        /// only when an enabled rule follows it, matching the validator's CATCH_ALL_NOT_LAST,
+        /// because disabled rules are skipped at startup. A disabled catch-all shadows nothing
+        /// now, but it would shadow every later rule if it were enabled again or if the
+        /// configuration were run by ProxiFyre 2.7.0 or earlier, which ignore "enabled".
+        /// </summary>
+        internal static string CatchAllOrderingWarning(bool enabled, bool catchAll, bool hasLaterRules,
+            bool hasEnabledLaterRules)
+        {
+            if (!catchAll || !hasLaterRules)
+                return null;
+            if (enabled)
+            {
+                return hasEnabledLaterRules
+                    ? "Warning: This catch-all rule is not last and will shadow all later enabled rules."
+                    : null;
+            }
+            return "Warning: This disabled catch-all rule is not last. If it is enabled again, or this " +
+                   "configuration is run by ProxiFyre 2.7.0 or earlier (which ignore \"enabled\"), it will " +
+                   "shadow every later rule. Move it last to avoid that.";
         }
 
         private void EnabledCheckBox_CheckedChanged(object sender, EventArgs e)
