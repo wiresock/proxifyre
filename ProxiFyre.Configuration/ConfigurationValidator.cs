@@ -134,7 +134,7 @@ namespace ProxiFyre.Configuration
             {
                 issues.Add(Warning(
                     "ENABLED_FLAG_IGNORED",
-                    "The rule's enabled flag (" + rule.IgnoredEnabledFlag + ") is not a single true or false value, so " +
+                    "The rule's enabled flag (" + Abbreviate(rule.IgnoredEnabledFlag, 64) + ") is not a single true or false value, so " +
                     "it is ignored and the rule stays enabled. Set \"enabled\" to true or false; saving from the GUI " +
                     "removes the ignored value.",
                     prefix + ".enabled",
@@ -760,6 +760,15 @@ namespace ProxiFyre.Configuration
                     "addressed to " + unsupported + " servers are blocked rather than sent directly.",
                     "dns.proxyId"));
             }
+        }
+
+        /// <summary>
+        /// Shortens text quoted from the configuration, such as an ignored value that may be a
+        /// large object, so a message stays readable in the GUI and the service log.
+        /// </summary>
+        private static string Abbreviate(string text, int maximumLength)
+        {
+            return text.Length <= maximumLength ? text : text.Substring(0, maximumLength - 1) + "\u2026";
         }
 
         private static bool IsEnabled(ProxyRule rule)

@@ -438,10 +438,13 @@ namespace ProxiFyreUI.Forms
             // reference, so a shown rule whose id cannot be used is repaired without re-selecting it.
             var referenceChanged = ReferenceEquals(sender, dnsProxyComboBox) ||
                                    (ReferenceEquals(sender, dnsModeComboBox) && dnsModeComboBox.SelectedIndex == 1);
+            ProxyRule disabledDnsProxyRule = null;
             if (referenceChanged &&
                 dnsProxyComboBox.SelectedItem is DnsProxyChoice choice && choice.Rule != null)
             {
                 ReferenceDnsProxyRule(configuration, dns, choice.Rule);
+                if (!choice.Rule.Enabled && DnsConfiguration.GetMode(dns) == DnsRoutingMode.Proxy)
+                    disabledDnsProxyRule = choice.Rule;
             }
 
             var serverOverride = dnsServerOverrideTextBox.Text.Trim();
@@ -453,7 +456,38 @@ namespace ProxiFyreUI.Forms
             // refreshes the DNS proxy choices. Deferred so the combo box is not rebuilt inside its
             // own change event.
             if (ReferenceEquals(sender, dnsProxyComboBox) || ReferenceEquals(sender, dnsModeComboBox))
-                BeginInvoke(new Action(() => RefreshRoutingGrid(SelectedRuleIndex)));
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    if (disabledDnsProxyRule != null)
+                        OfferToEnableDnsProxyRule(configuration, disabledDnsProxyRule);
+                    RefreshRoutingGrid(SelectedRuleIndex);
+                }));
+            }
+        }
+
+        /// <summary>
+        /// DNS Proxy mode was pointed at a disabled rule, which DNS_PROXY_DISABLED rejects. The
+        /// grid and the rule editor refuse to disable the DNS proxy rule; here the user is offered
+        /// to enable it instead. Declining keeps the choice, and validation reports the error.
+        /// </summary>
+        private void OfferToEnableDnsProxyRule(ProxiFyreConfiguration configuration, ProxyRule rule)
+        {
+            if (!ReferenceEquals(_workspace.Configuration, configuration) || ConfigurationMutationBlocked ||
+                rule.Enabled)
+                return;
+            var index = DnsProxyRuleIndex(configuration);
+            if (index < 0 || !ReferenceEquals(configuration.Proxies[index], rule))
+                return;
+
+            var number = index + 1;
+            if (MessageBox.Show(this,
+                    "Rule " + number + " is disabled, but DNS Proxy mode sends all DNS through it, so it must be " +
+                    "enabled. Enable rule " + number + "?",
+                    "DNS proxy rule is disabled", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+            rule.Enabled = true;
+            MarkConfigurationChanged();
         }
 
         /// <summary>

@@ -266,6 +266,9 @@ namespace ProxiFyre.Configuration
                 var clone = JsonConvert.DeserializeObject<ProxyRule>(json, _settings);
                 if (clone == null)
                     throw new ConfigurationFormatException("The proxy rule could not be cloned.");
+                // Not serialized, so copied by hand: the copy must keep reporting the flag the
+                // file had until someone actually sets Enabled.
+                clone.IgnoredEnabledFlag = rule.IgnoredEnabledFlag;
                 return clone;
             }
             catch (JsonException ex)

@@ -19,6 +19,7 @@ namespace ProxiFyreUI.Forms
         private readonly bool _hasEnabledLaterRules;
         private readonly bool _isDnsProxy;
         private bool _initializing;
+        private bool _enabledChangedByUser;
         private bool _confirmedInvalidCertificate;
         private string[] _unsupportedProtocols = new string[0];
         private string[] _unsupportedAddressFamilies = new string[0];
@@ -112,6 +113,9 @@ namespace ProxiFyreUI.Forms
                 : _serializer.CloneRule(ResultRule);
 
             candidate.Enabled = enabledCheckBox.Checked;
+            // A flag ignored at load keeps being reported until the user sets Enabled here.
+            if (_enabledChangedByUser)
+                candidate.IgnoredEnabledFlag = null;
             candidate.AppNames = applicationsListBox.Items.Cast<object>()
                 .Select(item => item?.ToString())
                 .Where(value => !string.IsNullOrEmpty(value))
@@ -370,6 +374,8 @@ namespace ProxiFyreUI.Forms
 
         private void EnabledCheckBox_CheckedChanged(object sender, EventArgs e)
         {
+            if (!_initializing)
+                _enabledChangedByUser = true;
             ValidateInput();
         }
 

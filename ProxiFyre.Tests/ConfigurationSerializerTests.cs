@@ -142,6 +142,23 @@ namespace ProxiFyre.Tests
             Assert.That(reset.Proxies[0].IgnoredEnabledFlag, Is.Null);
         }
 
+        [Test]
+        public void CloneKeepsAnIgnoredEnabledFlagAndLongValuesAreAbbreviated()
+        {
+            var configuration = _serializer.Deserialize(
+                @"{""proxies"":[{""enabled"":{""note"":""" + new string('x', 500) +
+                @"""},""appNames"":[""a""],""socks5ProxyEndpoint"":""127.0.0.1:1080""}]}");
+            var rule = configuration.Proxies[0];
+            Assert.That(rule.IgnoredEnabledFlag, Is.Not.Null);
+
+            Assert.That(_serializer.CloneRule(rule).IgnoredEnabledFlag, Is.EqualTo(rule.IgnoredEnabledFlag));
+
+            var issue = new ConfigurationValidator().Validate(configuration).Issues
+                .Single(item => item.Code == "ENABLED_FLAG_IGNORED");
+            Assert.That(issue.Message.Length, Is.LessThan(300));
+            StringAssert.Contains("…", issue.Message);
+        }
+
         private void AssertEnabledFlagIgnored(ProxiFyreConfiguration configuration, int index, string ignored)
         {
             var rule = configuration.Proxies[index];

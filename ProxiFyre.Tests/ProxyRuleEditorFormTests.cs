@@ -55,6 +55,24 @@ namespace ProxiFyre.Tests
             }
         }
 
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void IgnoredEnabledFlagIsReportedUntilTheUserSetsEnabled()
+        {
+            var rule = TestModels.ValidRule();
+            rule.IgnoredEnabledFlag = @"""enabled"":0";
+            using (var editor = new ProxyRuleEditorForm(rule, 0, null, false))
+            {
+                var label = Find<Label>(editor, "validationLabel");
+                Assert.That(label.Text, Does.Contain(rule.IgnoredEnabledFlag));
+
+                var enabled = Find<CheckBox>(editor, "enabledCheckBox");
+                enabled.Checked = false;
+                enabled.Checked = true;
+                Assert.That(label.Text, Does.Not.Contain(rule.IgnoredEnabledFlag));
+            }
+        }
+
         private static T Find<T>(Form form, string name) where T : Control
         {
             var matches = form.Controls.Find(name, true);
