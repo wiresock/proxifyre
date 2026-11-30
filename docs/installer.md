@@ -259,6 +259,8 @@ pwsh -File .\scripts\Build-Installer.ps1 `
 
 The script applies the same byte-length, SHA-256, SHA-512, version (where applicable), and upstream-signature checks to those local files. Use `-Force` only to replace the four exact outputs for the requested architecture and version.
 
+Alternatively, pass `-DownloadCacheDirectory <folder>`: a prerequisite found there under `<SHA-256>\<file name>` with the pinned length and hashes is used instead of downloading it, and each new download is stored there. The release workflow caches this folder between runs. Downloads are retried with backoff, because GitHub release downloads intermittently fail on hosted runners; every file, cached or downloaded, still goes through all the checks above.
+
 ### Verify an unsigned release artifact
 
 Every published ZIP, MSI, and setup executable has a `.sha256` sidecar. `Build-Installer.ps1` writes the MSI and setup sidecars, and the release workflow writes the ZIP sidecar:

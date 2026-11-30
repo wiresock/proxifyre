@@ -54,16 +54,10 @@ jobs:
         with:
           vs-version: '[17.0,18.0)'
 
-      - name: Install vcpkg
-        shell: bash
-        run: |
-          git clone https://github.com/Microsoft/vcpkg.git
-          cd vcpkg
-          ./bootstrap-vcpkg.sh
-          ./vcpkg integrate install
-
-      - name: Install native dependencies via vcpkg
-        run: ./vcpkg/vcpkg install ms-gsl:x64-windows
+      - name: Install vcpkg and native dependencies
+        uses: ./.github/actions/setup-vcpkg
+        with:
+          packages: ms-gsl:x64-windows
 
       - name: Restore GoogleTest package
         shell: pwsh
