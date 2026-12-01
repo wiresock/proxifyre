@@ -3,10 +3,12 @@
 // Invariant Unicode uppercase for application-path matching. The engine folds each
 // configured entry once, and each owner's name and path once, then compares the
 // folded strings. The Windows path uses LCMapStringEx with LOCALE_NAME_INVARIANT
-// (the closest documented equivalent of .NET ToUpperInvariant / NTFS-style folding).
-// The portable fallback is used on non-Windows builds and if the API fails; it
-// covers ASCII, Latin-1, Latin Extended A/B, Greek, Coptic, Cyrillic, and a few
-// well-known specials such as ß → SS. It is not a complete Unicode case mapper.
+// and LCMAP_LINGUISTIC_CASING. File-system casing alone leaves "ß" unchanged, which
+// would diverge from .NET Framework ToUpperInvariant (the product target; ICU in
+// .NET 8 also leaves "ß" unchanged). Any remaining U+00DF or U+1E9E is then
+// expanded to "SS". The portable fallback is used on
+// non-Windows builds and if the API fails; it covers ASCII, Latin-1, Latin Extended
+// A/B, Greek, Coptic, Cyrillic, and ß → SS. It is not a complete Unicode case mapper.
 
 #include <string>
 
@@ -151,13 +153,36 @@ namespace tools::strings
 
         inline void append_upper(std::wstring& out, const wchar_t c)
         {
-            if (c == L'\u00DF') // ß → SS, matching ToUpperInvariant / LCMapStringEx
+            if (c == L'\u00DF' || c == L'\u1E9E') // ß / capital ß → SS, matching ToUpperInvariant
             {
                 out.push_back(L'S');
                 out.push_back(L'S');
                 return;
             }
             out.push_back(simple_upper(c));
+        }
+
+        // ToUpperInvariant maps both sharp-s letters to "SS". LCMapStringEx may leave
+        // U+00DF in place (file-system casing) or emit U+1E9E; normalize those here.
+        inline void expand_sharp_s(std::wstring& value)
+        {
+            if (value.find_first_of(L"\u00DF\u1E9E") == std::wstring::npos)
+                return;
+            std::wstring expanded;
+            expanded.reserve(value.size() + 1);
+            for (const wchar_t c : value)
+            {
+                if (c == L'\u00DF' || c == L'\u1E9E')
+                {
+                    expanded.push_back(L'S');
+                    expanded.push_back(L'S');
+                }
+                else
+                {
+                    expanded.push_back(c);
+                }
+            }
+            value.swap(expanded);
         }
     }
 
@@ -167,17 +192,19 @@ namespace tools::strings
 #ifdef _WIN32
         if (!value.empty())
         {
-            const int needed = ::LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE,
+            const DWORD flags = LCMAP_UPPERCASE | LCMAP_LINGUISTIC_CASING;
+            const int needed = ::LCMapStringEx(LOCALE_NAME_INVARIANT, flags,
                 value.c_str(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr, 0);
             if (needed > 0)
             {
                 std::wstring upper(static_cast<std::size_t>(needed), L'\0');
-                const int written = ::LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE,
+                const int written = ::LCMapStringEx(LOCALE_NAME_INVARIANT, flags,
                     value.c_str(), static_cast<int>(value.size()), upper.data(), needed,
                     nullptr, nullptr, 0);
                 if (written > 0)
                 {
                     upper.resize(static_cast<std::size_t>(written));
+                    detail::expand_sharp_s(upper);
                     return upper;
                 }
             }

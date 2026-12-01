@@ -228,6 +228,7 @@ namespace
     TEST(AppMatchPatternTest, InvariantUppercaseFoldsNonAsciiLetters)
     {
         // Entries and paths are folded once, before matching, with invariant Unicode uppercase.
+        // "ß" becomes "SS", as in .NET Framework ToUpperInvariant (the service and UI target).
         const auto fold = [](std::wstring value)
         {
             return tools::strings::to_upper_invariant(proxy::normalize_app_match_entry(std::move(value)));
