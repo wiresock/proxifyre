@@ -338,7 +338,7 @@ namespace ProxiFyre.Configuration
                     ruleIndex));
             }
 
-            if (value != value.Trim())
+            if (HasMeaninglessSurroundingWhitespace(value, codePrefix == "APP"))
             {
                 issues.Add(Warning(
                     codePrefix + "_PATTERN_SURROUNDING_WHITESPACE",
@@ -390,7 +390,7 @@ namespace ProxiFyre.Configuration
         {
             if (string.IsNullOrWhiteSpace(value))
                 return true;
-            if (value != value.Trim())
+            if (HasMeaninglessSurroundingWhitespace(value, isApplicationMatch: true))
                 return true;
             if (ApplicationMatchPattern.IsNameWithWildcard(value))
                 return true;
@@ -398,6 +398,22 @@ namespace ProxiFyre.Configuration
                 return false;
             return !ApplicationMatchPattern.IsAnchored(value) ||
                    ApplicationMatchPattern.HasNonUncEmptySegment(value);
+        }
+
+        /// <summary>
+        /// True when leading or trailing whitespace makes an entry unable to match. A path
+        /// pattern must match the whole path, and an application name must match the whole file
+        /// name, so surrounding spaces rule out a match. A plain path entry, and a name in
+        /// "excludes", is a substring whose spaces are matched as written (" (x86)\Steam\" is
+        /// found in "C:\Program Files (x86)\Steam\steam.exe"), so it is not reported.
+        /// </summary>
+        private static bool HasMeaninglessSurroundingWhitespace(string value, bool isApplicationMatch)
+        {
+            if (value == value.Trim())
+                return false;
+            if (ApplicationMatchPattern.IsPathPattern(value))
+                return true;
+            return isApplicationMatch && !ApplicationMatchPattern.IsPathForm(value);
         }
 
         private static void ValidateProtocols(
@@ -613,8 +629,12 @@ namespace ProxiFyre.Configuration
             }
             if (leftIsPath && rightIsPath)
             {
-                return left.IndexOf(right, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                       right.IndexOf(left, StringComparison.OrdinalIgnoreCase) >= 0;
+                // Either may be written with a "\\?\" prefix that the other omits; the rest of
+                // a prefixed entry ("C:\Games\" or "UNC\server\") is what occurs in the path.
+                var leftPath = left.Substring(ApplicationMatchPattern.LongPathPrefixLength(left));
+                var rightPath = right.Substring(ApplicationMatchPattern.LongPathPrefixLength(right));
+                return leftPath.IndexOf(rightPath, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       rightPath.IndexOf(leftPath, StringComparison.OrdinalIgnoreCase) >= 0;
             }
             if (leftIsPath || rightIsPath)
             {
@@ -660,34 +680,104 @@ namespace ProxiFyre.Configuration
         /// </summary>
         private static bool PatternOverlapsPath(string pattern, string other, bool otherIsPattern)
         {
-            if (!otherIsPattern && ApplicationMatchPattern.IsMatch(pattern, other))
-                return true;
-
             var patternSegments = ApplicationMatchPattern.SplitSegments(pattern);
-            var otherSegments = ApplicationMatchPattern.SplitSegments(other);
-
-            // A plain path is a substring match, so it is anchored only when it starts with a
-            // drive or a share.
-            var otherAnchored = otherIsPattern || IsAnchoredLiteralPath(other);
-            if (otherAnchored &&
-                !LiteralPrefixesCompatible(LiteralPrefix(patternSegments), LiteralPrefix(otherSegments), !otherIsPattern))
-            {
-                return false;
-            }
 
             if (!otherIsPattern)
             {
-                // An anchored literal that names a file is treated as that path, not as a loose
-                // substring, so "C:\Games\*.exe" does not overlap "C:\Games\sub\x.exe".
-                // A complete-looking file path (a last segment with a '.') is treated as that
-                // path, not as a loose substring, so "C:\Games\*.exe" does not overlap
-                // "C:\Games\sub\x.exe". "C:\Prog" is still a substring of "C:\Program Files\...".
-                if (IsAnchoredLiteralPath(other) && otherSegments[otherSegments.Length - 1].IndexOf('.') >= 0)
-                    return false; // IsMatch already returned true at the start when they overlap
-                return true; // a folder prefix such as "C:\Games\" or an unanchored substring
+                // The engine matches a pattern against a path without its "\\?\" prefix.
+                other = ApplicationMatchPattern.WithoutLongPathPrefix(other);
+                var literalSegments = ApplicationMatchPattern.SplitSegments(other);
+
+                // A plain path is a substring match. An unanchored one can occur anywhere, so it
+                // conservatively overlaps. One that starts with a drive or a share is found only
+                // at the start of a path. If it names an executable ("C:\Games\x.exe") it is
+                // treated as that path, so "C:\Games\*.dll" does not overlap it. Otherwise the
+                // pattern must accept some path that begins with it: "C:\Users\john.doe" is a
+                // folder prefix of "C:\Users\john.doe\AppData\x.exe".
+                if (!IsAnchoredLiteralPath(other))
+                    return true;
+                if (literalSegments[literalSegments.Length - 1].EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    return ApplicationMatchPattern.IsMatch(pattern, other);
+                return PatternAcceptsPathStartingWith(patternSegments, literalSegments);
             }
 
-            return PatternsMayShareAPath(patternSegments, otherSegments);
+            var otherSegments = ApplicationMatchPattern.SplitSegments(other);
+            return LiteralPrefixesCompatible(LiteralPrefix(patternSegments), LiteralPrefix(otherSegments)) &&
+                   PatternsMayShareAPath(patternSegments, otherSegments);
+        }
+
+        /// <summary>
+        /// Whether a path pattern matches at least one path that starts with the literal
+        /// <paramref name="prefix"/>: every prefix segment but the last is a whole path segment,
+        /// and the last is the start of one (empty when the prefix ends with '\').
+        /// </summary>
+        private static bool PatternAcceptsPathStartingWith(string[] pattern, string[] prefix)
+        {
+            var memo = new bool?[pattern.Length + 1, prefix.Length];
+            return PrefixAlignsFrom(pattern, 0, prefix, 0, memo);
+        }
+
+        private static bool PrefixAlignsFrom(string[] pattern, int i, string[] prefix, int j, bool?[,] memo)
+        {
+            var cached = memo[i, j];
+            if (cached.HasValue)
+                return cached.Value;
+
+            bool result;
+            if (i == pattern.Length)
+            {
+                result = false; // the path still has the prefix's segments left
+            }
+            else if (j == prefix.Length - 1)
+            {
+                // The last prefix segment can be extended, and later path segments can satisfy
+                // whatever pattern remains.
+                result = pattern[i] == ApplicationMatchPattern.Globstar ||
+                         SegmentMatchesStartOf(pattern[i], prefix[j]);
+            }
+            else if (pattern[i] == ApplicationMatchPattern.Globstar)
+            {
+                result = PrefixAlignsFrom(pattern, i + 1, prefix, j, memo) ||
+                         PrefixAlignsFrom(pattern, i, prefix, j + 1, memo);
+            }
+            else
+            {
+                result = ApplicationMatchPattern.SegmentMatches(pattern[i], prefix[j]) &&
+                         PrefixAlignsFrom(pattern, i + 1, prefix, j + 1, memo);
+            }
+
+            memo[i, j] = result;
+            return result;
+        }
+
+        /// <summary>
+        /// Whether a pattern segment matches some segment that starts with <paramref name="text"/>.
+        /// </summary>
+        private static bool SegmentMatchesStartOf(string pattern, string text)
+        {
+            var memo = new bool?[pattern.Length + 1, text.Length + 1];
+            return SegmentStartFrom(pattern, 0, text, 0, memo);
+        }
+
+        private static bool SegmentStartFrom(string pattern, int p, string text, int t, bool?[,] memo)
+        {
+            var cached = memo[p, t];
+            if (cached.HasValue)
+                return cached.Value;
+
+            bool result;
+            if (t == text.Length)
+                result = true; // the rest of the pattern can be satisfied by the rest of the segment
+            else if (p == pattern.Length)
+                result = false;
+            else if (pattern[p] == '*')
+                result = SegmentStartFrom(pattern, p + 1, text, t, memo) || SegmentStartFrom(pattern, p, text, t + 1, memo);
+            else
+                result = (pattern[p] == '?' || char.ToUpperInvariant(pattern[p]) == char.ToUpperInvariant(text[t])) &&
+                         SegmentStartFrom(pattern, p + 1, text, t + 1, memo);
+
+            memo[p, t] = result;
+            return result;
         }
 
         /// <summary>
@@ -801,32 +891,14 @@ namespace ProxiFyre.Configuration
             return prefix;
         }
 
-        /// <summary>
-        /// Whether two lists of leading literal segments can describe the same path. When
-        /// <paramref name="rightIsSubstring"/> is set, <paramref name="right"/> comes from a plain
-        /// path matched as a substring, whose last segment may end anywhere inside a segment of
-        /// the path ("C:\Prog" is found in "C:\Program Files\...").
-        /// </summary>
-        private static bool LiteralPrefixesCompatible(IList<string> left, IList<string> right, bool rightIsSubstring)
+        /// <summary>Whether two lists of leading literal segments can describe the same path.</summary>
+        private static bool LiteralPrefixesCompatible(IList<string> left, IList<string> right)
         {
-            var rightCount = right.Count;
-            var lastIsPartial = rightIsSubstring;
-            if (rightIsSubstring && rightCount > 0 && right[rightCount - 1].Length == 0)
-            {
-                rightCount--; // "C:\Games\" ends at a separator, so "Games" is a whole segment
-                lastIsPartial = false;
-            }
-
-            var common = Math.Min(left.Count, rightCount);
+            var common = Math.Min(left.Count, right.Count);
             for (var index = 0; index < common; index++)
             {
-                var partial = lastIsPartial && index == rightCount - 1;
-                if (partial
-                    ? !left[index].StartsWith(right[index], StringComparison.OrdinalIgnoreCase)
-                    : !string.Equals(left[index], right[index], StringComparison.OrdinalIgnoreCase))
-                {
+                if (!string.Equals(left[index], right[index], StringComparison.OrdinalIgnoreCase))
                     return false;
-                }
             }
             return true;
         }

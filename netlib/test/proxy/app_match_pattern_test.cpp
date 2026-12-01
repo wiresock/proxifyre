@@ -66,6 +66,11 @@ namespace
         EXPECT_FALSE(is_path_match_pattern(L"C:\\GAMES\\")) << "a plain path stays a substring entry";
         EXPECT_FALSE(is_path_match_pattern(L"CHROME*")) << "name-form wildcards are not patterns";
         EXPECT_FALSE(is_path_match_pattern(L""));
+        // The '?' of a long-path prefix is not a wildcard: such entries stay substrings.
+        EXPECT_FALSE(is_path_match_pattern(L"\\\\?\\UNC\\VPNHOST\\SHARE\\"));
+        EXPECT_FALSE(is_path_match_pattern(L"\\\\?\\C:\\LONGDIR\\"));
+        EXPECT_TRUE(is_path_match_pattern(L"\\\\?\\C:\\GAMES\\**"));
+        EXPECT_TRUE(is_path_match_pattern(L"\\\\?\\C:\\GAME?\\A.EXE"));
         EXPECT_TRUE(is_path_match_entry(L"C:\\GAMES"));
         EXPECT_FALSE(is_path_match_entry(L"CHROME.EXE"));
     }
@@ -228,7 +233,8 @@ namespace
     TEST(AppMatchPatternTest, InvariantUppercaseFoldsNonAsciiLetters)
     {
         // Entries and paths are folded once, before matching, with invariant Unicode uppercase.
-        // "ß" becomes "SS", as in .NET Framework ToUpperInvariant (the service and UI target).
+        // The mapping is one code unit to one, as in .NET ToUpperInvariant, which the validator
+        // uses: "ß" is left unchanged rather than expanded to "SS", so '?' matches it.
         const auto fold = [](std::wstring value)
         {
             return tools::strings::to_upper_invariant(proxy::normalize_app_match_entry(std::move(value)));
@@ -237,7 +243,10 @@ namespace
         EXPECT_TRUE(proxy::match_path_pattern(fold(L"c:/игры/**"), fold(L"C:\\Игры\\x.exe")));
         EXPECT_TRUE(proxy::match_path_pattern(fold(L"C:\\Игры\\**"), fold(L"c:\\игры\\Sub\\x.exe")));
         EXPECT_FALSE(proxy::match_path_pattern(fold(L"C:\\Игры\\**"), fold(L"C:\\Игрушки\\x.exe")));
-        EXPECT_EQ(fold(L"straße"), std::wstring(L"STRASSE"));
+        EXPECT_EQ(fold(L"straße"), std::wstring(L"STRAßE"));
+        EXPECT_TRUE(proxy::match_path_pattern(fold(L"C:\\Straße\\Stra?e.exe"), fold(L"c:\\straße\\straße.exe")));
+        EXPECT_FALSE(proxy::match_path_pattern(fold(L"C:\\Strasse\\**"), fold(L"C:\\Straße\\x.exe")));
+        EXPECT_EQ(fold(L"\u01DD"), std::wstring(L"\u018E"));
     }
 
     TEST(AppMatchPatternTest, EmptySegmentsAreLiteral)

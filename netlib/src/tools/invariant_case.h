@@ -2,13 +2,14 @@
 
 // Invariant Unicode uppercase for application-path matching. The engine folds each
 // configured entry once, and each owner's name and path once, then compares the
-// folded strings. The Windows path uses LCMapStringEx with LOCALE_NAME_INVARIANT
-// and LCMAP_LINGUISTIC_CASING. File-system casing alone leaves "ß" unchanged, which
-// would diverge from .NET Framework ToUpperInvariant (the product target; ICU in
-// .NET 8 also leaves "ß" unchanged). Any remaining U+00DF or U+1E9E is then
-// expanded to "SS". The portable fallback is used on
-// non-Windows builds and if the API fails; it covers ASCII, Latin-1, Latin Extended
-// A/B, Greek, Coptic, Cyrillic, and ß → SS. It is not a complete Unicode case mapper.
+// folded strings. The mapping is one UTF-16 code unit to one, like .NET
+// ToUpperInvariant, which the validator and GUI use (ApplicationMatchPattern.IsMatch):
+// "ß" stays "ß" and does not become "SS", so '?' always stands for exactly one code
+// unit on both sides. The Windows path uses LCMapStringEx with LOCALE_NAME_INVARIANT
+// and LCMAP_LINGUISTIC_CASING; a result whose length differs from the input is
+// rejected in favor of the portable fallback. The fallback is used on non-Windows
+// builds and if the API fails; it covers ASCII, Latin-1, Latin Extended A/B, Greek,
+// Coptic, and Cyrillic. It is not a complete Unicode case mapper.
 
 #include <string>
 
@@ -21,7 +22,7 @@ namespace tools::strings
     namespace detail
     {
         // 1:1 uppercase for a BMP code unit. Returns c unchanged when it has no mapping
-        // here; ß is handled as a 1:2 expansion by the caller.
+        // here (ß included: it has no single-code-unit uppercase in ToUpperInvariant).
         [[nodiscard]] inline wchar_t simple_upper(const wchar_t c) noexcept
         {
             const auto u = static_cast<unsigned int>(c);
@@ -30,7 +31,7 @@ namespace tools::strings
             if (u >= 'a' && u <= 'z')
                 return static_cast<wchar_t>(u - ('a' - 'A'));
 
-            // Latin-1 supplement (skip × ÷ and ß, which expands)
+            // Latin-1 supplement (skip ×, ÷, and ß, which ToUpperInvariant leaves unchanged)
             if (u >= 0x00E0 && u <= 0x00F6)
                 return static_cast<wchar_t>(u - 0x20);
             if (u >= 0x00F8 && u <= 0x00FE)
@@ -57,6 +58,8 @@ namespace tools::strings
                 return L'S';
 
             // Latin Extended-B (common pairs and a few specials)
+            if (u == 0x01DD) // turned e → U+018E, not the preceding code point
+                return L'\u018E';
             if (u >= 0x0180 && u <= 0x024F)
             {
                 switch (u)
@@ -68,7 +71,7 @@ namespace tools::strings
                 case 0x01C5: case 0x01C6: case 0x01C8: case 0x01C9:
                 case 0x01CB: case 0x01CC: case 0x01CE: case 0x01D0:
                 case 0x01D2: case 0x01D4: case 0x01D6: case 0x01D8:
-                case 0x01DA: case 0x01DC: case 0x01DD: case 0x01DF:
+                case 0x01DA: case 0x01DC: case 0x01DF:
                 case 0x01E1: case 0x01E3: case 0x01E5: case 0x01E7:
                 case 0x01E9: case 0x01EB: case 0x01ED: case 0x01EF:
                 case 0x01F2: case 0x01F3: case 0x01F5: case 0x01F9:
@@ -150,40 +153,6 @@ namespace tools::strings
 
             return c;
         }
-
-        inline void append_upper(std::wstring& out, const wchar_t c)
-        {
-            if (c == L'\u00DF' || c == L'\u1E9E') // ß / capital ß → SS, matching ToUpperInvariant
-            {
-                out.push_back(L'S');
-                out.push_back(L'S');
-                return;
-            }
-            out.push_back(simple_upper(c));
-        }
-
-        // ToUpperInvariant maps both sharp-s letters to "SS". LCMapStringEx may leave
-        // U+00DF in place (file-system casing) or emit U+1E9E; normalize those here.
-        inline void expand_sharp_s(std::wstring& value)
-        {
-            if (value.find_first_of(L"\u00DF\u1E9E") == std::wstring::npos)
-                return;
-            std::wstring expanded;
-            expanded.reserve(value.size() + 1);
-            for (const wchar_t c : value)
-            {
-                if (c == L'\u00DF' || c == L'\u1E9E')
-                {
-                    expanded.push_back(L'S');
-                    expanded.push_back(L'S');
-                }
-                else
-                {
-                    expanded.push_back(c);
-                }
-            }
-            value.swap(expanded);
-        }
     }
 
     /// Uppercases @p value with the invariant Unicode mapping used for path matching.
@@ -201,10 +170,16 @@ namespace tools::strings
                 const int written = ::LCMapStringEx(LOCALE_NAME_INVARIANT, flags,
                     value.c_str(), static_cast<int>(value.size()), upper.data(), needed,
                     nullptr, nullptr, 0);
-                if (written > 0)
+                // Keep the 1:1 mapping the validator assumes; anything else falls back.
+                if (written > 0 && static_cast<std::size_t>(written) == value.size())
                 {
                     upper.resize(static_cast<std::size_t>(written));
-                    detail::expand_sharp_s(upper);
+                    // ToUpperInvariant has no uppercase for ß; never let it become U+1E9E.
+                    for (std::size_t i = 0; i < value.size(); ++i)
+                    {
+                        if (value[i] == L'\u00DF')
+                            upper[i] = L'\u00DF';
+                    }
                     return upper;
                 }
             }
@@ -214,10 +189,8 @@ namespace tools::strings
             return value;
         }
 #endif
-        std::wstring upper;
-        upper.reserve(value.size());
-        for (const wchar_t c : value)
-            detail::append_upper(upper, c);
-        return upper;
+        for (auto& c : value)
+            c = detail::simple_upper(c);
+        return value;
     }
 }

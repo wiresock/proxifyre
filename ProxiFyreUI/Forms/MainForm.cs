@@ -247,8 +247,10 @@ namespace ProxiFyreUI.Forms
                 enabledCell.Value = enabled;
             enabledCell.ToolTipText = enabled && isDnsProxy ? ProxyRuleEditorForm.DisabledDnsProxyMessage : string.Empty;
 
+            // Info messages, such as a legacy '/' now read as '\', are shown in the rule editor;
+            // they are not problems, so they do not mark the row.
             var messages = validation.Issues
-                .Where(issue => issue.ProxyRuleIndex == index)
+                .Where(issue => issue.ProxyRuleIndex == index && issue.Severity != ValidationSeverity.Info)
                 .Select(issue => issue.Message)
                 .ToList();
             if (rule != null && !rule.Enabled && hasLaterRules && rule.AppNames != null &&
