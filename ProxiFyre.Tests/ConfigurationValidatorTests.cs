@@ -352,12 +352,41 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
-        public void SurroundingWhitespaceOnAnApplicationNameIsReported()
+        public void TrailingWhitespaceOnAnApplicationNameIsReported()
         {
             var rule = TestModels.ValidRule();
             rule.AppNames = new List<string> { "chrome " };
 
-            HasIssue(_validator.ValidateRule(rule), "APP_PATTERN_SURROUNDING_WHITESPACE", ValidationSeverity.Warning);
+            var result = _validator.ValidateRule(rule);
+            HasIssue(result, "APP_NAME_TRAILING_WHITESPACE", ValidationSeverity.Warning);
+            NoIssueWithPrefix(result, "APP_PATTERN_");
+        }
+
+        [Test]
+        public void ALeadingSpaceInAnApplicationNameIsAValidFileNameAndStillShadows()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { " tool" };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { " tool.exe" };
+            configuration.Proxies.Add(second);
+
+            var result = _validator.Validate(configuration);
+            NoIssueWithPrefix(result, "APP_NAME_TRAILING_WHITESPACE");
+            NoIssueWithPrefix(result, "APP_PATTERN_");
+            HasIssue(result, "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
+        }
+
+        [Test]
+        public void ALeadingSpaceOnAPatternIsReportedOnlyAsWhitespace()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { @" C:\Games\**" };
+
+            var result = _validator.ValidateRule(rule);
+            HasIssue(result, "APP_PATTERN_SURROUNDING_WHITESPACE", ValidationSeverity.Warning);
+            NoIssueWithPrefix(result, "APP_PATTERN_NOT_ANCHORED");
+            NoIssueWithPrefix(result, "APP_PATTERN_EMPTY_SEGMENT");
         }
 
         [Test]
@@ -405,7 +434,9 @@ namespace ProxiFyre.Tests
         [TestCase(@"?:\**")]
         [TestCase(@"*:\**")]
         [TestCase(@"*:\**\*")]
-        public void BroadPatternsShadowNameEntries(string earlier)
+        [TestCase(@"**\*.exe")]
+        [TestCase(@"C:\Games\chrome*.exe")]
+        public void BroadOrNamingPatternsShadowNameEntries(string earlier)
         {
             var configuration = TestModels.ValidConfiguration();
             configuration.Proxies[0].AppNames = new List<string> { earlier };
@@ -420,6 +451,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"\\**\*")]
         [TestCase(@"*:\*")]
         [TestCase(@"*\*")]
+        [TestCase(@"C:\Games\*.exe")]
+        [TestCase(@"C:\**\*")]
         public void PatternsLimitedToSomeLocationsDoNotShadowNameEntries(string earlier)
         {
             var configuration = TestModels.ValidConfiguration();

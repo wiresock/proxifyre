@@ -161,5 +161,16 @@ namespace ProxiFyre.Tests
         {
             Assert.That(ApplicationMatchPattern.CoversAnyLocation(pattern), Is.EqualTo(expected));
         }
+
+        [TestCase(@"**\chrome.exe", true)]
+        [TestCase(@"?:\**\*.exe", true)]
+        [TestCase(@"?:\**", true)]
+        [TestCase(@"C:\**\chrome.exe", false)]
+        [TestCase(@"*:\chrome.exe", false)]
+        [TestCase(@"C:\Games\*.exe", false)]
+        public void PatternsReachingEveryFolderAreDetected(string pattern, bool expected)
+        {
+            Assert.That(ApplicationMatchPattern.CoversAnyFolder(pattern), Is.EqualTo(expected));
+        }
     }
 }

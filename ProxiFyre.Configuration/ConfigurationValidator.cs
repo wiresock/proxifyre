@@ -338,11 +338,22 @@ namespace ProxiFyre.Configuration
                     ruleIndex));
             }
 
-            if (HasMeaninglessSurroundingWhitespace(value, codePrefix == "APP"))
+            if (PatternHasSurroundingWhitespace(value))
             {
                 issues.Add(Warning(
                     codePrefix + "_PATTERN_SURROUNDING_WHITESPACE",
-                    "Leading or trailing whitespace is part of the entry, so this entry never matches. Remove the extra spaces.",
+                    "Leading or trailing whitespace is part of this path pattern, so it never matches. Remove the extra spaces.",
+                    path,
+                    ruleIndex));
+            }
+            else if (codePrefix == "APP" && !ApplicationMatchPattern.IsPathForm(value) &&
+                     value.Length > 0 && char.IsWhiteSpace(value[value.Length - 1]))
+            {
+                issues.Add(Warning(
+                    "APP_NAME_TRAILING_WHITESPACE",
+                    "Trailing whitespace is part of the entry. Windows file names cannot end with a space, so it matches " +
+                    "only a file with spaces before its extension, such as \"chrome .exe\". Remove the extra spaces " +
+                    "if they are not intended.",
                     path,
                     ruleIndex));
             }
@@ -359,6 +370,8 @@ namespace ProxiFyre.Configuration
             }
             else if (ApplicationMatchPattern.IsPathPattern(value))
             {
+                // Surrounding whitespace is reported above; judge the rest of the pattern without it.
+                value = value.Trim();
                 if (!ApplicationMatchPattern.IsAnchored(value))
                 {
                     issues.Add(Warning(
@@ -390,7 +403,7 @@ namespace ProxiFyre.Configuration
         {
             if (string.IsNullOrWhiteSpace(value))
                 return true;
-            if (HasMeaninglessSurroundingWhitespace(value, isApplicationMatch: true))
+            if (PatternHasSurroundingWhitespace(value))
                 return true;
             if (ApplicationMatchPattern.IsNameWithWildcard(value))
                 return true;
@@ -401,19 +414,15 @@ namespace ProxiFyre.Configuration
         }
 
         /// <summary>
-        /// True when leading or trailing whitespace makes an entry unable to match. A path
-        /// pattern must match the whole path, and an application name must match the whole file
-        /// name, so surrounding spaces rule out a match. A plain path entry, and a name in
-        /// "excludes", is a substring whose spaces are matched as written (" (x86)\Steam\" is
-        /// found in "C:\Program Files (x86)\Steam\steam.exe"), so it is not reported.
+        /// True when a path pattern has leading or trailing whitespace. A pattern must match the
+        /// whole path, and no drive, share, or file name in one starts or ends with a space, so it
+        /// never matches. Plain path entries and "excludes" names are substrings whose spaces are
+        /// matched as written (" (x86)\Steam\" is found in "C:\Program Files (x86)\Steam\steam.exe"),
+        /// and a file name may start with a space, so those are not reported.
         /// </summary>
-        private static bool HasMeaninglessSurroundingWhitespace(string value, bool isApplicationMatch)
+        private static bool PatternHasSurroundingWhitespace(string value)
         {
-            if (value == value.Trim())
-                return false;
-            if (ApplicationMatchPattern.IsPathPattern(value))
-                return true;
-            return isApplicationMatch && !ApplicationMatchPattern.IsPathForm(value);
+            return value != value.Trim() && ApplicationMatchPattern.IsPathPattern(value);
         }
 
         private static void ValidateProtocols(
@@ -649,27 +658,41 @@ namespace ProxiFyre.Configuration
 
         /// <summary>
         /// Whether a path pattern and a file-name entry can match the same process. A pattern
-        /// ending in a folder wildcard ("C:\Games\**") is not reported against a name: whether
-        /// they overlap depends on where that application is installed.
+        /// limited to some folders ("C:\Games\**", "C:\Games\*.exe") is not reported against a
+        /// name unless its file-name part names that application: whether they overlap depends on
+        /// where the application is installed.
         /// </summary>
         private static bool PatternOverlapsName(string pattern, string name)
         {
             if (ApplicationMatchPattern.HasWildcard(name))
                 return false; // never matches (reported separately)
 
-            // "**\*", "?:\**", "*:\**" and similar patterns match every process that has a path.
-            if (ApplicationMatchPattern.CoversAnyLocation(pattern))
-                return true;
-
             var segments = ApplicationMatchPattern.SplitSegments(pattern);
             var last = segments[segments.Length - 1];
-            if (ApplicationMatchPattern.IsAnyFolderSegment(last))
-                return false; // e.g. C:\** — whether they overlap depends on the install location
-
-            return ApplicationMatchPattern.HasWildcard(last)
+            var lastMatchesName = ApplicationMatchPattern.HasWildcard(last)
                 ? ApplicationMatchPattern.SegmentMatches(last, name) ||
                   ApplicationMatchPattern.SegmentMatches(last, name + ".exe")
                 : NameMatchesOverlap(last, name);
+            if (!lastMatchesName)
+                return false;
+
+            // "**\*", "**\*.exe", "?:\**\chrome.exe" and similar patterns reach every folder.
+            if (ApplicationMatchPattern.CoversAnyFolder(pattern))
+                return true;
+
+            return NamesAnApplication(last);
+        }
+
+        /// <summary>
+        /// True when a file-name segment has letters or digits of its own, apart from wildcards
+        /// and an ".exe" extension, so it singles out an application ("chrome*.exe" does,
+        /// "*.exe" and "*" do not).
+        /// </summary>
+        private static bool NamesAnApplication(string segment)
+        {
+            if (segment.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                segment = segment.Substring(0, segment.Length - 4);
+            return segment.Any(char.IsLetterOrDigit);
         }
 
         /// <summary>

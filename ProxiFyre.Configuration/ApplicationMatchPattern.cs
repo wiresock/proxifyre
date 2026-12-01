@@ -247,6 +247,22 @@ namespace ProxiFyre.Configuration
             return hasGlobstar;
         }
 
+        /// <summary>
+        /// True when the folders of a path pattern, everything before its file-name segment, can
+        /// be any folders on any drive or share: "**\chrome.exe", "?:\**\*.exe", and "?:\**" do, while
+        /// "C:\**\chrome.exe" and "*:\chrome.exe" do not.
+        /// </summary>
+        public static bool CoversAnyFolder(string pattern)
+        {
+            var segments = SplitSegments(Normalize(pattern));
+            if (segments.Length < 2)
+                return false;
+            if (segments[segments.Length - 1] == Globstar)
+                return CoversAnyLocation(pattern); // "?:\**" reaches every folder itself
+            segments[segments.Length - 1] = "*";
+            return CoversAnyLocation(string.Join("\\", segments));
+        }
+
         internal static bool IsAnyFolderSegment(string segment)
         {
             return segment == Globstar || (segment.Length > 0 && segment.Trim('*').Length == 0);
