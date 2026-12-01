@@ -12,6 +12,7 @@
 #include "../../src/proxy/app_match_pattern.h"
 
 #include <cstdint>
+#include <initializer_list>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -166,6 +167,12 @@ namespace
             { L"C:\\GAMES\\**", L"\\\\?\\C:\\GAMES\\A.EXE", true },
             { L"**\\A.EXE", L"\\\\?\\UNC\\HOST\\SHARE\\A.EXE", true },
             { L"C:\\GAMES\\**", L"\\\\?\\UNC\\C:\\GAMES\\A.EXE", false },
+            // "\\?\UNC\S\X" is "\\S\X": two empty segments, then S and X.
+            { L"*\\S\\X", L"\\\\?\\UNC\\S\\X", false },
+            { L"\\*\\X", L"\\\\?\\UNC\\S\\X", false },
+            { L"**\\*\\*\\*\\X", L"\\\\?\\UNC\\S\\X", true },
+            { L"**\\*\\*\\*\\*\\X", L"\\\\?\\UNC\\S\\X", false },
+            { L"*\\*\\S\\**", L"\\\\?\\UNC\\S\\X", true },
         });
     }
 
@@ -242,7 +249,7 @@ namespace
         return j < path.size() && reference_segment(pattern[i], 0, path[j], 0) && reference_match(pattern, i + 1, path, j + 1);
     }
 
-    TEST(AppMatchPatternTest, AgreesWithAReferenceMatcherOnEverySmallCase)
+    TEST(AppMatchPatternTest, AgreesWithAReferenceMatcherOnEverySmallCaseWithAndWithoutPrefixes)
     {
         const std::vector<std::wstring> pattern_segments{ L"A", L"B", L"*", L"?", L"**", L"A*", L"*B", L"" };
         const std::vector<std::wstring> path_segments{ L"A", L"B", L"AB", L"" };
@@ -280,16 +287,25 @@ namespace
             for (const auto& path : paths)
             {
                 const bool expected = reference_match(pattern_split, 0, split_segments(path), 0);
-                ++compared;
-                if (match_path_pattern(pattern, path) != expected && ++mismatches <= 20)
+                // A "\\?\" prefix is ignored, and "\\?\UNC\rest" is the UNC path "\\rest".
+                std::wstring prefixed[2]{ L"\\\\?\\" + path, {} };
+                if (path.starts_with(L"\\\\"))
+                    prefixed[1] = L"\\\\?\\UNC\\" + path.substr(2);
+                for (const std::wstring* candidate : std::initializer_list<const std::wstring*>{ &path, &prefixed[0], &prefixed[1] })
                 {
-                    ADD_FAILURE() << "pattern \"" << narrow(pattern) << "\" path \"" << narrow(path)
-                        << "\" expected " << expected;
+                    if (candidate->empty())
+                        continue;
+                    ++compared;
+                    if (match_path_pattern(pattern, *candidate) != expected && ++mismatches <= 20)
+                    {
+                        ADD_FAILURE() << "pattern \"" << narrow(pattern) << "\" path \"" << narrow(*candidate)
+                            << "\" expected " << expected;
+                    }
                 }
             }
         }
         EXPECT_EQ(mismatches, 0u) << "of " << compared << " comparisons";
-        EXPECT_GT(compared, 1000000u);
+        EXPECT_GT(compared, 2000000u);
     }
 
     TEST(AppMatchPatternTest, AgreesWithAReferenceMatcherOnLongerPseudoRandomCases)

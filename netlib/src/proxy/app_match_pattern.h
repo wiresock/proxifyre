@@ -161,116 +161,136 @@ namespace proxy
         {
             return end >= path.size() ? npos : end + 1;
         }
+
+        /**
+         * @brief Matches a pattern against a path that has no "\\?\" prefix. The pattern is
+         *        split at its "**" segments into blocks of fixed-length segment sequences: the
+         *        first block must match at the start of the path, the last block at its end, and
+         *        every other block at the leftmost position after the previous one. Leftmost
+         *        placement is optimal because each block spans a fixed number of segments and the
+         *        gaps between blocks are unbounded, so the cost stays linear in the number of path
+         *        segments times the pattern length.
+         */
+        [[nodiscard]] constexpr bool match_unprefixed(const std::wstring_view pattern, const std::wstring_view path) noexcept
+        {
+            if (pattern.empty() || !is_path_match_entry(path))
+                return false;
+
+            const std::size_t first_globstar = find_globstar(pattern, 0);
+            if (first_globstar == npos)
+                return match_block_at(pattern, path, 0) == path.size();
+
+            // The first block must match at the start of the path.
+            std::size_t position = 0;
+            if (first_globstar > 0)
+            {
+                const std::size_t end = match_block_at(pattern.substr(0, first_globstar - 1), path, 0);
+                if (end == npos)
+                    return false;
+                position = next_segment(path, end);
+            }
+
+            // The last block must match the path's last segments.
+            const std::size_t last_globstar = rfind_globstar(pattern);
+            std::size_t suffix_start = npos;
+            if (last_globstar + 2 < pattern.size())
+            {
+                const std::wstring_view last_block = pattern.substr(last_globstar + 3);
+                const std::size_t segments = static_cast<std::size_t>(std::ranges::count(last_block, L'\\')) + 1;
+
+                // Start of the path's last `segments` segments.
+                std::size_t start = path.size();
+                for (std::size_t found = 0; found < segments; ++found)
+                {
+                    const std::size_t separator = start == 0 ? npos : path.rfind(L'\\', start - 1);
+                    if (found + 1 == segments)
+                    {
+                        start = separator == npos ? 0 : separator + 1;
+                        break;
+                    }
+                    if (separator == npos)
+                        return false; // fewer path segments than the last block needs
+                    start = separator;
+                }
+
+                if (position == npos || start < position)
+                    return false; // the last block would overlap the first one
+                if (match_block_at(last_block, path, start) != path.size())
+                    return false;
+                suffix_start = start;
+            }
+
+            // Every middle block goes at its leftmost position before the last block.
+            std::size_t globstar = first_globstar;
+            while (globstar != last_globstar)
+            {
+                const std::size_t next = find_globstar(pattern, globstar + 3);
+                const std::size_t block_start = globstar + 3;
+                globstar = next;
+                if (next <= block_start)
+                    continue; // "**\**": no block in between
+
+                const std::wstring_view block = pattern.substr(block_start, next - 1 - block_start);
+                bool placed = false;
+                for (std::size_t candidate = position; candidate != npos;)
+                {
+                    if (suffix_start != npos && candidate >= suffix_start)
+                        break;
+                    const std::size_t end = match_block_at(block, path, candidate);
+                    if (end != npos && (suffix_start == npos || end < suffix_start))
+                    {
+                        position = next_segment(path, end);
+                        placed = true;
+                        break;
+                    }
+                    const std::size_t separator = path.find(L'\\', candidate);
+                    candidate = separator == npos ? npos : separator + 1;
+                }
+                if (!placed)
+                    return false;
+            }
+
+            return true;
+        }
+
+        /**
+         * @brief Matches a pattern against "\\" followed by @p rest, where @p rest is the part of
+         *        a "\\?\UNC\server\share..." path after "\\?\UNC", so it reads "\server\share...".
+         *        The full path "\\server\share..." is the empty segment followed by @p rest, so
+         *        the pattern's first segment is matched against that empty segment here and the
+         *        remainder against @p rest without copying the path.
+         */
+        [[nodiscard]] constexpr bool match_unc_rest(const std::wstring_view pattern, const std::wstring_view rest) noexcept
+        {
+            const std::size_t separator = pattern.find(L'\\');
+            if (separator == npos)
+                return is_globstar_at(pattern, 0); // a single segment matches only via "**"
+
+            const std::wstring_view remainder = pattern.substr(separator + 1);
+            if (is_globstar_at(pattern, 0))
+            {
+                // "**" covers the empty segment and possibly more, or nothing at all.
+                return match_unprefixed(pattern, rest) || match_unc_rest(remainder, rest);
+            }
+            return match_segment(pattern.substr(0, separator), {}) && match_unprefixed(remainder, rest);
+        }
     }
 
     /**
      * @brief Matches a normalized, upper-cased path pattern against an upper-cased executable
      *        path (see the rules at the top of this header).
      *
-     * A "\\?\" path prefix is ignored, and a "\\?\UNC\server\..." path matches a pattern written
-     * for "\\server\...". The pattern is split at its "**" segments into blocks of fixed-length
-     * segment sequences: the first block must match at the start of the path, the last block at
-     * its end, and every other block at the leftmost position after the previous one. Leftmost
-     * placement is optimal because each block spans a fixed number of segments and the gaps
-     * between blocks are unbounded, so the cost stays linear in the number of path segments
-     * times the pattern length.
+     * A "\\?\" path prefix is ignored, and a "\\?\UNC\server\..." path is matched as
+     * "\\server\...".
      */
-    [[nodiscard]] constexpr bool match_path_pattern(std::wstring_view pattern, std::wstring_view path) noexcept
+    [[nodiscard]] constexpr bool match_path_pattern(const std::wstring_view pattern, std::wstring_view path) noexcept
     {
-        using namespace app_match_detail;
-
-        constexpr std::wstring_view unc_prefix = L"\\\\?\\UNC\\";
+        constexpr std::wstring_view unc_prefix = L"\\\\?\\UNC";
         constexpr std::wstring_view win32_prefix = L"\\\\?\\";
-        if (path.starts_with(unc_prefix))
-        {
-            // "\\?\UNC\server\share" -> "\server\share"; drop one '\' of a "\\server" pattern so
-            // both keep a single leading empty segment.
-            path.remove_prefix(unc_prefix.size() - 1);
-            if (pattern.starts_with(L"\\\\"))
-                pattern.remove_prefix(1);
-        }
-        else if (path.starts_with(win32_prefix))
-        {
+        if (path.starts_with(unc_prefix) && path.size() > unc_prefix.size() && path[unc_prefix.size()] == L'\\')
+            return app_match_detail::match_unc_rest(pattern, path.substr(unc_prefix.size()));
+        if (path.starts_with(win32_prefix))
             path.remove_prefix(win32_prefix.size());
-        }
-
-        if (pattern.empty() || !is_path_match_entry(path))
-            return false;
-
-        const std::size_t first_globstar = find_globstar(pattern, 0);
-        if (first_globstar == npos)
-            return match_block_at(pattern, path, 0) == path.size();
-
-        // The first block must match at the start of the path.
-        std::size_t position = 0;
-        if (first_globstar > 0)
-        {
-            const std::size_t end = match_block_at(pattern.substr(0, first_globstar - 1), path, 0);
-            if (end == npos)
-                return false;
-            position = next_segment(path, end);
-        }
-
-        // The last block must match the path's last segments.
-        const std::size_t last_globstar = rfind_globstar(pattern);
-        std::size_t suffix_start = npos;
-        if (last_globstar + 2 < pattern.size())
-        {
-            const std::wstring_view last_block = pattern.substr(last_globstar + 3);
-            const std::size_t segments = static_cast<std::size_t>(std::ranges::count(last_block, L'\\')) + 1;
-
-            // Start of the path's last `segments` segments.
-            std::size_t start = path.size();
-            for (std::size_t found = 0; found < segments; ++found)
-            {
-                const std::size_t separator = start == 0 ? npos : path.rfind(L'\\', start - 1);
-                if (found + 1 == segments)
-                {
-                    start = separator == npos ? 0 : separator + 1;
-                    break;
-                }
-                if (separator == npos)
-                    return false; // fewer path segments than the last block needs
-                start = separator;
-            }
-
-            if (position == npos || start < position)
-                return false; // the last block would overlap the first one
-            if (match_block_at(last_block, path, start) != path.size())
-                return false;
-            suffix_start = start;
-        }
-
-        // Every middle block goes at its leftmost position before the last block.
-        std::size_t globstar = first_globstar;
-        while (globstar != last_globstar)
-        {
-            const std::size_t next = find_globstar(pattern, globstar + 3);
-            const std::size_t block_start = globstar + 3;
-            globstar = next;
-            if (next <= block_start)
-                continue; // "**\**": no block in between
-
-            const std::wstring_view block = pattern.substr(block_start, next - 1 - block_start);
-            bool placed = false;
-            for (std::size_t candidate = position; candidate != npos;)
-            {
-                if (suffix_start != npos && candidate >= suffix_start)
-                    break;
-                const std::size_t end = match_block_at(block, path, candidate);
-                if (end != npos && (suffix_start == npos || end < suffix_start))
-                {
-                    position = next_segment(path, end);
-                    placed = true;
-                    break;
-                }
-                const std::size_t separator = path.find(L'\\', candidate);
-                candidate = separator == npos ? npos : separator + 1;
-            }
-            if (!placed)
-                return false;
-        }
-
-        return true;
+        return app_match_detail::match_unprefixed(pattern, path);
     }
 }
