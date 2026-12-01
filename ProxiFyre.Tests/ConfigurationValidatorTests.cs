@@ -355,6 +355,19 @@ namespace ProxiFyre.Tests
             HasIssue(_validator.Validate(configuration), "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
         }
 
+        [TestCase(@"\**\*")]
+        [TestCase(@"\\**\*")]
+        public void UncOnlyPatternsDoNotShadowNameEntries(string earlier)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { earlier };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { "chrome" };
+            configuration.Proxies.Add(second);
+
+            NoIssueWithPrefix(_validator.Validate(configuration), "APP_MATCH_SHADOWED");
+        }
+
         [Test]
         public void ConsecutiveGlobstarsAreDuplicates()
         {

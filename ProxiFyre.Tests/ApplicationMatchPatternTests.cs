@@ -135,6 +135,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"?:\**", true)]
         [TestCase(@"*:\**", true)]
         [TestCase(@"C:\**", false)]
+        [TestCase(@"\**\*", false)]
+        [TestCase(@"\\**\*", false)]
         [TestCase(@"**\chrome.exe", false)]
         public void UniversalLocationPatternsAreDetected(string pattern, bool expected)
         {

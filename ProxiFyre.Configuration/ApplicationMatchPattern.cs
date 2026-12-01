@@ -217,8 +217,10 @@ namespace ProxiFyre.Configuration
 
         private static bool IsUniversalLocationHead(string segment)
         {
-            if (IsAnyFolderSegment(segment) || segment.Length == 0)
-                return true; // "**", "*", or the leading empty segment of a UNC pattern
+            // A leading empty segment is UNC-only (for example "\**\*") and does not
+            // match a drive path such as "C:\...".
+            if (IsAnyFolderSegment(segment))
+                return true; // "**", "*", "***", ...
             // A first segment that can match every drive letter, such as "?:" or "*:".
             var matchesDrive = 0;
             for (var letter = 'A'; letter <= 'Z'; letter++)
