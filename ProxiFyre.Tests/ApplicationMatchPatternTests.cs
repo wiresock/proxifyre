@@ -23,6 +23,11 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Games\", false)]
         [TestCase("chrome*", false)]
         [TestCase("", false)]
+        [TestCase(@"\\?\UNC\server\share\", false)]
+        [TestCase(@"\\?\C:\LongDir\", false)]
+        [TestCase("//?/C:/LongDir/", false)]
+        [TestCase(@"\\?\C:\Games\**", true)]
+        [TestCase(@"\\?\C:\Game?\a.exe", true)]
         public void OnlyPathFormEntriesWithWildcardsArePatterns(string value, bool expected)
         {
             Assert.That(ApplicationMatchPattern.IsPathPattern(value), Is.EqualTo(expected));
@@ -52,6 +57,9 @@ namespace ProxiFyre.Tests
         [TestCase(@"\\.\C:\Games\**", false)]
         [TestCase(@"\**\X.EXE", true)]
         [TestCase(@"\*\share\**", true)]
+        [TestCase(@"\*\server\share\x.exe", true)]
+        [TestCase(@"\*\x.exe", false)]
+        [TestCase(@"\?*\x.exe", false)]
         public void AnchoringRequiresADriveAShareOrALeadingGlobstar(string pattern, bool expected)
         {
             Assert.That(ApplicationMatchPattern.IsAnchored(pattern), Is.EqualTo(expected));
@@ -78,6 +86,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"Games\**", @"C:\Games\a.exe", false)]
         [TestCase(@"C:\Игры\**", @"c:\игры\x.exe", true)]
         [TestCase(@"c:/игры/**", @"C:\Игры\Sub\x.exe", true)]
+        [TestCase(@"C:\Straße\Stra?e.exe", @"c:\straße\straße.exe", true)]
+        [TestCase(@"C:\Strasse\**", @"C:\Straße\x.exe", false)]
         public void MatchesTheWholeExecutablePathLikeTheEngine(string pattern, string path, bool expected)
         {
             Assert.That(ApplicationMatchPattern.IsMatch(pattern, path), Is.EqualTo(expected));
@@ -126,6 +136,11 @@ namespace ProxiFyre.Tests
         [TestCase(@"\\server\share\**", false)]
         [TestCase(@"\**\x.exe", false)]
         [TestCase(@"C:\Games\**", false)]
+        [TestCase(@"**\\fileserver\tools\**", false)]
+        [TestCase(@"*\\**", false)]
+        [TestCase(@"\\**\x.exe", false)]
+        [TestCase(@"\\**\\x.exe", true)]
+        [TestCase(@"C:\Games\\x.exe", true)]
         public void NonUncEmptySegmentsAreDetected(string value, bool expected)
         {
             Assert.That(ApplicationMatchPattern.HasNonUncEmptySegment(value), Is.EqualTo(expected));
@@ -138,6 +153,10 @@ namespace ProxiFyre.Tests
         [TestCase(@"\**\*", false)]
         [TestCase(@"\\**\*", false)]
         [TestCase(@"**\chrome.exe", false)]
+        [TestCase(@"*:\**\*", true)]
+        [TestCase(@"*:\*", false)]
+        [TestCase(@"*\*", false)]
+        [TestCase(@"?:\*\**", false)]
         public void UniversalLocationPatternsAreDetected(string pattern, bool expected)
         {
             Assert.That(ApplicationMatchPattern.CoversAnyLocation(pattern), Is.EqualTo(expected));

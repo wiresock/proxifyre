@@ -116,8 +116,9 @@ Examples (as typed in the GUI; in the JSON file every `\` is written as `\\`, fo
 
 Notes:
 
-- A pattern must start with a drive (`C:\`, or a segment such as `?:` or `*:` that matches one), a UNC share (`\\server\...`, or `\\**\\...` / `\**\...` for any share), or `**`. A pattern that does not start that way, or that is written with a `\\?\` or `\\.\` prefix, never matches a full path; the validator reports `APP_PATTERN_NOT_ANCHORED` or `EXCLUSION_PATTERN_NOT_ANCHORED`. The engine still evaluates the entry; it simply does not match.
-- The validator also warns about a pattern that can never match because it contains an empty folder name (`C:\\Games\**`, a doubled separator, or a trailing `\`) (`*_PATTERN_EMPTY_SEGMENT`), or leading or trailing whitespace (`*_PATTERN_SURROUNDING_WHITESPACE`). Those entries are ignored when reporting overlap or shadowing.
+- A pattern must start with a drive (`C:\`, or a segment such as `?:` or `*:` that matches one), a UNC share (`\\server\...`, or `\\**\...` / `\**\...` for any share), or `**`. A pattern that does not start that way, or that is written with a `\\?\` or `\\.\` prefix, never matches a full path; the validator reports `APP_PATTERN_NOT_ANCHORED` or `EXCLUSION_PATTERN_NOT_ANCHORED`. The engine still evaluates the entry; it simply does not match.
+- The validator also warns about a pattern that can never match because it contains an empty folder name (`C:\\Games\**`, a doubled separator, or a trailing `\`) (`*_PATTERN_EMPTY_SEGMENT`), or leading or trailing whitespace (`*_PATTERN_SURROUNDING_WHITESPACE`). The whitespace warning also covers an `appNames` file name such as `"chrome "`, which must equal the whole file name; a plain path or an `excludes` name is a substring, so its spaces are matched as written and are not reported. Entries that cannot match are ignored when reporting overlap or shadowing.
+- Letters are compared one UTF-16 code unit at a time after invariant uppercasing, as .NET `ToUpperInvariant` does: `игры` matches `ИГРЫ`, but `ß` is not expanded to `SS`, so `C:\Strasse\**` does not match `C:\Straße\x.exe`.
 - Wildcards in a name-form entry, such as `chrome*` without any `\`, are not supported and never match. The validator reports `APP_NAME_WILDCARD_UNSUPPORTED` or `EXCLUSION_NAME_WILDCARD_UNSUPPORTED`; write `**\chrome*.exe` instead.
 - Environment variables such as `%LOCALAPPDATA%` are not expanded.
 - The path being matched is the Win32 path of the executable. For a path pattern, a `\\?\` prefix is ignored, and a `\\?\UNC\server\share` path is matched as `\\server\share`. Substring entries are not prefix-stripped: `\\server\share\` does not match a process whose path is reported as `\\?\UNC\server\share\...`.
@@ -128,7 +129,7 @@ Notes:
 Behavior changes in 2.9.0:
 
 - `/` in a path entry is now treated as `\`. Previously an entry such as `C:/Tools/` never matched, because Windows paths use `\`; it now matches programs under `C:\Tools`, and an exclusion written that way now takes effect. The validator reports this with an `APP_MATCH_SLASH_NORMALIZED` or `EXCLUSION_SLASH_NORMALIZED` information message, and the service logs it at startup. The entry is kept in the file as typed.
-- Path entries containing `*` or `?` are now patterns. Previously they were substrings that could not occur in a path and therefore never matched.
+- Path entries containing `*` or `?` are now patterns. Previously they were substrings that could not occur in a path and therefore never matched. The `?` of a leading `\\?\` prefix does not count: an entry such as `\\?\UNC\server\share\` is still a substring and matches as before.
 - ProxiFyre 2.8.0 and earlier treat patterns as never matching and do not match entries written with `/`. Before going back to such a version, replace patterns with plain path substrings, for example `C:\Games\` instead of `C:\Games\**`, and `/` with `\`.
 
 ## Exclusions

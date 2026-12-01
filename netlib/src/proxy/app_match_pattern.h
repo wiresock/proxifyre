@@ -9,9 +9,10 @@
 //
 // Rules:
 //   - Every entry is normalized once, when it is configured: '/' becomes '\'.
-//   - A PATH PATTERN is an entry containing '\' and at least one '*' or '?'. Neither character
-//     can occur in a Windows file name, so no such entry matched anything before patterns were
-//     supported. A pattern is matched against the WHOLE executable path (anchored at both ends):
+//   - A PATH PATTERN is an entry containing '\' and at least one '*' or '?' (not counting the
+//     '?' of a leading "\\?\" prefix). Neither character can occur in a Windows file name, so
+//     no such entry matched anything before patterns were supported. A pattern is matched
+//     against the WHOLE executable path (anchored at both ends):
 //       '?'  matches one character other than '\';
 //       '*'  matches zero or more characters within one path segment;
 //       '**' as a whole segment matches zero or more whole segments, so "C:\Games\**" matches
@@ -46,10 +47,22 @@ namespace proxy
         return entry.find(L'\\') != std::wstring_view::npos;
     }
 
-    /// True when a (normalized) entry is a path pattern: path-form with a '*' or '?' wildcard.
+    /// Length of a leading "\\?\" Win32 long-path prefix (which also starts "\\?\UNC\"), or 0.
+    [[nodiscard]] constexpr std::size_t long_path_prefix_length(const std::wstring_view entry) noexcept
+    {
+        return entry.starts_with(L"\\\\?\\") ? 4 : 0;
+    }
+
+    /**
+     * @brief True when a (normalized) entry is a path pattern: path-form with a '*' or '?'
+     *        wildcard. The '?' of a leading "\\?\" prefix is part of the prefix, not a wildcard,
+     *        so an entry such as "\\?\UNC\SERVER\SHARE\" keeps matching as a substring, as it
+     *        did before patterns were supported.
+     */
     [[nodiscard]] constexpr bool is_path_match_pattern(const std::wstring_view entry) noexcept
     {
-        return is_path_match_entry(entry) && entry.find_first_of(L"*?") != std::wstring_view::npos;
+        return is_path_match_entry(entry) &&
+            entry.substr(long_path_prefix_length(entry)).find_first_of(L"*?") != std::wstring_view::npos;
     }
 
     namespace app_match_detail

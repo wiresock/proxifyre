@@ -46,10 +46,34 @@ namespace ProxiFyre.Configuration
             return value != null && value.IndexOfAny(Wildcards) >= 0;
         }
 
-        /// <summary>True when the entry is a path pattern: path-form with a wildcard.</summary>
+        /// <summary>
+        /// True when the entry is a path pattern: path-form with a wildcard. The '?' of a leading
+        /// "\\?\" prefix is not a wildcard, so "\\?\UNC\server\share\" stays a substring entry.
+        /// </summary>
         public static bool IsPathPattern(string value)
         {
-            return IsPathForm(value) && HasWildcard(value);
+            if (!IsPathForm(value))
+                return false;
+            var normalized = Normalize(value);
+            return HasWildcard(normalized.Substring(LongPathPrefixLength(normalized)));
+        }
+
+        /// <summary>
+        /// Returns a plain path without a leading "\\?\" prefix, and "\\?\UNC\server" as
+        /// "\\server", the form the engine matches path patterns against.
+        /// </summary>
+        public static string WithoutLongPathPrefix(string value)
+        {
+            if (value == null)
+                return null;
+            if (value.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                return @"\\" + value.Substring(8);
+            return value.Substring(LongPathPrefixLength(value));
+        }
+
+        internal static int LongPathPrefixLength(string value)
+        {
+            return value.StartsWith(@"\\?\", StringComparison.Ordinal) ? 4 : 0;
         }
 
         /// <summary>
@@ -75,11 +99,10 @@ namespace ProxiFyre.Configuration
             if (segments.Length >= 3 && segments[0].Length == 0 && segments[1].Length == 0 &&
                 (segments[2] == "?" || segments[2] == "."))
                 return false; // a Win32 or device namespace prefix, not a share
-            // A leading "\" is a UNC share. A single leading "\" also matches a UNC path when
-            // the next segment can match the share's second empty segment ("\**\x.exe" matches
-            // "\\server\share\x.exe").
+            // A leading "\\" is a UNC share. A single leading "\" also matches a UNC path when
+            // the rest can stand for the share ("\**\x.exe" matches "\\server\share\x.exe").
             if (segments[0].Length == 0 && segments.Length >= 2 &&
-                (segments[1].Length == 0 || SegmentMatches(segments[1], string.Empty)))
+                (segments[1].Length == 0 || StartsWithSingleSeparatorShare(segments)))
                 return true;
             if (segments[0] == Globstar)
                 return true;
@@ -99,11 +122,7 @@ namespace ProxiFyre.Configuration
             if (string.IsNullOrEmpty(pattern) || string.IsNullOrEmpty(path))
                 return false;
 
-            var normalizedPath = path;
-            if (normalizedPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
-                normalizedPath = @"\\" + normalizedPath.Substring(8);
-            else if (normalizedPath.StartsWith(@"\\?\", StringComparison.Ordinal))
-                normalizedPath = normalizedPath.Substring(4);
+            var normalizedPath = WithoutLongPathPrefix(path);
             if (normalizedPath.IndexOf('\\') < 0)
                 return false; // a service owner has no path
 
@@ -165,23 +184,22 @@ namespace ProxiFyre.Configuration
         }
 
         /// <summary>
-        /// True when a path-form entry has an empty segment that is not the leading empty
-        /// segment or segments of a UNC path. "C:\\Games\**" (a doubled separator) and
-        /// "C:\Games\**\" never match a real executable path.
+        /// True when a path-form entry has an empty segment that no real executable path can
+        /// match. Only a UNC path has empty segments, its first two, so an empty segment is
+        /// allowed only where the segments before it can match none or one of them and a file
+        /// name can still follow: "\\server\share\**", "\**\x.exe", and "**\\server\share\**"
+        /// are fine, "C:\\Games\**" (a doubled separator) and "C:\Games\**\" never match.
         /// </summary>
         public static bool HasNonUncEmptySegment(string value)
         {
             var segments = SplitSegments(Normalize(value));
-            var index = 0;
-            if (segments.Length >= 2 && segments[0].Length == 0 &&
-                (segments[1].Length == 0 || SegmentMatches(segments[1], string.Empty)))
+            for (var index = 0; index < segments.Length; index++)
             {
-                index = segments[1].Length == 0 ? 2 : 1;
-            }
-
-            for (; index < segments.Length; index++)
-            {
-                if (segments[index].Length == 0)
+                if (segments[index].Length != 0)
+                    continue;
+                if (index == segments.Length - 1)
+                    return true; // a file name is never empty
+                if (!CanMatchUncLead(segments, index))
                     return true;
             }
 
@@ -189,8 +207,21 @@ namespace ProxiFyre.Configuration
         }
 
         /// <summary>
-        /// True when a path pattern can match an executable on any drive or share, such as
-        /// "**\*", "?:\\**", or "*:\\**". "C:\**" is not universal: it depends on the drive.
+        /// Whether the first <paramref name="count"/> segments can match none, or exactly one, of
+        /// the empty segments a UNC path starts with.
+        /// </summary>
+        private static bool CanMatchUncLead(string[] segments, int count)
+        {
+            var prefix = new string[count];
+            Array.Copy(segments, prefix, count);
+            return MatchFrom(prefix, 0, new string[0], 0, new bool?[count + 1, 1]) ||
+                   MatchFrom(prefix, 0, new[] { string.Empty }, 0, new bool?[count + 1, 2]);
+        }
+
+        /// <summary>
+        /// True when a path pattern can match an executable on any drive or share, at any depth,
+        /// such as "**\*", "?:\\**", or "*:\\**\*". "C:\**" is not universal: it depends on the
+        /// drive. "*:\*" is not either: it matches only programs directly in a drive root.
         /// </summary>
         public static bool CoversAnyLocation(string pattern)
         {
@@ -201,13 +232,19 @@ namespace ProxiFyre.Configuration
             if (!IsUniversalLocationHead(segments[0]))
                 return false;
 
+            // Every folder after the head must be "**", and so must one segment at least, so that
+            // any depth is reached; the last segment may be any run of '*' (the file name).
+            var hasGlobstar = segments[0] == Globstar;
             for (var index = 1; index < segments.Length; index++)
             {
-                if (!IsAnyFolderSegment(segments[index]))
+                var segment = segments[index];
+                if (segment == Globstar)
+                    hasGlobstar = true;
+                else if (index < segments.Length - 1 || !IsAnyFolderSegment(segment))
                     return false;
             }
 
-            return true;
+            return hasGlobstar;
         }
 
         internal static bool IsAnyFolderSegment(string segment)
@@ -230,6 +267,27 @@ namespace ProxiFyre.Configuration
             }
 
             return matchesDrive == 26;
+        }
+
+        /// <summary>
+        /// True when a pattern that starts with a single '\' can match a UNC path: its second
+        /// segment can match the share's second empty segment, and the rest can cover the
+        /// server, the share, and a file name (three or more segments, or a "**").
+        /// </summary>
+        private static bool StartsWithSingleSeparatorShare(string[] segments)
+        {
+            if (segments.Length < 2 || segments[0].Length != 0 || segments[1].Length == 0 ||
+                !SegmentMatches(segments[1], string.Empty))
+                return false;
+            if (segments.Length >= 5)
+                return true;
+            for (var index = 1; index < segments.Length; index++)
+            {
+                if (segments[index] == Globstar)
+                    return true;
+            }
+
+            return false;
         }
 
         internal static string[] SplitSegments(string value)

@@ -189,6 +189,12 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Program Files\Foo\**", @"C:\Prog")]
         [TestCase(@"C:/Apps/firefox.exe", @"C:\Apps\firefox.exe")]
         [TestCase(@"C:\Apps\*\app.exe", @"\Apps\")]
+        [TestCase(@"C:\Users\john.doe", @"C:\Users\*\AppData\**")]
+        [TestCase(@"C:\Users\*\AppData\**", @"C:\Users\john.doe")]
+        [TestCase(@"C:\Games\*.exe", @"C:\Games\x.exe")]
+        [TestCase(@"C:\Games\**", @"\\?\C:\Games\sub")]
+        [TestCase(@"\\server\share\**", @"\\?\UNC\server\share\")]
+        [TestCase(@"\\?\C:\Games\", @"C:\Games\x.exe")]
         public void PathPatternOverlapsAreReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -213,6 +219,9 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Games\*.exe", @"C:\Games\sub\x.exe")]
         [TestCase(@"C:\Games\*\bin\x.exe", @"C:\Games\foo\lib\x.exe")]
         [TestCase(@"C:\A\B\**", @"C:\A\*.exe")]
+        [TestCase(@"C:\Games\*.dll", @"C:\Games\x.exe")]
+        [TestCase(@"C:\Users\*\AppData\**", @"C:\Users\john.doe\Desktop")]
+        [TestCase(@"\\?\UNC\server\share\", @"\\server\share\x.exe")]
         public void DisjointPathPatternsAreNotReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -327,6 +336,57 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void SurroundingWhitespaceOnAPlainPathIsMatchedAsWrittenAndStillShadows()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { @" (x86)\Steam\" };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { @"C:\Program Files (x86)\Steam\steam.exe" };
+            configuration.Proxies.Add(second);
+            configuration.Excludes = new List<string> { " helper" };
+
+            var result = _validator.Validate(configuration);
+            NoIssueWithPrefix(result, "APP_PATTERN_SURROUNDING_WHITESPACE");
+            NoIssueWithPrefix(result, "EXCLUSION_PATTERN_SURROUNDING_WHITESPACE");
+            HasIssue(result, "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
+        }
+
+        [Test]
+        public void SurroundingWhitespaceOnAnApplicationNameIsReported()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "chrome " };
+
+            HasIssue(_validator.ValidateRule(rule), "APP_PATTERN_SURROUNDING_WHITESPACE", ValidationSeverity.Warning);
+        }
+
+        [Test]
+        public void LongPathPrefixedEntriesStaySubstringsWithoutWarnings()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { @"\\?\C:\LongDir\" };
+            configuration.Excludes = new List<string> { @"\\?\UNC\vpnhost\share\" };
+
+            var result = _validator.Validate(configuration);
+            NoIssueWithPrefix(result, "APP_PATTERN_");
+            NoIssueWithPrefix(result, "EXCLUSION_PATTERN_");
+        }
+
+        [Test]
+        public void ASharePatternAfterALeadingGlobstarIsValidAndShadows()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { @"**\\fileserver\tools\**" };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { @"\\fileserver\tools\x.exe" };
+            configuration.Proxies.Add(second);
+
+            var result = _validator.Validate(configuration);
+            NoIssueWithPrefix(result, "APP_PATTERN_");
+            HasIssue(result, "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
+        }
+
+        [Test]
         public void EmptySegmentPatternsDoNotShadowLaterEntries()
         {
             var configuration = TestModels.ValidConfiguration();
@@ -344,6 +404,7 @@ namespace ProxiFyre.Tests
         [TestCase(@"**\**\*")]
         [TestCase(@"?:\**")]
         [TestCase(@"*:\**")]
+        [TestCase(@"*:\**\*")]
         public void BroadPatternsShadowNameEntries(string earlier)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -357,7 +418,9 @@ namespace ProxiFyre.Tests
 
         [TestCase(@"\**\*")]
         [TestCase(@"\\**\*")]
-        public void UncOnlyPatternsDoNotShadowNameEntries(string earlier)
+        [TestCase(@"*:\*")]
+        [TestCase(@"*\*")]
+        public void PatternsLimitedToSomeLocationsDoNotShadowNameEntries(string earlier)
         {
             var configuration = TestModels.ValidConfiguration();
             configuration.Proxies[0].AppNames = new List<string> { earlier };
