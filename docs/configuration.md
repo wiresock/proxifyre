@@ -72,7 +72,7 @@ Process ownership lookup is best effort for a standard user. ProxiFyre can route
 | --- | --- |
 | `id` | Optional stable identifier used to reference this rule's proxy, for example from `dns.proxyId`. 1–64 letters, digits, `-`, `_`, or `.`; unique, case-insensitive. Unlike the rule position it survives reordering. An empty or whitespace id means no id. An invalid or duplicate id is an error only when `dns.proxyId` in `Proxy` mode refers to it; otherwise it is reported as a warning, has no effect, and is removed when the GUI saves the configuration. Two exceptions: every rule with an id that `dns.proxyId` names keeps it, and of rules sharing any other valid id, the first keeps it. |
 | `enabled` | When `false`, the engine skips the rule at startup and leaves it in the file so it can be turned back on later. Omitted, `null`, or `true` means the rule is active. The strings `"true"` and `"false"` are also accepted and saved as booleans; any other value, such as a number or `"yes"`, or two keys that differ only in case (`enabled` and `Enabled`), is ignored with an `ENABLED_FLAG_IGNORED` warning, so the rule stays enabled as it was before this property existed; the GUI drops the ignored value when it saves. Existing configurations without this property are unchanged. When upgrading to 2.8.0, a `false` value that an earlier version ignored takes effect; if that rule is the DNS proxy in `Proxy` mode, the service does not start until the rule is enabled. ProxiFyre 2.7.0 and earlier do not recognize `enabled` and run every rule, including disabled ones; before going back to such a version, delete the disabled rules or at least move a disabled catch-all rule last, because it would otherwise shadow every later rule. |
-| `appNames` | Application names or paths matched by this rule. An explicit empty string is the catch-all. |
+| `appNames` | Application names, path substrings, or path patterns such as `C:\Games\**` matched by this rule. An explicit empty string is the catch-all. See [Application matching and rule order](#application-matching-and-rule-order). |
 | `socks5ProxyEndpoint` | SOCKS5 hostname or IPv4 address plus port, for example `proxy.example.com:1080`. |
 | `username`, `password` | Optional SOCKS5 authentication. Configure both or neither. |
 | `socks5Transport` | `TCP` for normal SOCKS5 or `TLS` for SOCKS5-over-TLS. Default: `TCP`. |
@@ -87,7 +87,9 @@ Process ownership lookup is best effort for a standard user. ProxiFyre can route
 Routing rules are evaluated from top to bottom. The first matching rule wins.
 
 - A value containing neither `/` nor `\` matches the whole executable name, case-insensitively. `firefox` and `firefox.exe` match `firefox.exe`; `firefox` does not match `NewFirefox.exe`.
-- A value containing `/` or `\` is matched as a substring of the process's full path. This is useful for applications installed beneath a variable package directory.
+- A value containing `/` or `\` but no `*` or `?` is matched as a substring of the process's full path. This is useful for applications installed beneath a variable package directory.
+- A value containing `/` or `\` and at least one `*` or `?` is a path pattern. It must match the process's whole executable path, case-insensitively (see [Path patterns](#path-patterns)). `C:\Games\**` matches every program in `C:\Games` and its subfolders, and the GUI's **Add folder...** button adds exactly that form.
+- `/` and `\` are equivalent in every entry, including exclusions: `C:/Tools/` is the same as `C:\Tools\`. The entry is kept in the file as typed.
 - An explicit empty string (`""`) matches every application not already matched or excluded. Put this catch-all rule last because it shadows every later rule.
 - Null and whitespace-only entries are ignored; spaces are not a catch-all.
 
@@ -95,9 +97,41 @@ The validator warns about duplicate, overlapping, or shadowed matches without ch
 
 At least one proxy rule is required; every rule may be disabled, in which case the service starts but proxies no applications and validation reports a warning. The exception is DNS `Proxy` mode: the rule selected by `dns.proxyId` must stay enabled, otherwise validation reports the `DNS_PROXY_DISABLED` error, along with any other problem with that rule's DNS settings, and the service does not start (see [Proxy mode](#proxy-mode)). Disabled rules are still validated (a broken endpoint remains an error) so they can be re-enabled safely. A rule with no meaningful `appNames` entry is retained for compatibility but never matches a process, and validation reports a warning.
 
+### Path patterns
+
+| Pattern element | Meaning |
+| --- | --- |
+| `?` | Exactly one character other than `\`. |
+| `*` | Zero or more characters within one folder or file name. `C:\Games\*.exe` matches `C:\Games\a.exe` but not `C:\Games\Sub\a.exe`. |
+| `**` as a whole segment | Zero or more whole folders. `C:\Games\**` matches everything beneath `C:\Games`; `C:\Games\**\game.exe` matches `game.exe` directly in `C:\Games` or in any subfolder. Inside a longer segment, such as `a**b`, it behaves like `*`. |
+
+Examples (as typed in the GUI; in the JSON file every `\` is written as `\\`, for example `"C:\\Games\\**"`):
+
+| Entry | Matches |
+| --- | --- |
+| `C:\Games\**` | Every program in `C:\Games` and all of its subfolders. |
+| `C:\Users\*\AppData\Local\Discord\app-*\Discord.exe` | Discord for any user and any versioned `app-` folder. |
+| `**\chrome.exe` | `chrome.exe` in any folder on any drive. |
+| `\\fileserver\tools\**` | Programs started from that network share. |
+
+Notes:
+
+- A pattern must start with a drive (`C:\`, or a segment such as `?:` or `*:` that matches one), a UNC server (`\\server\...`), or `**`. Any other pattern can never match a full path; the validator reports it with an `APP_PATTERN_NOT_ANCHORED` or `EXCLUSION_PATTERN_NOT_ANCHORED` warning and the engine ignores it.
+- Wildcards in a name-form entry, such as `chrome*` without any `\`, are not supported and never match. The validator reports `APP_NAME_WILDCARD_UNSUPPORTED` or `EXCLUSION_NAME_WILDCARD_UNSUPPORTED`; write `**\chrome*.exe` instead.
+- Environment variables such as `%LOCALAPPDATA%` are not expanded.
+- The path being matched is the Win32 path of the executable. A `\\?\` prefix is ignored, and a `\\?\UNC\server\share` path is matched as `\\server\share`. A program started from a mapped network drive may be reported through its UNC path rather than the drive letter; if a drive-letter pattern does not match it, add the UNC form as well.
+- Network activity attributed to a Windows service hosted in `svchost.exe` may carry only the service name, not a path; such an owner never matches a path pattern.
+- The validator reports a pattern that overlaps an earlier or later rule the same way as other overlapping entries. The overlap check is conservative: it may warn about two entries that could match the same program even when none currently does.
+
+Behavior changes in 2.9.0:
+
+- `/` in a path entry is now treated as `\`. Previously an entry such as `C:/Tools/` never matched, because Windows paths use `\`; it now matches programs under `C:\Tools`, and an exclusion written that way now takes effect.
+- Path entries containing `*` or `?` are now patterns. Previously they were substrings that could not occur in a path and therefore never matched.
+- ProxiFyre 2.8.0 and earlier treat patterns as never matching and do not match entries written with `/`. Before going back to such a version, replace patterns with plain path substrings, for example `C:\Games\` instead of `C:\Games\**`, and `/` with `\`.
+
 ## Exclusions
 
-Exclusions take priority over all routing rules, including the catch-all. They deliberately use permissive substring matching: a name is compared with the process filename and a path-form entry with the full path. For example, `chrome` also excludes `chrome_proxy.exe`.
+Exclusions take priority over all routing rules, including the catch-all. They deliberately use permissive substring matching: a name is compared with the process filename and a path-form entry with the full path. For example, `chrome` also excludes `chrome_proxy.exe`. A path-form exclusion containing `*` or `?` is a [path pattern](#path-patterns) instead and must match the whole executable path; `C:\Games\**` excludes everything beneath `C:\Games`.
 
 When ProxiFyre is used alongside another VPN or tunnel, exclude that product's carrier process if necessary. Otherwise a catch-all rule can capture the outer tunnel traffic and make the proxy connection recursively depend on itself.
 
