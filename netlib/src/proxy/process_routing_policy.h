@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app_match_pattern.h"
+
 namespace proxy
 {
     /**
@@ -71,8 +73,9 @@ namespace proxy
 
     /**
      * @brief Records the association socks_local_router::associate_process_name_to_proxy makes:
-     *        @p proxy_id -> the upper-cased @p process_name pattern, appended after the patterns
-     *        already configured (select_proxy_port() takes the first match).
+     *        @p proxy_id -> the normalized ('/' becomes '\\', see normalize_app_match_entry())
+     *        and upper-cased @p process_name pattern, appended after the patterns already
+     *        configured (select_proxy_port() takes the first match).
      *
      * The caller holds the router's configuration lock. The association applies to every owner
      * routed afterwards; an owner object that already cached a bypass decision for a transport
@@ -88,7 +91,8 @@ namespace proxy
         if (proxy_id >= proxy_count)
             return false;
 
-        proxy_to_names.emplace(proxy_id, iphelper::network_process::to_upper(process_name));
+        proxy_to_names.emplace(proxy_id,
+            iphelper::network_process::to_upper(normalize_app_match_entry(process_name)));
         return true;
     }
 
@@ -99,13 +103,17 @@ namespace proxy
      *   - A NAME entry (no path separator) matches the process's bare name ANCHORED to the
      *     whole filename: an exact match, or the entry as the filename stem immediately followed
      *     by '.' (so a short pattern like "NOTE" does not match "EVILNOTE.EXE").
-     *   - A PATH entry (contains '/' or '\\') matches as a SUBSTRING against the full path.
+     *   - A PATH PATTERN (contains '\\' and a '*' or '?' wildcard) matches the WHOLE full path
+     *     (match_path_pattern() in app_match_pattern.h; "C:\\Games\\**" matches everything
+     *     beneath C:\\Games).
+     *   - Any other PATH entry (contains '\\') matches as a SUBSTRING against the full path.
      *   - An EMPTY entry ("") is the CATCH-ALL: it matches ANY process not in the exclusion list.
      *   - Exclusion entries match as SUBSTRINGS of the name (or of the full path for path-form
-     *     entries); a process matching one is marked excluded and never matches.
+     *     entries), except path patterns, which match the whole full path as above; a process
+     *     matching one is marked excluded and never matches.
      * Comparisons are effectively case-insensitive because inputs are already upper-cased by the
-     * caller. The current process (by PID) never matches, and in limited mode neither does an
-     * unresolved owner.
+     * caller, and entries were normalized when configured ('/' is stored as '\\'). The current
+     * process (by PID) never matches, and in limited mode neither does an unresolved owner.
      *
      * @param app The upper-cased application name or pattern.
      * @param process The owner to check; its excluded flag is set when an exclusion matches.
@@ -143,7 +151,9 @@ namespace proxy
                 && name[entry.size()] == L'.';
         };
 
-        // Check exclusion list. Excludes use SUBSTRING matching for BOTH name and path forms.
+        // Check exclusion list. Excludes use SUBSTRING matching for BOTH name and path forms,
+        // except path patterns, which match the whole path (wildcards never occur in a real path,
+        // so a substring search for one could never succeed).
         // An exclusion is a safety / bypass rule ("keep this app OUT of the proxy"), so it must
         // be permissive -- matching more processes rather than fewer -- to avoid accidentally
         // routing traffic the user meant to keep direct (a real risk when combined with a ""
@@ -152,9 +162,11 @@ namespace proxy
         // cannot match every process.
         for (const auto& excluded_entry : rules.excluded_list) {
             if (!excluded_entry.empty() &&
-                ((excluded_entry.find_first_of(L"\\/") != std::wstring::npos)
-                    ? (process.path_name.find(excluded_entry) != std::wstring::npos)
-                    : (process.name.find(excluded_entry) != std::wstring::npos))
+                (is_path_match_pattern(excluded_entry)
+                    ? match_path_pattern(excluded_entry, process.path_name)
+                    : (excluded_entry.find_first_of(L"\\/") != std::wstring::npos)
+                        ? (process.path_name.find(excluded_entry) != std::wstring::npos)
+                        : (process.name.find(excluded_entry) != std::wstring::npos))
                 ) {
                 process.excluded = true;
                 return false; // Excluded
@@ -168,6 +180,9 @@ namespace proxy
         // above (so a short pattern still can't match an unrelated process).
         if (app.empty())
             return true;
+
+        if (is_path_match_pattern(app))
+            return match_path_pattern(app, process.path_name);
 
         return (app.find(L'\\') != std::wstring::npos || app.find(L'/') != std::wstring::npos)
                 ? (process.path_name.find(app) != std::wstring::npos)

@@ -1913,7 +1913,8 @@ namespace proxy
             try
             {
                 // Append the excluded entry
-                excluded_list_.push_back(to_upper(excluded_entry));
+                // Normalized like application patterns ('/' becomes '\\') and upper-cased.
+                excluded_list_.push_back(to_upper(normalize_app_match_entry(excluded_entry)));
             }
             catch (const std::exception& e) {
                 NETLIB_LOG(log_level::error, "Exception excluding process name: {}", e.what());
