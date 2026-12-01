@@ -64,13 +64,17 @@ namespace ProxiFyre.Configuration
         /// <summary>
         /// True when a path pattern can match a full executable path at all: it starts with a
         /// share ("\\server\..."), with a "**" segment, or with a first segment that can match a
-        /// drive such as "C:" (wildcards included, for example "?:").
+        /// drive such as "C:" (wildcards included, for example "?:"). Entries are not stripped of
+        /// a "\\?\" or "\\.\" prefix, so a pattern written with one never matches.
         /// </summary>
         public static bool IsAnchored(string pattern)
         {
             var segments = SplitSegments(Normalize(pattern));
             if (segments.Length == 0)
                 return false;
+            if (segments.Length >= 3 && segments[0].Length == 0 && segments[1].Length == 0 &&
+                (segments[2] == "?" || segments[2] == "."))
+                return false; // a Win32 or device namespace prefix, not a share
             if (segments.Length >= 2 && segments[0].Length == 0 && segments[1].Length == 0)
                 return true; // UNC
             if (segments[0] == Globstar)

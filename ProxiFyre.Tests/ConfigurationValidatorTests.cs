@@ -207,6 +207,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Games\**", @"D:\Tools\tool.exe")]
         [TestCase(@"**\a.exe", @"**\b.exe")]
         [TestCase(@"C:\Games\*.exe", @"C:\Games\*.dll")]
+        [TestCase(@"C:\GamesOld\**", @"C:\Games\")]
+        [TestCase(@"C:\Games\Sub\*.exe", @"C:\Games\Other\")]
         [TestCase(@"**\chrome.exe", "firefox")]
         public void DisjointPathPatternsAreNotReported(string earlier, string later)
         {
@@ -248,6 +250,7 @@ namespace ProxiFyre.Tests
         [TestCase(@"Games\**")]
         [TestCase(@"\Games\*.exe")]
         [TestCase("Games/*.exe")]
+        [TestCase(@"\\?\C:\Games\**")]
         public void UnanchoredPathPatternsAreReportedAsNeverMatching(string value)
         {
             var rule = TestModels.ValidRule();

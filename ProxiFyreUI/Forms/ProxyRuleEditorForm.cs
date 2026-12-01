@@ -333,8 +333,10 @@ namespace ProxiFyreUI.Forms
         {
             foreach (var value in values.Where(value => !string.IsNullOrWhiteSpace(value)))
             {
-                if (!applicationsListBox.Items.Cast<object>().Any(item =>
-                    string.Equals(item?.ToString(), value, StringComparison.OrdinalIgnoreCase)))
+                // '/' and '\' are the same separator to the engine, so "C:/Tools/" duplicates "C:\Tools\".
+                var normalized = ApplicationMatchPattern.Normalize(value);
+                if (!applicationsListBox.Items.Cast<object>().Any(item => string.Equals(
+                        ApplicationMatchPattern.Normalize(item?.ToString()), normalized, StringComparison.OrdinalIgnoreCase)))
                     applicationsListBox.Items.Add(value);
             }
             ValidateInput();

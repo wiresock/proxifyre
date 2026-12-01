@@ -341,7 +341,7 @@ namespace ProxiFyre.Configuration
                 issues.Add(Warning(
                     codePrefix + "_PATTERN_NOT_ANCHORED",
                     "A path pattern is matched against the whole executable path, so it must start with a drive " +
-                    "(C:\\...), a share (\\\\server\\share\\...), or **\\. As written it never matches.",
+                    "(C:\\...), a share (\\\\server\\share\\...), or **\\, without a \\\\?\\ prefix. As written it never matches.",
                     path,
                     ruleIndex));
             }
@@ -685,13 +685,17 @@ namespace ProxiFyre.Configuration
         private static bool LiteralPrefixesCompatible(IList<string> left, IList<string> right, bool rightIsSubstring)
         {
             var rightCount = right.Count;
+            var lastIsPartial = rightIsSubstring;
             if (rightIsSubstring && rightCount > 0 && right[rightCount - 1].Length == 0)
-                rightCount--; // "C:\Games\" ends at a separator
+            {
+                rightCount--; // "C:\Games\" ends at a separator, so "Games" is a whole segment
+                lastIsPartial = false;
+            }
 
             var common = Math.Min(left.Count, rightCount);
             for (var index = 0; index < common; index++)
             {
-                var partial = rightIsSubstring && index == rightCount - 1;
+                var partial = lastIsPartial && index == rightCount - 1;
                 if (partial
                     ? !left[index].StartsWith(right[index], StringComparison.OrdinalIgnoreCase)
                     : !string.Equals(left[index], right[index], StringComparison.OrdinalIgnoreCase))

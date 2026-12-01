@@ -48,6 +48,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"Games\**", false)]
         [TestCase(@"\Games\**", false)]
         [TestCase(@"1:\Games\**", false)]
+        [TestCase(@"\\?\C:\Games\**", false)]
+        [TestCase(@"\\.\C:\Games\**", false)]
         public void AnchoringRequiresADriveAShareOrALeadingGlobstar(string pattern, bool expected)
         {
             Assert.That(ApplicationMatchPattern.IsAnchored(pattern), Is.EqualTo(expected));
