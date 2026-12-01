@@ -299,10 +299,23 @@ namespace ProxiFyreUI.Forms
             }
         }
 
+        private void AddFolderButton_Click(object sender, EventArgs e)
+        {
+            using (var dialog = new FolderBrowserDialog
+            {
+                Description = "Select a folder. Every program in it and in its subfolders will match this rule.",
+                ShowNewFolderButton = false
+            })
+            {
+                if (dialog.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedPath))
+                    AddApplications(new[] { ApplicationMatchPattern.ToDirectoryPattern(dialog.SelectedPath) });
+            }
+        }
+
         private void AddManualButton_Click(object sender, EventArgs e)
         {
             using (var dialog = new InputDialog("Add application match",
-                "Enter an executable name or full/path substring. The value is preserved exactly:"))
+                "Enter an executable name, path substring, or pattern (C:\\Games\\**). Kept as typed:"))
             {
                 if (dialog.ShowDialog(this) == DialogResult.OK)
                     AddApplications(new[] { dialog.Value });
