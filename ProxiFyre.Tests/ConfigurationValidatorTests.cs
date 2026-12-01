@@ -179,6 +179,104 @@ namespace ProxiFyre.Tests
             HasIssue(_validator.Validate(configuration), "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
         }
 
+        [TestCase(@"C:\Games\**", @"C:\Games\Foo\foo.exe")]
+        [TestCase(@"C:\Games\**", @"C:\Games\Sub\*.exe")]
+        [TestCase(@"C:\Games\Sub\*.exe", @"C:\Games\**")]
+        [TestCase(@"**\chrome.exe", "chrome")]
+        [TestCase("chrome", @"**\chrome*.exe")]
+        [TestCase(@"C:\Games\**", @"C:\Games\")]
+        [TestCase(@"C:\Games\Sub\**", @"C:\Games\")]
+        [TestCase(@"C:\Program Files\Foo\**", @"C:\Prog")]
+        [TestCase(@"C:/Apps/firefox.exe", @"C:\Apps\firefox.exe")]
+        [TestCase(@"C:\Apps\*\app.exe", @"\Apps\")]
+        public void PathPatternOverlapsAreReported(string earlier, string later)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { earlier };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { later };
+            configuration.Proxies.Add(second);
+
+            HasIssue(_validator.Validate(configuration), "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
+        }
+
+        [TestCase(@"C:\Games\**", "chrome")]
+        [TestCase(@"C:\Games\*", "chrome.exe")]
+        [TestCase(@"C:\Games\**", @"D:\Games\**")]
+        [TestCase(@"C:\Games\**", @"C:\GamesOld\**")]
+        [TestCase(@"C:\Games\**", @"D:\Tools\tool.exe")]
+        [TestCase(@"**\a.exe", @"**\b.exe")]
+        [TestCase(@"C:\Games\*.exe", @"C:\Games\*.dll")]
+        [TestCase(@"**\chrome.exe", "firefox")]
+        public void DisjointPathPatternsAreNotReported(string earlier, string later)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { earlier };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { later };
+            configuration.Proxies.Add(second);
+
+            NoIssueWithPrefix(_validator.Validate(configuration), "APP_MATCH_SHADOWED");
+        }
+
+        [Test]
+        public void EntriesDifferingOnlyInSlashDirectionAreDuplicates()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { @"C:\Games\**", "c:/games/**" };
+
+            HasIssue(_validator.ValidateRule(rule), "APP_MATCH_DUPLICATE", ValidationSeverity.Warning);
+        }
+
+        [TestCase("chrome*")]
+        [TestCase("*")]
+        [TestCase("app?.exe")]
+        public void NameWildcardsAreReportedAsNeverMatching(string value)
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { value };
+            var result = _validator.ValidateRule(rule);
+
+            HasIssue(result, "APP_NAME_WILDCARD_UNSUPPORTED", ValidationSeverity.Warning);
+            Assert.That(result.IsValid, Is.True, "a warning, so older configurations still start");
+
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { value };
+            HasIssue(_validator.Validate(configuration), "EXCLUSION_NAME_WILDCARD_UNSUPPORTED", ValidationSeverity.Warning);
+        }
+
+        [TestCase(@"Games\**")]
+        [TestCase(@"\Games\*.exe")]
+        [TestCase("Games/*.exe")]
+        public void UnanchoredPathPatternsAreReportedAsNeverMatching(string value)
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { value };
+            HasIssue(_validator.ValidateRule(rule), "APP_PATTERN_NOT_ANCHORED", ValidationSeverity.Warning);
+
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { value };
+            HasIssue(_validator.Validate(configuration), "EXCLUSION_PATTERN_NOT_ANCHORED", ValidationSeverity.Warning);
+        }
+
+        [TestCase(@"C:\Games\**")]
+        [TestCase("C:/Games/**")]
+        [TestCase(@"**\Discord.exe")]
+        [TestCase(@"\\server\share\**")]
+        [TestCase(@"C:\Users\*\AppData\Local\Discord\app-*\Discord.exe")]
+        [TestCase(@"C:\Games\")]
+        [TestCase("C:/Games/")]
+        public void AnchoredPatternsAndPlainPathsAreAccepted(string value)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { value };
+            configuration.Excludes = new List<string> { value };
+            var result = _validator.Validate(configuration);
+
+            NoIssueWithPrefix(result, "APP_");
+            NoIssueWithPrefix(result, "EXCLUSION_");
+        }
+
         [Test]
         public void OmittedProtocolsMeanBothAndUnknownProtocolsAreErrors()
         {

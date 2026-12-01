@@ -122,7 +122,10 @@ namespace ProxiFyre.Configuration
                         "EXCLUSION_BLANK",
                         "Null and whitespace-only exclusions are ignored.",
                         "excludes[" + index + "]"));
+                    continue;
                 }
+
+                ValidateMatchPattern(excludes[index], "EXCLUSION", "excludes[" + index + "]", null, issues);
             }
         }
 
@@ -261,6 +264,7 @@ namespace ProxiFyre.Configuration
 
             var meaningfulCount = 0;
             var catchAllCount = 0;
+            // Entries are compared as the engine stores them: '/' and '\' are the same separator.
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (var index = 0; index < appNames.Count; index++)
             {
@@ -282,7 +286,8 @@ namespace ProxiFyre.Configuration
                 }
 
                 meaningfulCount++;
-                if (!seen.Add(appName))
+                ValidateMatchPattern(appName, "APP", prefix + ".appNames[" + index + "]", ruleIndex, issues);
+                if (!seen.Add(ApplicationMatchPattern.Normalize(appName)))
                 {
                     issues.Add(Warning(
                         "APP_MATCH_DUPLICATE",
@@ -306,6 +311,38 @@ namespace ProxiFyre.Configuration
                     "CATCH_ALL_DUPLICATE_IN_RULE",
                     "This rule contains the catch-all more than once; only one explicit empty string is needed.",
                     prefix + ".appNames",
+                    ruleIndex));
+            }
+        }
+
+        /// <summary>
+        /// Reports wildcard entries that can never match a process. The code prefix is "APP" for
+        /// an application match and "EXCLUSION" for an exclusion.
+        /// </summary>
+        private static void ValidateMatchPattern(
+            string value,
+            string codePrefix,
+            string path,
+            int? ruleIndex,
+            ICollection<ValidationIssue> issues)
+        {
+            if (ApplicationMatchPattern.IsNameWithWildcard(value))
+            {
+                issues.Add(Warning(
+                    codePrefix + "_NAME_WILDCARD_UNSUPPORTED",
+                    "Wildcards work only in path patterns (entries containing \\ or /), so this entry never matches. " +
+                    "Use **\\" + value.Trim() + " to match this file name in any folder" +
+                    (codePrefix == "APP" ? ", or an empty string to match every application." : "."),
+                    path,
+                    ruleIndex));
+            }
+            else if (ApplicationMatchPattern.IsPathPattern(value) && !ApplicationMatchPattern.IsAnchored(value))
+            {
+                issues.Add(Warning(
+                    codePrefix + "_PATTERN_NOT_ANCHORED",
+                    "A path pattern is matched against the whole executable path, so it must start with a drive " +
+                    "(C:\\...), a share (\\\\server\\share\\...), or **\\. As written it never matches.",
+                    path,
                     ruleIndex));
             }
         }
@@ -503,11 +540,24 @@ namespace ProxiFyre.Configuration
 
         private static bool MatchesOverlap(string left, string right)
         {
+            left = ApplicationMatchPattern.Normalize(left);
+            right = ApplicationMatchPattern.Normalize(right);
             if (string.Equals(left, right, StringComparison.OrdinalIgnoreCase))
                 return true;
 
-            var leftIsPath = left.IndexOf('/') >= 0 || left.IndexOf('\\') >= 0;
-            var rightIsPath = right.IndexOf('/') >= 0 || right.IndexOf('\\') >= 0;
+            var leftIsPath = ApplicationMatchPattern.IsPathForm(left);
+            var rightIsPath = ApplicationMatchPattern.IsPathForm(right);
+            var leftIsPattern = ApplicationMatchPattern.IsPathPattern(left);
+            var rightIsPattern = ApplicationMatchPattern.IsPathPattern(right);
+            if (leftIsPattern || rightIsPattern)
+            {
+                var pattern = leftIsPattern ? left : right;
+                var other = leftIsPattern ? right : left;
+                var otherIsPath = leftIsPattern ? rightIsPath : leftIsPath;
+                return otherIsPath
+                    ? PatternOverlapsPath(pattern, other, ApplicationMatchPattern.IsPathPattern(other))
+                    : PatternOverlapsName(pattern, other);
+            }
             if (leftIsPath && rightIsPath)
             {
                 return left.IndexOf(right, StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -522,6 +572,134 @@ namespace ProxiFyre.Configuration
             }
 
             return NameMatchesOverlap(left, right);
+        }
+
+        /// <summary>
+        /// Whether a path pattern and a file-name entry can match the same process. A pattern
+        /// ending in a folder wildcard ("C:\Games\**") is not reported against a name: whether
+        /// they overlap depends on where that application is installed.
+        /// </summary>
+        private static bool PatternOverlapsName(string pattern, string name)
+        {
+            if (ApplicationMatchPattern.HasWildcard(name))
+                return false; // never matches (reported separately)
+
+            var segments = ApplicationMatchPattern.SplitSegments(pattern);
+            var last = segments[segments.Length - 1];
+            if (last.Trim('*').Length == 0)
+                return false;
+
+            return ApplicationMatchPattern.HasWildcard(last)
+                ? ApplicationMatchPattern.SegmentMatches(last, name) ||
+                  ApplicationMatchPattern.SegmentMatches(last, name + ".exe")
+                : NameMatchesOverlap(last, name);
+        }
+
+        /// <summary>
+        /// Whether a path pattern and another path entry (a pattern, or a plain path matched as a
+        /// substring) can match the same executable path. This is a conservative estimate for a
+        /// warning: the literal folders before the first wildcard must be compatible, and so must
+        /// the last segments.
+        /// </summary>
+        private static bool PatternOverlapsPath(string pattern, string other, bool otherIsPattern)
+        {
+            if (!otherIsPattern && ApplicationMatchPattern.IsMatch(pattern, other))
+                return true;
+
+            var patternSegments = ApplicationMatchPattern.SplitSegments(pattern);
+            var otherSegments = ApplicationMatchPattern.SplitSegments(other);
+
+            // A plain path is a substring match, so it is anchored only when it starts with a
+            // drive or a share.
+            var otherAnchored = otherIsPattern || IsAnchoredLiteralPath(other);
+            if (otherAnchored &&
+                !LiteralPrefixesCompatible(LiteralPrefix(patternSegments), LiteralPrefix(otherSegments), !otherIsPattern))
+            {
+                return false;
+            }
+
+            var patternLast = patternSegments[patternSegments.Length - 1];
+            var otherLast = otherSegments[otherSegments.Length - 1];
+            if (patternLast == ApplicationMatchPattern.Globstar || otherLast == ApplicationMatchPattern.Globstar)
+                return true;
+
+            var patternLastWild = ApplicationMatchPattern.HasWildcard(patternLast);
+            var otherLastWild = ApplicationMatchPattern.HasWildcard(otherLast);
+            if (!otherIsPattern)
+                return true; // the substring may end anywhere inside the path
+            if (patternLastWild && otherLastWild)
+                return WildcardSegmentsMayIntersect(patternLast, otherLast);
+            if (patternLastWild)
+                return ApplicationMatchPattern.SegmentMatches(patternLast, otherLast);
+            if (otherLastWild)
+                return ApplicationMatchPattern.SegmentMatches(otherLast, patternLast);
+            return string.Equals(patternLast, otherLast, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Whether two wildcard segments might match a common file or folder name. Only the
+        /// literal text before the first wildcard and after the last one is compared, so
+        /// "*.exe" and "*.dll" are disjoint while "a*" and "*b" may intersect.
+        /// </summary>
+        private static bool WildcardSegmentsMayIntersect(string left, string right)
+        {
+            var leftHead = left.Substring(0, left.IndexOfAny(new[] { '*', '?' }));
+            var rightHead = right.Substring(0, right.IndexOfAny(new[] { '*', '?' }));
+            if (!leftHead.StartsWith(rightHead, StringComparison.OrdinalIgnoreCase) &&
+                !rightHead.StartsWith(leftHead, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var leftTail = left.Substring(left.LastIndexOfAny(new[] { '*', '?' }) + 1);
+            var rightTail = right.Substring(right.LastIndexOfAny(new[] { '*', '?' }) + 1);
+            return leftTail.EndsWith(rightTail, StringComparison.OrdinalIgnoreCase) ||
+                   rightTail.EndsWith(leftTail, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsAnchoredLiteralPath(string value)
+        {
+            return value.StartsWith("\\\\", StringComparison.Ordinal) ||
+                   (value.Length >= 3 && char.IsLetter(value[0]) && value[1] == ':' && value[2] == '\\');
+        }
+
+        /// <summary>The leading segments of an entry that contain no wildcard.</summary>
+        private static IList<string> LiteralPrefix(string[] segments)
+        {
+            var prefix = new List<string>();
+            foreach (var segment in segments)
+            {
+                if (ApplicationMatchPattern.HasWildcard(segment))
+                    break;
+                prefix.Add(segment);
+            }
+            return prefix;
+        }
+
+        /// <summary>
+        /// Whether two lists of leading literal segments can describe the same path. When
+        /// <paramref name="rightIsSubstring"/> is set, <paramref name="right"/> comes from a plain
+        /// path matched as a substring, whose last segment may end anywhere inside a segment of
+        /// the path ("C:\Prog" is found in "C:\Program Files\...").
+        /// </summary>
+        private static bool LiteralPrefixesCompatible(IList<string> left, IList<string> right, bool rightIsSubstring)
+        {
+            var rightCount = right.Count;
+            if (rightIsSubstring && rightCount > 0 && right[rightCount - 1].Length == 0)
+                rightCount--; // "C:\Games\" ends at a separator
+
+            var common = Math.Min(left.Count, rightCount);
+            for (var index = 0; index < common; index++)
+            {
+                var partial = rightIsSubstring && index == rightCount - 1;
+                if (partial
+                    ? !left[index].StartsWith(right[index], StringComparison.OrdinalIgnoreCase)
+                    : !string.Equals(left[index], right[index], StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
 
         private static bool NameMatchesOverlap(string left, string right)

@@ -1,0 +1,101 @@
+using NUnit.Framework;
+using ProxiFyre.Configuration;
+using System;
+
+namespace ProxiFyre.Tests
+{
+    [TestFixture]
+    public sealed class ApplicationMatchPatternTests
+    {
+        [TestCase("C:/Games/**", @"C:\Games\**")]
+        [TestCase(@"C:\Mixed/Path\app.exe", @"C:\Mixed\Path\app.exe")]
+        [TestCase("chrome", "chrome")]
+        [TestCase("", "")]
+        [TestCase(null, null)]
+        public void NormalizeTurnsForwardSlashesIntoBackslashes(string value, string expected)
+        {
+            Assert.That(ApplicationMatchPattern.Normalize(value), Is.EqualTo(expected));
+        }
+
+        [TestCase(@"C:\Games\**", true)]
+        [TestCase("C:/Games/*.exe", true)]
+        [TestCase(@"**\Discord.exe", true)]
+        [TestCase(@"C:\Games\", false)]
+        [TestCase("chrome*", false)]
+        [TestCase("", false)]
+        public void OnlyPathFormEntriesWithWildcardsArePatterns(string value, bool expected)
+        {
+            Assert.That(ApplicationMatchPattern.IsPathPattern(value), Is.EqualTo(expected));
+        }
+
+        [TestCase("chrome*", true)]
+        [TestCase("*", true)]
+        [TestCase("app?.exe", true)]
+        [TestCase(@"**\app.exe", false)]
+        [TestCase("chrome", false)]
+        public void NameWildcardsAreDetected(string value, bool expected)
+        {
+            Assert.That(ApplicationMatchPattern.IsNameWithWildcard(value), Is.EqualTo(expected));
+        }
+
+        [TestCase(@"C:\Games\**", true)]
+        [TestCase(@"c:\games\*.exe", true)]
+        [TestCase(@"?:\Games\**", true)]
+        [TestCase(@"*\Games\**", true)]
+        [TestCase(@"**\Games\*.exe", true)]
+        [TestCase(@"\\server\share\**", true)]
+        [TestCase("//server/share/**", true)]
+        [TestCase(@"Games\**", false)]
+        [TestCase(@"\Games\**", false)]
+        [TestCase(@"1:\Games\**", false)]
+        public void AnchoringRequiresADriveAShareOrALeadingGlobstar(string pattern, bool expected)
+        {
+            Assert.That(ApplicationMatchPattern.IsAnchored(pattern), Is.EqualTo(expected));
+        }
+
+        // The same rules as netlib/test/proxy/app_match_pattern_test.cpp.
+        [TestCase(@"C:\Games\**", @"C:\Games\a.exe", true)]
+        [TestCase(@"C:\Games\**", @"C:\Games\x\y\b.exe", true)]
+        [TestCase(@"C:\Games\**", @"C:\GamesOld\a.exe", false)]
+        [TestCase(@"C:\Games\**", @"D:\Backup\C:\Games\a.exe", false)]
+        [TestCase(@"c:/games/**", @"C:\GAMES\A.EXE", true)]
+        [TestCase(@"C:\Games\*", @"C:\Games\Sub\a.exe", false)]
+        [TestCase(@"C:\Games\a?.exe", @"C:\Games\ab.exe", true)]
+        [TestCase(@"C:\Games\a?.exe", @"C:\Games\a.exe", false)]
+        [TestCase(@"C:\Users\*\AppData\Local\Discord\app-*\Discord.exe", @"C:\Users\Bob\AppData\Local\Discord\app-1.0.9230\Discord.exe", true)]
+        [TestCase(@"**\Discord.exe", @"D:\Apps\Discord\Discord.exe", true)]
+        [TestCase(@"**\Discord.exe", @"D:\Apps\NotDiscord.exe", false)]
+        [TestCase(@"C:\**\Bin\A.exe", @"C:\Bin\A.exe", true)]
+        [TestCase(@"C:\**\B\**\B\C.exe", @"C:\B\C.exe", false)]
+        [TestCase(@"C:\**\B\**\B\C.exe", @"C:\B\B\C.exe", true)]
+        [TestCase(@"\\server\share\**", @"\\?\UNC\server\share\a.exe", true)]
+        [TestCase(@"C:\Games\**", @"\\?\C:\Games\a.exe", true)]
+        [TestCase(@"**\Dnscache", "Dnscache", false)]
+        [TestCase(@"Games\**", @"C:\Games\a.exe", false)]
+        public void MatchesTheWholeExecutablePathLikeTheEngine(string pattern, string path, bool expected)
+        {
+            Assert.That(ApplicationMatchPattern.IsMatch(pattern, path), Is.EqualTo(expected));
+        }
+
+        [TestCase(@"C:\Games", @"C:\Games\**")]
+        [TestCase(@"C:\Games\", @"C:\Games\**")]
+        [TestCase(@"C:\", @"C:\**")]
+        [TestCase(@"\\server\share", @"\\server\share\**")]
+        [TestCase(@"C:\Program Files\Foo  ", @"C:\Program Files\Foo\**")]
+        public void DirectoryPatternCoversTheFolderRecursively(string folder, string expected)
+        {
+            var pattern = ApplicationMatchPattern.ToDirectoryPattern(folder);
+
+            Assert.That(pattern, Is.EqualTo(expected));
+            Assert.That(ApplicationMatchPattern.IsPathPattern(pattern), Is.True);
+            Assert.That(ApplicationMatchPattern.IsAnchored(pattern), Is.True);
+        }
+
+        [Test]
+        public void DirectoryPatternRequiresAFolder()
+        {
+            Assert.Throws<ArgumentException>(() => ApplicationMatchPattern.ToDirectoryPattern(" "));
+            Assert.Throws<ArgumentException>(() => ApplicationMatchPattern.ToDirectoryPattern(null));
+        }
+    }
+}

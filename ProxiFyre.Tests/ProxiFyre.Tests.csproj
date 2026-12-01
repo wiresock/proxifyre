@@ -78,6 +78,7 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="ApplicationMatchPatternTests.cs" />
     <Compile Include="ApplicationServicesTests.cs" />
     <Compile Include="ConfigurationFileStoreTests.cs" />
     <Compile Include="ConfigurationNormalizerTests.cs" />
