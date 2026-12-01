@@ -180,6 +180,9 @@
     <ClInclude Include="..\netlib\src\pcap\pcap_stream_logger.h">
       <Filter>Header Files\netlib\pcap</Filter>
     </ClInclude>
+    <ClInclude Include="..\netlib\src\tools\invariant_case.h">
+      <Filter>Header Files\netlib\tools</Filter>
+    </ClInclude>
     <ClInclude Include="..\netlib\src\tools\strings.h">
       <Filter>Header Files\netlib\tools</Filter>
     </ClInclude>

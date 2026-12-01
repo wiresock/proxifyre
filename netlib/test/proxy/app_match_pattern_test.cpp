@@ -10,6 +10,7 @@
 
 #include "pch.h"
 #include "../../src/proxy/app_match_pattern.h"
+#include "../../src/tools/invariant_case.h"
 
 #include <cstdint>
 #include <initializer_list>
@@ -167,6 +168,11 @@ namespace
             { L"C:\\GAMES\\**", L"\\\\?\\C:\\GAMES\\A.EXE", true },
             { L"**\\A.EXE", L"\\\\?\\UNC\\HOST\\SHARE\\A.EXE", true },
             { L"C:\\GAMES\\**", L"\\\\?\\UNC\\C:\\GAMES\\A.EXE", false },
+            // "\\?\UNC" without a following "\" is not a UNC prefix: "\\?\UNCX\A" strips only "\\?\".
+            { L"**\\X\\A", L"\\\\?\\UNCX\\A", false },
+            { L"**\\UNCX\\A", L"\\\\?\\UNCX\\A", true },
+            { L"**", L"\\\\?\\UNC", false },
+            { L"C:\\**", L"\\\\?\\UNC", false },
             // "\\?\UNC\S\X" is "\\S\X": two empty segments, then S and X.
             { L"*\\S\\X", L"\\\\?\\UNC\\S\\X", false },
             { L"\\*\\X", L"\\\\?\\UNC\\S\\X", false },
@@ -187,6 +193,52 @@ namespace
         });
     }
 
+
+    TEST(AppMatchPatternTest, DoubleStarInsideASegmentBehavesLikeASingleStar)
+    {
+        // "**" is a globstar only as a whole segment; "APP**" is the same as "APP*".
+        expect_cases({
+            { L"C:\\APP**\\X.EXE", L"C:\\APPLE\\X.EXE", true },
+            { L"C:\\APP**\\X.EXE", L"C:\\APPLE\\SUB\\X.EXE", false },
+            { L"C:\\**APP\\X.EXE", L"C:\\APPLE\\X.EXE", false },
+            { L"C:\\**APP\\X.EXE", L"C:\\THEAPP\\X.EXE", true },
+            { L"C:\\***\\X.EXE", L"C:\\APPLE\\X.EXE", true },
+            { L"C:\\***\\X.EXE", L"C:\\A\\B\\X.EXE", false },
+        });
+    }
+
+    TEST(AppMatchPatternTest, EmptySegmentsInTheMiddleDoNotOverlapTheLastBlock)
+    {
+        expect_cases({
+            { L"A\\**\\B\\\\**\\C", L"A\\B\\\\C", true },
+            { L"A\\**\\B\\\\**\\C", L"A\\B\\C", false },
+            { L"A\\**\\\\**\\B", L"A\\\\B", true },
+            { L"A\\**\\\\**\\B", L"A\\B", false },
+            { L"*\\**\\X\\\\**\\*", L"A\\X\\\\B", true },
+            { L"*\\**\\X\\\\**\\*", L"A\\X\\B", false },
+
+            // Trailing empty path segments plus a middle "*" and a last "*": end == suffix_start
+            // must not count as a successful placement of the middle block.
+            { L"**\\A\\*\\**\\*", L"A\\", false },
+            { L"**\\A\\*\\**\\*", L"X\\A\\", false },
+            { L"A\\**\\B\\*\\**\\*", L"A\\B\\", false },
+        });
+    }
+
+    TEST(AppMatchPatternTest, InvariantUppercaseFoldsNonAsciiLetters)
+    {
+        // Entries and paths are folded once, before matching, with invariant Unicode uppercase.
+        const auto fold = [](std::wstring value)
+        {
+            return tools::strings::to_upper_invariant(proxy::normalize_app_match_entry(std::move(value)));
+        };
+        EXPECT_EQ(fold(L"c:/игры/**"), fold(L"C:\\Игры\\**"));
+        EXPECT_TRUE(proxy::match_path_pattern(fold(L"c:/игры/**"), fold(L"C:\\Игры\\x.exe")));
+        EXPECT_TRUE(proxy::match_path_pattern(fold(L"C:\\Игры\\**"), fold(L"c:\\игры\\Sub\\x.exe")));
+        EXPECT_FALSE(proxy::match_path_pattern(fold(L"C:\\Игры\\**"), fold(L"C:\\Игрушки\\x.exe")));
+        EXPECT_EQ(fold(L"straße"), std::wstring(L"STRASSE"));
+    }
+
     TEST(AppMatchPatternTest, EmptySegmentsAreLiteral)
     {
         expect_cases({
@@ -205,6 +257,19 @@ namespace
         path += L"\\A.EXE";
         EXPECT_FALSE(match_path_pattern(L"C:\\**\\X\\**\\Y\\**\\Z\\**\\A.EXE", path));
         EXPECT_TRUE(match_path_pattern(L"C:\\**\\D\\**\\D\\**\\D\\**\\A.EXE", path));
+    }
+
+
+    // The path the matcher actually compares after it strips a "\\?\" or "\\?\UNC\" prefix.
+    std::wstring path_seen_by_matcher(std::wstring path)
+    {
+        constexpr std::wstring_view unc = L"\\\\?\\UNC";
+        constexpr std::wstring_view win = L"\\\\?\\";
+        if (path.starts_with(unc) && path.size() > unc.size() && path[unc.size()] == L'\\')
+            return std::wstring(L"\\") + std::wstring(path.substr(unc.size()));
+        if (path.starts_with(win))
+            path.erase(0, win.size());
+        return path;
     }
 
     // Reference matcher: plain recursion over segments, trying every split for "**". Slow but
@@ -251,7 +316,7 @@ namespace
 
     TEST(AppMatchPatternTest, AgreesWithAReferenceMatcherOnEverySmallCaseWithAndWithoutPrefixes)
     {
-        const std::vector<std::wstring> pattern_segments{ L"A", L"B", L"*", L"?", L"**", L"A*", L"*B", L"" };
+        const std::vector<std::wstring> pattern_segments{ L"A", L"B", L"*", L"?", L"**", L"***", L"A*", L"A**", L"*B", L"" };
         const std::vector<std::wstring> path_segments{ L"A", L"B", L"AB", L"" };
 
         std::vector<std::wstring> patterns;
@@ -286,25 +351,28 @@ namespace
             const auto pattern_split = split_segments(pattern);
             for (const auto& path : paths)
             {
-                const bool expected = reference_match(pattern_split, 0, split_segments(path), 0);
-                // A "\\?\" prefix is ignored, and "\\?\UNC\rest" is the UNC path "\\rest".
-                std::wstring prefixed[2]{ L"\\\\?\\" + path, {} };
+                std::vector<std::wstring> candidates{
+                    path,
+                    L"\\\\?\\" + path,
+                    L"\\\\?\\UNC" + path // no separator: must not be treated as a UNC prefix
+                };
                 if (path.starts_with(L"\\\\"))
-                    prefixed[1] = L"\\\\?\\UNC\\" + path.substr(2);
-                for (const std::wstring* candidate : std::initializer_list<const std::wstring*>{ &path, &prefixed[0], &prefixed[1] })
+                    candidates.push_back(L"\\\\?\\UNC\\" + path.substr(2));
+                for (const auto& candidate : candidates)
                 {
-                    if (candidate->empty())
-                        continue;
+                    const auto seen = path_seen_by_matcher(candidate);
+                    const bool expected = is_path_match_entry(seen) &&
+                        reference_match(pattern_split, 0, split_segments(seen), 0);
                     ++compared;
-                    if (match_path_pattern(pattern, *candidate) != expected && ++mismatches <= 20)
+                    if (match_path_pattern(pattern, candidate) != expected && ++mismatches <= 20)
                     {
-                        ADD_FAILURE() << "pattern \"" << narrow(pattern) << "\" path \"" << narrow(*candidate)
+                        ADD_FAILURE() << "pattern \"" << narrow(pattern) << "\" path \"" << narrow(candidate)
                             << "\" expected " << expected;
                     }
                 }
             }
         }
-        EXPECT_EQ(mismatches, 0u) << "of " << compared << " comparisons";
+                EXPECT_EQ(mismatches, 0u) << "of " << compared << " comparisons";
         EXPECT_GT(compared, 2000000u);
     }
 
@@ -312,7 +380,7 @@ namespace
     {
         // Longer patterns put several multi-segment blocks between globstars, which the
         // exhaustive test above is too short to reach. A fixed seed keeps the run reproducible.
-        const std::vector<std::wstring> pattern_segments{ L"A", L"B", L"*", L"?", L"**", L"**", L"A*" };
+        const std::vector<std::wstring> pattern_segments{ L"A", L"B", L"*", L"?", L"**", L"**", L"***", L"A*", L"A**" };
         const std::vector<std::wstring> path_segments{ L"A", L"B", L"AB" };
         std::uint32_t state = 0x2545F491u;
         const auto next = [&state](const std::size_t bound)

@@ -287,7 +287,7 @@ namespace ProxiFyre.Configuration
 
                 meaningfulCount++;
                 ValidateMatchPattern(appName, "APP", prefix + ".appNames[" + index + "]", ruleIndex, issues);
-                if (!seen.Add(ApplicationMatchPattern.Normalize(appName)))
+                if (!seen.Add(ApplicationMatchPattern.CanonicalizePattern(appName)))
                 {
                     issues.Add(Warning(
                         "APP_MATCH_DUPLICATE",
@@ -316,8 +316,9 @@ namespace ProxiFyre.Configuration
         }
 
         /// <summary>
-        /// Reports wildcard entries that can never match a process. The code prefix is "APP" for
-        /// an application match and "EXCLUSION" for an exclusion.
+        /// Reports entries that can never match a process, and an Info when a legacy '/'
+        /// will now be treated as '\'. The code prefix is "APP" for an application match
+        /// and "EXCLUSION" for an exclusion.
         /// </summary>
         private static void ValidateMatchPattern(
             string value,
@@ -326,7 +327,27 @@ namespace ProxiFyre.Configuration
             int? ruleIndex,
             ICollection<ValidationIssue> issues)
         {
-            if (ApplicationMatchPattern.IsNameWithWildcard(value))
+            if (value.IndexOf('/') >= 0)
+            {
+                var slashCode = codePrefix == "APP" ? "APP_MATCH_SLASH_NORMALIZED" : "EXCLUSION_SLASH_NORMALIZED";
+                issues.Add(Info(
+                    slashCode,
+                    "This entry contains '/'. '/' is now treated as '\\', so the entry matches paths that use backslashes. " +
+                    "It is kept in the file as typed.",
+                    path,
+                    ruleIndex));
+            }
+
+            if (value != value.Trim())
+            {
+                issues.Add(Warning(
+                    codePrefix + "_PATTERN_SURROUNDING_WHITESPACE",
+                    "Leading or trailing whitespace is part of the entry, so this entry never matches. Remove the extra spaces.",
+                    path,
+                    ruleIndex));
+            }
+
+            if (ApplicationMatchPattern.IsNameWithWildcard(value.Trim()))
             {
                 issues.Add(Warning(
                     codePrefix + "_NAME_WILDCARD_UNSUPPORTED",
@@ -336,15 +357,47 @@ namespace ProxiFyre.Configuration
                     path,
                     ruleIndex));
             }
-            else if (ApplicationMatchPattern.IsPathPattern(value) && !ApplicationMatchPattern.IsAnchored(value))
+            else if (ApplicationMatchPattern.IsPathPattern(value))
             {
-                issues.Add(Warning(
-                    codePrefix + "_PATTERN_NOT_ANCHORED",
-                    "A path pattern is matched against the whole executable path, so it must start with a drive " +
-                    "(C:\\...), a share (\\\\server\\share\\...), or **\\, without a \\\\?\\ prefix. As written it never matches.",
-                    path,
-                    ruleIndex));
+                if (!ApplicationMatchPattern.IsAnchored(value))
+                {
+                    issues.Add(Warning(
+                        codePrefix + "_PATTERN_NOT_ANCHORED",
+                        "A path pattern is matched against the whole executable path, so it must start with a drive " +
+                        "(C:\\...), a share (\\\\server\\share\\... or \\**\\...), or **\\, without a \\\\?\\ prefix. " +
+                        "As written it never matches.",
+                        path,
+                        ruleIndex));
+                }
+
+                if (ApplicationMatchPattern.HasNonUncEmptySegment(value))
+                {
+                    issues.Add(Warning(
+                        codePrefix + "_PATTERN_EMPTY_SEGMENT",
+                        "This path pattern contains an empty folder name (a doubled, leading, or trailing separator) " +
+                        "and never matches a real executable path.",
+                        path,
+                        ruleIndex));
+                }
             }
+        }
+
+        /// <summary>
+        /// True when an application match or exclusion can never match a process, so it must
+        /// not participate in overlap or shadowing reports.
+        /// </summary>
+        private static bool EntryCannotMatch(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return true;
+            if (value != value.Trim())
+                return true;
+            if (ApplicationMatchPattern.IsNameWithWildcard(value))
+                return true;
+            if (!ApplicationMatchPattern.IsPathPattern(value))
+                return false;
+            return !ApplicationMatchPattern.IsAnchored(value) ||
+                   ApplicationMatchPattern.HasNonUncEmptySegment(value);
         }
 
         private static void ValidateProtocols(
@@ -515,7 +568,7 @@ namespace ProxiFyre.Configuration
                 for (var appIndex = 0; appIndex < rule.AppNames.Count; appIndex++)
                 {
                     var value = rule.AppNames[appIndex];
-                    if (string.IsNullOrWhiteSpace(value))
+                    if (string.IsNullOrWhiteSpace(value) || EntryCannotMatch(value))
                         continue;
 
                     var shadowingMatch = previous.FirstOrDefault(item => MatchesOverlap(item.Value, value));
@@ -584,10 +637,14 @@ namespace ProxiFyre.Configuration
             if (ApplicationMatchPattern.HasWildcard(name))
                 return false; // never matches (reported separately)
 
+            // "**\*", "?:\**", "*:\**" and similar patterns match every process that has a path.
+            if (ApplicationMatchPattern.CoversAnyLocation(pattern))
+                return true;
+
             var segments = ApplicationMatchPattern.SplitSegments(pattern);
             var last = segments[segments.Length - 1];
-            if (last.Trim('*').Length == 0)
-                return false;
+            if (ApplicationMatchPattern.IsAnyFolderSegment(last))
+                return false; // e.g. C:\** — whether they overlap depends on the install location
 
             return ApplicationMatchPattern.HasWildcard(last)
                 ? ApplicationMatchPattern.SegmentMatches(last, name) ||
@@ -618,22 +675,90 @@ namespace ProxiFyre.Configuration
                 return false;
             }
 
-            var patternLast = patternSegments[patternSegments.Length - 1];
-            var otherLast = otherSegments[otherSegments.Length - 1];
-            if (patternLast == ApplicationMatchPattern.Globstar || otherLast == ApplicationMatchPattern.Globstar)
-                return true;
-
-            var patternLastWild = ApplicationMatchPattern.HasWildcard(patternLast);
-            var otherLastWild = ApplicationMatchPattern.HasWildcard(otherLast);
             if (!otherIsPattern)
-                return true; // the substring may end anywhere inside the path
-            if (patternLastWild && otherLastWild)
-                return WildcardSegmentsMayIntersect(patternLast, otherLast);
-            if (patternLastWild)
-                return ApplicationMatchPattern.SegmentMatches(patternLast, otherLast);
-            if (otherLastWild)
-                return ApplicationMatchPattern.SegmentMatches(otherLast, patternLast);
-            return string.Equals(patternLast, otherLast, StringComparison.OrdinalIgnoreCase);
+            {
+                // An anchored literal that names a file is treated as that path, not as a loose
+                // substring, so "C:\Games\*.exe" does not overlap "C:\Games\sub\x.exe".
+                // A complete-looking file path (a last segment with a '.') is treated as that
+                // path, not as a loose substring, so "C:\Games\*.exe" does not overlap
+                // "C:\Games\sub\x.exe". "C:\Prog" is still a substring of "C:\Program Files\...".
+                if (IsAnchoredLiteralPath(other) && otherSegments[otherSegments.Length - 1].IndexOf('.') >= 0)
+                    return false; // IsMatch already returned true at the start when they overlap
+                return true; // a folder prefix such as "C:\Games\" or an unanchored substring
+            }
+
+            return PatternsMayShareAPath(patternSegments, otherSegments);
+        }
+
+        /// <summary>
+        /// Whether two path patterns can match one common executable path. Consecutive segment
+        /// alignment treats "**" as zero or more folders, which removes false overlap reports
+        /// such as "C:\A\B\**" against "C:\A\*.exe".
+        /// </summary>
+        private static bool PatternsMayShareAPath(string[] left, string[] right)
+        {
+            var memo = new bool?[left.Length + 1, right.Length + 1];
+            return SegmentsMayAlign(left, 0, right, 0, memo);
+        }
+
+        private static bool SegmentsMayAlign(string[] left, int i, string[] right, int j, bool?[,] memo)
+        {
+            var cached = memo[i, j];
+            if (cached.HasValue)
+                return cached.Value;
+
+            bool result;
+            if (i == left.Length)
+            {
+                result = RemainingIsOnlyGlobstars(right, j);
+            }
+            else if (j == right.Length)
+            {
+                result = RemainingIsOnlyGlobstars(left, i);
+            }
+            else if (left[i] == ApplicationMatchPattern.Globstar)
+            {
+                result = SegmentsMayAlign(left, i + 1, right, j, memo) ||
+                         SegmentsMayAlign(left, i, right, j + 1, memo);
+            }
+            else if (right[j] == ApplicationMatchPattern.Globstar)
+            {
+                result = SegmentsMayAlign(left, i, right, j + 1, memo) ||
+                         SegmentsMayAlign(left, i + 1, right, j, memo);
+            }
+            else if (!SegmentsCompatible(left[i], right[j]))
+            {
+                result = false;
+            }
+            else
+            {
+                result = SegmentsMayAlign(left, i + 1, right, j + 1, memo);
+            }
+
+            memo[i, j] = result;
+            return result;
+        }
+
+        private static bool RemainingIsOnlyGlobstars(string[] segments, int index)
+        {
+            for (; index < segments.Length; index++)
+            {
+                if (segments[index] != ApplicationMatchPattern.Globstar)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static bool SegmentsCompatible(string left, string right)
+        {
+            if (ApplicationMatchPattern.HasWildcard(left) && ApplicationMatchPattern.HasWildcard(right))
+                return WildcardSegmentsMayIntersect(left, right);
+            if (ApplicationMatchPattern.HasWildcard(left))
+                return ApplicationMatchPattern.SegmentMatches(left, right);
+            if (ApplicationMatchPattern.HasWildcard(right))
+                return ApplicationMatchPattern.SegmentMatches(right, left);
+            return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -977,6 +1102,11 @@ namespace ProxiFyre.Configuration
         private static ValidationIssue Warning(string code, string message, string path, int? ruleIndex = null)
         {
             return new ValidationIssue(ValidationSeverity.Warning, code, message, path, ruleIndex);
+        }
+
+        private static ValidationIssue Info(string code, string message, string path, int? ruleIndex = null)
+        {
+            return new ValidationIssue(ValidationSeverity.Info, code, message, path, ruleIndex);
         }
 
         private sealed class ApplicationMatch

@@ -308,7 +308,24 @@ namespace ProxiFyreUI.Forms
             })
             {
                 if (dialog.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedPath))
-                    AddApplications(new[] { ApplicationMatchPattern.ToDirectoryPattern(dialog.SelectedPath) });
+                {
+                    var pattern = ApplicationMatchPattern.ToDirectoryPattern(dialog.SelectedPath);
+                    if (ApplicationMatchPattern.IsDriveRootDirectoryPattern(pattern))
+                    {
+                        var confirm = MessageBox.Show(
+                            this,
+                            "The selected folder is the root of a drive, so this rule will match every program on that drive (" +
+                            pattern + "). Add it anyway?",
+                            "Add a whole drive",
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Warning,
+                            MessageBoxDefaultButton.Button2);
+                        if (confirm != DialogResult.Yes)
+                            return;
+                    }
+
+                    AddApplications(new[] { pattern });
+                }
             }
         }
 
@@ -334,9 +351,9 @@ namespace ProxiFyreUI.Forms
             foreach (var value in values.Where(value => !string.IsNullOrWhiteSpace(value)))
             {
                 // '/' and '\' are the same separator to the engine, so "C:/Tools/" duplicates "C:\Tools\".
-                var normalized = ApplicationMatchPattern.Normalize(value);
+                var normalized = ApplicationMatchPattern.CanonicalizePattern(value);
                 if (!applicationsListBox.Items.Cast<object>().Any(item => string.Equals(
-                        ApplicationMatchPattern.Normalize(item?.ToString()), normalized, StringComparison.OrdinalIgnoreCase)))
+                        ApplicationMatchPattern.CanonicalizePattern(item?.ToString()), normalized, StringComparison.OrdinalIgnoreCase)))
                     applicationsListBox.Items.Add(value);
             }
             ValidateInput();

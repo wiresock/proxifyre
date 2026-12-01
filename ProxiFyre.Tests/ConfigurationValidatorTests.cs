@@ -210,6 +210,9 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\GamesOld\**", @"C:\Games\")]
         [TestCase(@"C:\Games\Sub\*.exe", @"C:\Games\Other\")]
         [TestCase(@"**\chrome.exe", "firefox")]
+        [TestCase(@"C:\Games\*.exe", @"C:\Games\sub\x.exe")]
+        [TestCase(@"C:\Games\*\bin\x.exe", @"C:\Games\foo\lib\x.exe")]
+        [TestCase(@"C:\A\B\**", @"C:\A\*.exe")]
         public void DisjointPathPatternsAreNotReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -269,6 +272,7 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Users\*\AppData\Local\Discord\app-*\Discord.exe")]
         [TestCase(@"C:\Games\")]
         [TestCase("C:/Games/")]
+        [TestCase(@"\**\chrome.exe")]
         public void AnchoredPatternsAndPlainPathsAreAccepted(string value)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -276,8 +280,103 @@ namespace ProxiFyre.Tests
             configuration.Excludes = new List<string> { value };
             var result = _validator.Validate(configuration);
 
-            NoIssueWithPrefix(result, "APP_");
-            NoIssueWithPrefix(result, "EXCLUSION_");
+            foreach (var issue in result.Issues)
+            {
+                if (issue.Code == "APP_MATCH_SLASH_NORMALIZED" || issue.Code == "EXCLUSION_SLASH_NORMALIZED")
+                    continue;
+                if (issue.Code.StartsWith("APP_") || issue.Code.StartsWith("EXCLUSION_"))
+                    Assert.Fail("Unexpected issue: " + issue.Code + " for " + value);
+            }
+
+            if (value.IndexOf('/') >= 0)
+            {
+                HasIssue(result, "APP_MATCH_SLASH_NORMALIZED", ValidationSeverity.Info);
+                HasIssue(result, "EXCLUSION_SLASH_NORMALIZED", ValidationSeverity.Info);
+                Assert.That(result.HasWarnings, Is.False);
+            }
+        }
+
+
+        [TestCase(@"C:\\Games\**")]
+        [TestCase(@"C:\Games\**\")]
+        [TestCase(@"C:\Games\*\")]
+        [TestCase("c:/games/**/")]
+        public void EmptySegmentsInPathPatternsAreReportedAsNeverMatching(string value)
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { value };
+            HasIssue(_validator.ValidateRule(rule), "APP_PATTERN_EMPTY_SEGMENT", ValidationSeverity.Warning);
+
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { value };
+            HasIssue(_validator.Validate(configuration), "EXCLUSION_PATTERN_EMPTY_SEGMENT", ValidationSeverity.Warning);
+        }
+
+        [Test]
+        public void SurroundingWhitespaceOnAPatternIsReportedAndDoesNotShadow()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { @"C:\Games\** " };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { @"C:\Games\x.exe" };
+            configuration.Proxies.Add(second);
+
+            var result = _validator.Validate(configuration);
+            HasIssue(result, "APP_PATTERN_SURROUNDING_WHITESPACE", ValidationSeverity.Warning);
+            NoIssueWithPrefix(result, "APP_MATCH_SHADOWED");
+        }
+
+        [Test]
+        public void EmptySegmentPatternsDoNotShadowLaterEntries()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { @"C:\\Games\**" };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { @"C:\Games\x.exe" };
+            configuration.Proxies.Add(second);
+
+            var result = _validator.Validate(configuration);
+            HasIssue(result, "APP_PATTERN_EMPTY_SEGMENT", ValidationSeverity.Warning);
+            NoIssueWithPrefix(result, "APP_MATCH_SHADOWED");
+        }
+
+        [TestCase(@"**\*")]
+        [TestCase(@"**\**\*")]
+        [TestCase(@"?:\**")]
+        [TestCase(@"*:\**")]
+        public void BroadPatternsShadowNameEntries(string earlier)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { earlier };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { "chrome" };
+            configuration.Proxies.Add(second);
+
+            HasIssue(_validator.Validate(configuration), "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
+        }
+
+        [Test]
+        public void ConsecutiveGlobstarsAreDuplicates()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { @"C:\Games\**", @"C:\Games\**\**" };
+
+            HasIssue(_validator.ValidateRule(rule), "APP_MATCH_DUPLICATE", ValidationSeverity.Warning);
+        }
+
+        [Test]
+        public void ForwardSlashesAreReportedAsAnInfoAndDoNotFailValidation()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "C:/Tools/" };
+            configuration.Excludes = new List<string> { "C:/Tools/legacy.exe" };
+            var result = _validator.Validate(configuration);
+
+            HasIssue(result, "APP_MATCH_SLASH_NORMALIZED", ValidationSeverity.Info);
+            HasIssue(result, "EXCLUSION_SLASH_NORMALIZED", ValidationSeverity.Info);
+            Assert.That(result.IsValid, Is.True);
+            Assert.That(result.HasWarnings, Is.False);
+            Assert.That(result.HasInfo, Is.True);
         }
 
         [Test]

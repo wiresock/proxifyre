@@ -530,6 +530,18 @@ namespace
         expect_route(config.route<tcp, ipv4>(tcp4(l4, 1000)), proxy_port_action::proxy, 40001);
     }
 
+    TEST_F(OwnerRoutingPolicyTest, NonAsciiPathEntriesMatchInvariantUppercase)
+    {
+        os().images[3980] = { L"game.exe", L"C:\\Игры\\x.exe" };
+        add_everywhere(3980, 1000);
+        lookup_v4 l4;
+
+        routing_config config;
+        config.proxies.push_back({});
+        ASSERT_TRUE(proxy::associate_process_name_pattern(config.proxy_to_names, 0, 1, L"c:/игры/**"));
+        expect_route(config.route<tcp, ipv4>(tcp4(l4, 1000)), proxy_port_action::proxy, 40001);
+    }
+
     TEST_F(OwnerRoutingPolicyTest, ExclusionPatternMatchesTheWholeExecutablePath)
     {
         os().images[3970] = { L"game.exe", L"C:\\Games\\game.exe" };

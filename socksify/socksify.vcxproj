@@ -279,6 +279,7 @@
     <ClInclude Include="..\netlib\src\proxy\tcp_proxy_socket.h" />
     <ClInclude Include="..\netlib\src\proxy\socks5_local_udp_proxy_server.h" />
     <ClInclude Include="..\netlib\src\tools\generic.h" />
+    <ClInclude Include="..\netlib\src\tools\invariant_case.h" />
     <ClInclude Include="..\netlib\src\tools\strings.h" />
     <ClInclude Include="..\netlib\src\winsys\event.h" />
     <ClInclude Include="..\netlib\src\winsys\io_completion_port.h" />

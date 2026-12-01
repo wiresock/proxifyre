@@ -50,6 +50,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"1:\Games\**", false)]
         [TestCase(@"\\?\C:\Games\**", false)]
         [TestCase(@"\\.\C:\Games\**", false)]
+        [TestCase(@"\**\X.EXE", true)]
+        [TestCase(@"\*\share\**", true)]
         public void AnchoringRequiresADriveAShareOrALeadingGlobstar(string pattern, bool expected)
         {
             Assert.That(ApplicationMatchPattern.IsAnchored(pattern), Is.EqualTo(expected));
@@ -74,6 +76,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Games\**", @"\\?\C:\Games\a.exe", true)]
         [TestCase(@"**\Dnscache", "Dnscache", false)]
         [TestCase(@"Games\**", @"C:\Games\a.exe", false)]
+        [TestCase(@"C:\Игры\**", @"c:\игры\x.exe", true)]
+        [TestCase(@"c:/игры/**", @"C:\Игры\Sub\x.exe", true)]
         public void MatchesTheWholeExecutablePathLikeTheEngine(string pattern, string path, bool expected)
         {
             Assert.That(ApplicationMatchPattern.IsMatch(pattern, path), Is.EqualTo(expected));
@@ -98,6 +102,43 @@ namespace ProxiFyre.Tests
         {
             Assert.Throws<ArgumentException>(() => ApplicationMatchPattern.ToDirectoryPattern(" "));
             Assert.Throws<ArgumentException>(() => ApplicationMatchPattern.ToDirectoryPattern(null));
+        }
+
+        [Test]
+        public void DriveRootDirectoryPatternIsDetected()
+        {
+            Assert.That(ApplicationMatchPattern.IsDriveRootDirectoryPattern(@"C:\**"), Is.True);
+            Assert.That(ApplicationMatchPattern.IsDriveRootDirectoryPattern(ApplicationMatchPattern.ToDirectoryPattern(@"D:\")), Is.True);
+            Assert.That(ApplicationMatchPattern.IsDriveRootDirectoryPattern(@"C:\Windows\**"), Is.False);
+            Assert.That(ApplicationMatchPattern.IsDriveRootDirectoryPattern(@"\\server\share\**"), Is.False);
+        }
+
+        [Test]
+        public void ConsecutiveGlobstarsCanonicalizeToOne()
+        {
+            Assert.That(ApplicationMatchPattern.CanonicalizePattern(@"C:\Games\**\**"), Is.EqualTo(@"C:\Games\**"));
+            Assert.That(ApplicationMatchPattern.CanonicalizePattern(@"**\**\chrome.exe"), Is.EqualTo(@"**\chrome.exe"));
+            Assert.That(ApplicationMatchPattern.CanonicalizePattern(@"C:\Games\**"), Is.EqualTo(@"C:\Games\**"));
+        }
+
+        [TestCase(@"C:\\Games\**", true)]
+        [TestCase(@"C:\Games\**\", true)]
+        [TestCase(@"\\server\share\**", false)]
+        [TestCase(@"\**\x.exe", false)]
+        [TestCase(@"C:\Games\**", false)]
+        public void NonUncEmptySegmentsAreDetected(string value, bool expected)
+        {
+            Assert.That(ApplicationMatchPattern.HasNonUncEmptySegment(value), Is.EqualTo(expected));
+        }
+
+        [TestCase(@"**\*", true)]
+        [TestCase(@"?:\**", true)]
+        [TestCase(@"*:\**", true)]
+        [TestCase(@"C:\**", false)]
+        [TestCase(@"**\chrome.exe", false)]
+        public void UniversalLocationPatternsAreDetected(string pattern, bool expected)
+        {
+            Assert.That(ApplicationMatchPattern.CoversAnyLocation(pattern), Is.EqualTo(expected));
         }
     }
 }

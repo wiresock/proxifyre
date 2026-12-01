@@ -88,7 +88,7 @@ Routing rules are evaluated from top to bottom. The first matching rule wins.
 
 - A value containing neither `/` nor `\` matches the whole executable name, case-insensitively. `firefox` and `firefox.exe` match `firefox.exe`; `firefox` does not match `NewFirefox.exe`.
 - A value containing `/` or `\` but no `*` or `?` is matched as a substring of the process's full path. This is useful for applications installed beneath a variable package directory.
-- A value containing `/` or `\` and at least one `*` or `?` is a path pattern. It must match the process's whole executable path, case-insensitively (see [Path patterns](#path-patterns)). `C:\Games\**` matches every program in `C:\Games` and its subfolders, and the GUI's **Add folder...** button adds exactly that form.
+- A value containing `/` or `\` and at least one `*` or `?` is a path pattern. It must match the process's whole executable path, case-insensitively, including non-ASCII letters such as Cyrillic (see [Path patterns](#path-patterns)). `C:\Games\**` matches every program in `C:\Games` and its subfolders, and the GUI's **Add folder...** button adds exactly that form.
 - `/` and `\` are equivalent in every entry, including exclusions: `C:/Tools/` is the same as `C:\Tools\`. The entry is kept in the file as typed.
 - An explicit empty string (`""`) matches every application not already matched or excluded. Put this catch-all rule last because it shadows every later rule.
 - Null and whitespace-only entries are ignored; spaces are not a catch-all.
@@ -101,7 +101,7 @@ At least one proxy rule is required; every rule may be disabled, in which case t
 
 | Pattern element | Meaning |
 | --- | --- |
-| `?` | Exactly one character other than `\`. |
+| `?` | Exactly one UTF-16 code unit other than `\`. A character outside the Basic Multilingual Plane is two code units and is therefore written `??`. |
 | `*` | Zero or more characters within one folder or file name. `C:\Games\*.exe` matches `C:\Games\a.exe` but not `C:\Games\Sub\a.exe`. |
 | `**` as a whole segment | Zero or more whole folders. `C:\Games\**` matches everything beneath `C:\Games`; `C:\Games\**\game.exe` matches `game.exe` directly in `C:\Games` or in any subfolder. Inside a longer segment, such as `a**b`, it behaves like `*`. |
 
@@ -116,16 +116,18 @@ Examples (as typed in the GUI; in the JSON file every `\` is written as `\\`, fo
 
 Notes:
 
-- A pattern must start with a drive (`C:\`, or a segment such as `?:` or `*:` that matches one), a UNC server (`\\server\...`), or `**`. Any other pattern can never match a full path; the validator reports it with an `APP_PATTERN_NOT_ANCHORED` or `EXCLUSION_PATTERN_NOT_ANCHORED` warning and the engine ignores it.
+- A pattern must start with a drive (`C:\`, or a segment such as `?:` or `*:` that matches one), a UNC share (`\\server\...`, or `\\**\\...` / `\**\...` for any share), or `**`. A pattern that does not start that way, or that is written with a `\\?\` or `\\.\` prefix, never matches a full path; the validator reports `APP_PATTERN_NOT_ANCHORED` or `EXCLUSION_PATTERN_NOT_ANCHORED`. The engine still evaluates the entry; it simply does not match.
+- The validator also warns about a pattern that can never match because it contains an empty folder name (`C:\\Games\**`, a doubled separator, or a trailing `\`) (`*_PATTERN_EMPTY_SEGMENT`), or leading or trailing whitespace (`*_PATTERN_SURROUNDING_WHITESPACE`). Those entries are ignored when reporting overlap or shadowing.
 - Wildcards in a name-form entry, such as `chrome*` without any `\`, are not supported and never match. The validator reports `APP_NAME_WILDCARD_UNSUPPORTED` or `EXCLUSION_NAME_WILDCARD_UNSUPPORTED`; write `**\chrome*.exe` instead.
 - Environment variables such as `%LOCALAPPDATA%` are not expanded.
-- The path being matched is the Win32 path of the executable. A `\\?\` prefix is ignored, and a `\\?\UNC\server\share` path is matched as `\\server\share`. A program started from a mapped network drive may be reported through its UNC path rather than the drive letter; if a drive-letter pattern does not match it, add the UNC form as well.
+- The path being matched is the Win32 path of the executable. For a path pattern, a `\\?\` prefix is ignored, and a `\\?\UNC\server\share` path is matched as `\\server\share`. Substring entries are not prefix-stripped: `\\server\share\` does not match a process whose path is reported as `\\?\UNC\server\share\...`.
+- Whether a program started from a mapped network drive is reported with the drive letter or with a UNC path has not been verified on Windows. If a drive-letter pattern does not match such a program, add the UNC form as well.
 - Network activity attributed to a Windows service hosted in `svchost.exe` may carry only the service name, not a path; such an owner never matches a path pattern.
 - The validator reports a pattern that overlaps an earlier or later rule the same way as other overlapping entries. The overlap check is conservative: it may warn about two entries that could match the same program even when none currently does.
 
 Behavior changes in 2.9.0:
 
-- `/` in a path entry is now treated as `\`. Previously an entry such as `C:/Tools/` never matched, because Windows paths use `\`; it now matches programs under `C:\Tools`, and an exclusion written that way now takes effect.
+- `/` in a path entry is now treated as `\`. Previously an entry such as `C:/Tools/` never matched, because Windows paths use `\`; it now matches programs under `C:\Tools`, and an exclusion written that way now takes effect. The validator reports this with an `APP_MATCH_SLASH_NORMALIZED` or `EXCLUSION_SLASH_NORMALIZED` information message, and the service logs it at startup. The entry is kept in the file as typed.
 - Path entries containing `*` or `?` are now patterns. Previously they were substrings that could not occur in a path and therefore never matched.
 - ProxiFyre 2.8.0 and earlier treat patterns as never matching and do not match entries written with `/`. Before going back to such a version, replace patterns with plain path substrings, for example `C:\Games\` instead of `C:\Games\**`, and `/` with `\`.
 

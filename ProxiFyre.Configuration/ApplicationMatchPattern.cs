@@ -75,8 +75,12 @@ namespace ProxiFyre.Configuration
             if (segments.Length >= 3 && segments[0].Length == 0 && segments[1].Length == 0 &&
                 (segments[2] == "?" || segments[2] == "."))
                 return false; // a Win32 or device namespace prefix, not a share
-            if (segments.Length >= 2 && segments[0].Length == 0 && segments[1].Length == 0)
-                return true; // UNC
+            // A leading "\" is a UNC share. A single leading "\" also matches a UNC path when
+            // the next segment can match the share's second empty segment ("\**\x.exe" matches
+            // "\\server\share\x.exe").
+            if (segments[0].Length == 0 && segments.Length >= 2 &&
+                (segments[1].Length == 0 || SegmentMatches(segments[1], string.Empty)))
+                return true;
             if (segments[0] == Globstar)
                 return true;
             for (var letter = 'A'; letter <= 'Z'; letter++)
@@ -120,6 +124,110 @@ namespace ProxiFyre.Configuration
 
             var trimmed = Normalize(folder.Trim()).TrimEnd('\\');
             return trimmed + "\\" + Globstar;
+        }
+
+        /// <summary>
+        /// True when <paramref name="pattern"/> is a recursive rule for a drive root, such as
+        /// "C:\**", which matches every program on that drive.
+        /// </summary>
+        public static bool IsDriveRootDirectoryPattern(string pattern)
+        {
+            var value = Normalize(pattern);
+            return value != null &&
+                   value.Length == 5 &&
+                   char.IsLetter(value[0]) &&
+                   value[1] == ':' &&
+                   value[2] == '\\' &&
+                   value[3] == '*' &&
+                   value[4] == '*';
+        }
+
+        /// <summary>
+        /// Collapses consecutive "**" segments so that "C:\Games\**" and "C:\Games\**\**" compare
+        /// equal. Entries are otherwise kept as typed; this is only for duplicate detection.
+        /// </summary>
+        public static string CanonicalizePattern(string value)
+        {
+            var normalized = Normalize(value);
+            if (!IsPathPattern(normalized))
+                return normalized;
+
+            var segments = SplitSegments(normalized);
+            var collapsed = new List<string>(segments.Length);
+            foreach (var segment in segments)
+            {
+                if (segment == Globstar && collapsed.Count > 0 && collapsed[collapsed.Count - 1] == Globstar)
+                    continue;
+                collapsed.Add(segment);
+            }
+
+            return string.Join("\\", collapsed);
+        }
+
+        /// <summary>
+        /// True when a path-form entry has an empty segment that is not the leading empty
+        /// segment or segments of a UNC path. "C:\\Games\**" (a doubled separator) and
+        /// "C:\Games\**\" never match a real executable path.
+        /// </summary>
+        public static bool HasNonUncEmptySegment(string value)
+        {
+            var segments = SplitSegments(Normalize(value));
+            var index = 0;
+            if (segments.Length >= 2 && segments[0].Length == 0 &&
+                (segments[1].Length == 0 || SegmentMatches(segments[1], string.Empty)))
+            {
+                index = segments[1].Length == 0 ? 2 : 1;
+            }
+
+            for (; index < segments.Length; index++)
+            {
+                if (segments[index].Length == 0)
+                    return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// True when a path pattern can match an executable on any drive or share, such as
+        /// "**\*", "?:\\**", or "*:\\**". "C:\**" is not universal: it depends on the drive.
+        /// </summary>
+        public static bool CoversAnyLocation(string pattern)
+        {
+            var segments = SplitSegments(Normalize(pattern));
+            if (segments.Length == 0)
+                return false;
+
+            if (!IsUniversalLocationHead(segments[0]))
+                return false;
+
+            for (var index = 1; index < segments.Length; index++)
+            {
+                if (!IsAnyFolderSegment(segments[index]))
+                    return false;
+            }
+
+            return true;
+        }
+
+        internal static bool IsAnyFolderSegment(string segment)
+        {
+            return segment == Globstar || (segment.Length > 0 && segment.Trim('*').Length == 0);
+        }
+
+        private static bool IsUniversalLocationHead(string segment)
+        {
+            if (IsAnyFolderSegment(segment) || segment.Length == 0)
+                return true; // "**", "*", or the leading empty segment of a UNC pattern
+            // A first segment that can match every drive letter, such as "?:" or "*:".
+            var matchesDrive = 0;
+            for (var letter = 'A'; letter <= 'Z'; letter++)
+            {
+                if (SegmentMatches(segment, letter + ":"))
+                    matchesDrive++;
+            }
+
+            return matchesDrive == 26;
         }
 
         internal static string[] SplitSegments(string value)

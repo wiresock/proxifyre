@@ -302,6 +302,8 @@ namespace ProxiFyre
             }
 
             var validation = new ConfigurationValidator().Validate(configuration);
+            foreach (var info in validation.Infos)
+                LoggerInstance.Info(FormatValidationIssue(info));
             foreach (var warning in validation.Warnings)
                 LoggerInstance.Warn(FormatValidationIssue(warning));
 
