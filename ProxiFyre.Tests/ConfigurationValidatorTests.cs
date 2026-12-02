@@ -200,6 +200,9 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Games\**", @"\\?\C:\Games\sub")]
         [TestCase(@"\\server\share\**", @"\\?\UNC\server\share\")]
         [TestCase(@"\\?\C:\Games\", @"C:\Games\x.exe")]
+        [TestCase(@"C:\Games\**", @"C:\Games\*.exe")]
+        [TestCase(@"C:\Games\*\**", @"C:\Games\*\x.exe")]
+        [TestCase(@"C:\Games\**", @"C:\Games\*\**")]
         public void PathPatternOverlapsAreReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -229,6 +232,10 @@ namespace ProxiFyre.Tests
         [TestCase(@"\\?\UNC\server\share\", @"\\server\share\x.exe")]
         [TestCase(@"C:\Games\*.exe", @"\Steam\")]
         [TestCase(@"Games\", @"D:\Other\*.exe")]
+        [TestCase(@"C:\Games\*\**", @"C:\Games\*.exe")]
+        [TestCase(@"C:\Games\*.exe", @"C:\Games\*\**")]
+        [TestCase(@"C:\Games\**", @"C:\Game?")]
+        [TestCase(@"C:\Game?", @"C:\Games\**")]
         public void DisjointPathPatternsAreNotReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -282,6 +289,56 @@ namespace ProxiFyre.Tests
             configuration.Excludes = new List<string> { value };
             var exclusionIssue = _validator.Validate(configuration).Issues.Single(issue => issue.Code == "EXCLUSION_NAME_WILDCARD_UNSUPPORTED");
             StringAssert.Contains("Use " + exclusionAdvice + " ", exclusionIssue.Message);
+        }
+
+        [TestCase("*.exe", false)]
+        [TestCase("*.EXE", false)]
+        [TestCase("?", true)] // "**\?.exe": one-letter names
+        [TestCase("*e", true)]
+        [TestCase("x*", true)]
+        [TestCase("*.ex?", false)]
+        public void NameWildcardAdviceNeverSuggestsABroadPattern(string value, bool expectsSuggestion)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { value };
+            configuration.Excludes = new List<string> { value };
+            var result = _validator.Validate(configuration);
+
+            foreach (var issue in result.Issues.Where(issue => issue.Code.EndsWith("_NAME_WILDCARD_UNSUPPORTED")))
+            {
+                var start = issue.Message.IndexOf("Use **", System.StringComparison.Ordinal);
+                if (start < 0)
+                    continue;
+                var suggestion = issue.Message.Substring(start + 4).Split(' ')[0];
+                var check = TestModels.ValidConfiguration();
+                check.Excludes = new List<string> { suggestion };
+                var checkResult = _validator.Validate(check);
+                Assert.That(checkResult.Issues.Any(found => found.Code == "EXCLUSION_PATTERN_BROAD"), Is.False,
+                    issue.Code + " suggests " + suggestion);
+            }
+
+            var exclusionIssue = result.Issues.Single(issue => issue.Code == "EXCLUSION_NAME_WILDCARD_UNSUPPORTED");
+            Assert.That(exclusionIssue.Message.Contains("Use **"), Is.EqualTo(expectsSuggestion), exclusionIssue.Message);
+        }
+
+        [Test]
+        public void AnExclusionWhoseSubstringFormIsBroadSuggestsTheWholeNameForm()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { "x*" };
+            var issue = _validator.Validate(configuration).Issues.Single(found => found.Code == "EXCLUSION_NAME_WILDCARD_UNSUPPORTED");
+            StringAssert.Contains(@"Use **\x* ", issue.Message);
+        }
+
+        [Test]
+        public void ABroadApplicationNameWildcardAsksForNamesOrAnEmptyString()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "*.exe" };
+            var issue = _validator.ValidateRule(rule).Issues.Single(found => found.Code == "APP_NAME_WILDCARD_UNSUPPORTED");
+            StringAssert.DoesNotContain("Use **", issue.Message);
+            StringAssert.Contains("Name the applications", issue.Message);
+            StringAssert.Contains("empty string", issue.Message);
         }
 
         [TestCase("*")]
@@ -559,6 +616,7 @@ namespace ProxiFyre.Tests
         [TestCase("**/?:/**")]
         [TestCase("**/C:/**")]
         [TestCase("C:/**/*.ex?")]
+        [TestCase("?:/*/**")]
         public void SlashEntriesThatBecomeADriveOrEveryPathAreWarnings(string value)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -597,6 +655,9 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\**", true)]
         [TestCase(@"**\C:\**", true)]
         [TestCase(@"c:\**\*.exe", true)]
+        [TestCase(@"?:\*\**", false)]
+        [TestCase(@"**\?:\*\**\*.exe", false)]
+        [TestCase(@"C:\*\**", true)]
         public void BackslashPatternsThatReachADriveOrEveryProgramAreReported(string value, bool driveOnly)
         {
             var configuration = TestModels.ValidConfiguration();

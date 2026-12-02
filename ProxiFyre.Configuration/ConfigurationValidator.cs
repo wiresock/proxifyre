@@ -423,7 +423,7 @@ namespace ProxiFyre.Configuration
                     advice = "Use " + suggestion + " to match it in any folder" +
                              (codePrefix == "APP" ? ", or an empty string to match every application." : ".");
                 else if (codePrefix == "APP")
-                    advice = "Use an empty string to match every application.";
+                    advice = "Name the applications to proxy instead, or use an empty string to match every application.";
                 else
                     advice = "An exclusion that matched every name would keep every program out of the proxy; " +
                              "name the programs to exclude instead.";
@@ -466,18 +466,27 @@ namespace ProxiFyre.Configuration
         /// match the whole file name, extension included: an application name such as "chrom?"
         /// becomes "**\chrom?.exe", and an exclusion, which matches part of a name, becomes
         /// "**\*proxy*" for "*proxy". A name that already ends in '*' or has an extension is kept.
-        /// Returns null for a name made only of '*', which would match every program: such a
-        /// pattern is not offered as a fix.
+        /// A suggestion that would match every program is never offered: for an exclusion the
+        /// whole-name form is tried instead ("x*" becomes "**\x*", since "**\*x*" would match every
+        /// ".exe"), and null is returned when that is broad too ("*", "*.exe").
         /// </summary>
         private static string SuggestedPatternForName(string name, bool isApplicationMatch)
         {
             if (name.Trim('*').Length == 0)
                 return null;
-            if (!isApplicationMatch)
-                return "**\\*" + name.Trim('*') + "*";
-            return name.EndsWith("*", StringComparison.Ordinal) || name.IndexOf('.') >= 0
+            var wholeName = name.EndsWith("*", StringComparison.Ordinal) || name.IndexOf('.') >= 0
                 ? "**\\" + name
                 : "**\\" + name + ".exe";
+            var candidates = isApplicationMatch
+                ? new[] { wholeName }
+                : new[] { "**\\*" + name.Trim('*') + "*", wholeName };
+            foreach (var candidate in candidates)
+            {
+                if (BreadthOf(candidate) == EntryBreadth.Narrow)
+                    return candidate;
+            }
+
+            return null;
         }
 
         /// <summary>
@@ -544,7 +553,10 @@ namespace ProxiFyre.Configuration
         private static bool ReachesEveryProgram(string pattern)
         {
             var segments = ApplicationMatchPattern.SplitSegments(pattern);
-            return ApplicationMatchPattern.CoversAnyFolder(pattern) && !NamesAnApplication(segments[segments.Length - 1]);
+            // A pattern that skips only programs directly in a drive root ("?:\*\**") still keeps
+            // nearly every installed program in or out of the proxy, so it counts as broad.
+            return ApplicationMatchPattern.CoversAnyFolderBelowDriveRoot(pattern) &&
+                   !NamesAnApplication(segments[segments.Length - 1]);
         }
 
         /// <summary>
@@ -1028,10 +1040,14 @@ namespace ProxiFyre.Configuration
         /// <summary>
         /// Whether two path patterns can match one common executable path. Consecutive segment
         /// alignment treats "**" as zero or more folders, which removes false overlap reports
-        /// such as "C:\A\B\**" against "C:\A\*.exe".
+        /// such as "C:\A\B\**" against "C:\A\*.exe". A final "**" matches one or more segments,
+        /// as in the engine, so it is read as "**\*": "C:\Games\*\**" (programs in subfolders)
+        /// does not share a path with "C:\Games\*.exe" (programs directly in C:\Games).
         /// </summary>
         private static bool PatternsMayShareAPath(string[] left, string[] right)
         {
+            left = WithFinalGlobstarExpanded(left);
+            right = WithFinalGlobstarExpanded(right);
             var memo = new bool?[left.Length + 1, right.Length + 1];
             return SegmentsMayAlign(left, 0, right, 0, memo);
         }
@@ -1072,6 +1088,16 @@ namespace ProxiFyre.Configuration
 
             memo[i, j] = result;
             return result;
+        }
+
+        private static string[] WithFinalGlobstarExpanded(string[] segments)
+        {
+            if (segments.Length == 0 || segments[segments.Length - 1] != ApplicationMatchPattern.Globstar)
+                return segments;
+            var expanded = new string[segments.Length + 1];
+            Array.Copy(segments, expanded, segments.Length);
+            expanded[segments.Length] = "*";
+            return expanded;
         }
 
         private static bool RemainingIsOnlyGlobstars(string[] segments, int index)
