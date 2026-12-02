@@ -147,6 +147,7 @@ namespace ProxiFyreUI.Forms
             errorProvider.Clear();
             var blocking = false;
             var warnings = new List<string>();
+            var infos = new List<string>();
             var host = hostTextBox.Text.Trim();
             if (host.Length == 0)
             {
@@ -225,7 +226,13 @@ namespace ProxiFyreUI.Forms
             {
                 var validation = _validator.ValidateRule(BuildCandidate(), _ruleIndex);
                 blocking |= validation.HasErrors;
-                warnings.AddRange(validation.Issues.Select(issue => issue.Severity + ": " + issue.Message));
+                // Info messages go last so they cannot push warnings out of the fixed-size label.
+                warnings.AddRange(validation.Issues
+                    .Where(issue => issue.Severity != ValidationSeverity.Info)
+                    .Select(issue => issue.Severity + ": " + issue.Message));
+                infos.AddRange(validation.Issues
+                    .Where(issue => issue.Severity == ValidationSeverity.Info)
+                    .Select(issue => issue.Severity + ": " + issue.Message));
 
                 var usernameLengthIssue = validation.Issues.FirstOrDefault(
                     issue => issue.Code == "AUTH_USERNAME_TOO_LONG");
@@ -262,9 +269,10 @@ namespace ProxiFyreUI.Forms
                     ? "SECURITY WARNING: Normal certificate validation is disabled and no certificate pin authenticates the server."
                     : "SECURITY WARNING: Normal certificate validation is disabled; the configured certificate pin must be trusted explicitly.");
 
-            validationLabel.Text = warnings.Count == 0
-                ? "Rule is valid. No network connection is attempted during validation."
-                : string.Join(Environment.NewLine, warnings.Distinct());
+            var lines = warnings.Count == 0
+                ? new List<string> { "Rule is valid. No network connection is attempted during validation." }
+                : warnings;
+            validationLabel.Text = string.Join(Environment.NewLine, lines.Concat(infos).Distinct());
             validationLabel.ForeColor = blocking || allowInvalidCertificateCheckBox.Checked
                 ? System.Drawing.Color.DarkRed
                 : System.Drawing.SystemColors.ControlText;

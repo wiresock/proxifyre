@@ -327,7 +327,21 @@ namespace ProxiFyre.Configuration
             int? ruleIndex,
             ICollection<ValidationIssue> issues)
         {
-            if (value.IndexOf('/') >= 0)
+            if (value.IndexOf('/') >= 0 && IsDriveOrRootSubstring(value))
+            {
+                // Before 2.9.0 a '/' entry matched nothing. "C:/" and "/" now match every path on
+                // a drive, or every path, which can silently exclude or proxy far more than before.
+                issues.Add(Warning(
+                    codePrefix + "_SLASH_NORMALIZED_BROAD",
+                    "This entry contains '/', which is now treated as '\\'. Earlier versions matched nothing with it, " +
+                    "but it now matches every program " +
+                    (ApplicationMatchPattern.Normalize(value) == "\\" ? "" : "on that drive ") +
+                    (codePrefix == "APP" ? "and proxies them." : "and keeps them out of the proxy.") +
+                    " Remove the entry unless that is intended.",
+                    path,
+                    ruleIndex));
+            }
+            else if (value.IndexOf('/') >= 0)
             {
                 var slashCode = codePrefix == "APP" ? "APP_MATCH_SLASH_NORMALIZED" : "EXCLUSION_SLASH_NORMALIZED";
                 issues.Add(Info(
@@ -343,6 +357,15 @@ namespace ProxiFyre.Configuration
                 issues.Add(Warning(
                     codePrefix + "_PATTERN_SURROUNDING_WHITESPACE",
                     "Leading or trailing whitespace is part of this path pattern, so it never matches. Remove the extra spaces.",
+                    path,
+                    ruleIndex));
+            }
+            else if (PlainPathHasLeadingWhitespaceBeforeAnchor(value))
+            {
+                issues.Add(Warning(
+                    codePrefix + "_PATH_LEADING_WHITESPACE",
+                    "This path starts with whitespace before its drive or share. Executable paths never do, so this " +
+                    "entry never matches. Remove the leading spaces.",
                     path,
                     ruleIndex));
             }
@@ -403,7 +426,7 @@ namespace ProxiFyre.Configuration
         {
             if (string.IsNullOrWhiteSpace(value))
                 return true;
-            if (PatternHasSurroundingWhitespace(value))
+            if (PatternHasSurroundingWhitespace(value) || PlainPathHasLeadingWhitespaceBeforeAnchor(value))
                 return true;
             if (ApplicationMatchPattern.IsNameWithWildcard(value))
                 return true;
@@ -411,6 +434,29 @@ namespace ProxiFyre.Configuration
                 return false;
             return !ApplicationMatchPattern.IsAnchored(value) ||
                    ApplicationMatchPattern.HasNonUncEmptySegment(value);
+        }
+
+        /// <summary>
+        /// True when a plain path entry, after '/' becomes '\\', is "\\" or a drive root such as
+        /// "C:\\", so as a substring it occurs in every executable path, or in every one on that drive.
+        /// </summary>
+        private static bool IsDriveOrRootSubstring(string value)
+        {
+            var normalized = ApplicationMatchPattern.Normalize(value);
+            return normalized == "\\" ||
+                   (normalized.Length == 3 && char.IsLetter(normalized[0]) && normalized[1] == ':' && normalized[2] == '\\');
+        }
+
+        /// <summary>
+        /// True when a plain path entry is a drive or share path ("C:\Tools\", "\\server\") preceded
+        /// by whitespace. Matched as a substring, " C:\Tools\" never occurs in an executable path.
+        /// </summary>
+        private static bool PlainPathHasLeadingWhitespaceBeforeAnchor(string value)
+        {
+            if (string.IsNullOrEmpty(value) || !char.IsWhiteSpace(value[0]) ||
+                !ApplicationMatchPattern.IsPathForm(value) || ApplicationMatchPattern.IsPathPattern(value))
+                return false;
+            return IsAnchoredLiteralPath(ApplicationMatchPattern.Normalize(value).TrimStart());
         }
 
         /// <summary>
@@ -676,7 +722,9 @@ namespace ProxiFyre.Configuration
             if (!lastMatchesName)
                 return false;
 
-            // "**\*", "**\*.exe", "?:\**\chrome.exe" and similar patterns reach every folder.
+            // "**\*", "**\*.exe", "?:\**\chrome.exe" and similar patterns reach every folder. A
+            // drive-only head such as "?:" does not reach a share; the warning assumes the
+            // application runs from a drive letter, as nearly every installed program does.
             if (ApplicationMatchPattern.CoversAnyFolder(pattern))
                 return true;
 

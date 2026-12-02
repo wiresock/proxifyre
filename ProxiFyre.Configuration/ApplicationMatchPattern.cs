@@ -219,9 +219,12 @@ namespace ProxiFyre.Configuration
         }
 
         /// <summary>
-        /// True when a path pattern can match an executable on any drive or share, at any depth,
-        /// such as "**\*", "?:\\**", or "*:\\**\*". "C:\**" is not universal: it depends on the
-        /// drive. "*:\*" is not either: it matches only programs directly in a drive root.
+        /// True when a path pattern can match an executable on every drive letter, at any depth,
+        /// such as "**\*", "?:\**", or "*:\**\*". Shares are covered only by a head that also
+        /// matches the empty first segment of a UNC path ("**" or "*"): "?:\**" and "*:\**" do not
+        /// match "\\server\share\x.exe". Used for shadowing warnings, which assume programs run
+        /// from a drive letter. "C:\**" depends on the drive, and "*:\*" matches only programs
+        /// directly in a drive root, so neither counts.
         /// </summary>
         public static bool CoversAnyLocation(string pattern)
         {
@@ -249,7 +252,7 @@ namespace ProxiFyre.Configuration
 
         /// <summary>
         /// True when the folders of a path pattern, everything before its file-name segment, can
-        /// be any folders on any drive or share: "**\chrome.exe", "?:\**\*.exe", and "?:\**" do, while
+        /// be any folders on any drive letter (see <see cref="CoversAnyLocation"/>): "**\chrome.exe", "?:\**\*.exe", and "?:\**" do, while
         /// "C:\**\chrome.exe" and "*:\chrome.exe" do not.
         /// </summary>
         public static bool CoversAnyFolder(string pattern)

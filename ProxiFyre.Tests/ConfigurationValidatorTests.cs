@@ -348,6 +348,8 @@ namespace ProxiFyre.Tests
             var result = _validator.Validate(configuration);
             NoIssueWithPrefix(result, "APP_PATTERN_SURROUNDING_WHITESPACE");
             NoIssueWithPrefix(result, "EXCLUSION_PATTERN_SURROUNDING_WHITESPACE");
+            NoIssueWithPrefix(result, "APP_PATH_LEADING_WHITESPACE");
+            NoIssueWithPrefix(result, "EXCLUSION_PATH_LEADING_WHITESPACE");
             HasIssue(result, "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
         }
 
@@ -486,6 +488,50 @@ namespace ProxiFyre.Tests
             Assert.That(result.IsValid, Is.True);
             Assert.That(result.HasWarnings, Is.False);
             Assert.That(result.HasInfo, Is.True);
+        }
+
+        [TestCase("C:/")]
+        [TestCase("/")]
+        public void SlashEntriesThatBecomeADriveOrEveryPathAreWarnings(string value)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { value };
+            configuration.Excludes = new List<string> { value };
+            var result = _validator.Validate(configuration);
+
+            HasIssue(result, "APP_SLASH_NORMALIZED_BROAD", ValidationSeverity.Warning);
+            HasIssue(result, "EXCLUSION_SLASH_NORMALIZED_BROAD", ValidationSeverity.Warning);
+            Assert.That(result.Issues.Any(issue => issue.Code == "APP_MATCH_SLASH_NORMALIZED" ||
+                                                   issue.Code == "EXCLUSION_SLASH_NORMALIZED"), Is.False);
+        }
+
+        [TestCase("//")]
+        [TestCase("C://")]
+        [TestCase("C:/Tools/")]
+        public void NarrowerSlashEntriesStayInformation(string value)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { value };
+            var result = _validator.Validate(configuration);
+
+            HasIssue(result, "EXCLUSION_SLASH_NORMALIZED", ValidationSeverity.Info);
+            NoIssueWithPrefix(result, "EXCLUSION_SLASH_NORMALIZED_BROAD");
+        }
+
+        [Test]
+        public void APlainPathWithALeadingSpaceBeforeItsDriveOrShareNeverMatches()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { @" C:\Tools\" };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { @"C:\Tools\x.exe" };
+            configuration.Proxies.Add(second);
+            configuration.Excludes = new List<string> { @"  \\server\share\" };
+
+            var result = _validator.Validate(configuration);
+            HasIssue(result, "APP_PATH_LEADING_WHITESPACE", ValidationSeverity.Warning);
+            HasIssue(result, "EXCLUSION_PATH_LEADING_WHITESPACE", ValidationSeverity.Warning);
+            NoIssueWithPrefix(result, "APP_MATCH_SHADOWED");
         }
 
         [Test]
