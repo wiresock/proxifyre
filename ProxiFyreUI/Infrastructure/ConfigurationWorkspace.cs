@@ -415,13 +415,24 @@ namespace ProxiFyreUI.Infrastructure
             if (validation == null)
                 return "Configuration has not been validated.";
 
-            var issues = includeWarnings ? validation.Issues : validation.Errors;
-            if (issues == null || !issues.Any())
-                return "Configuration is valid.";
+            // Info messages are not problems: they follow the errors and warnings, or the valid
+            // message when there are none.
+            var problems = (includeWarnings
+                    ? validation.Issues.Where(issue => issue.Severity != ValidationSeverity.Info)
+                    : validation.Errors)
+                .Select(FormatIssue)
+                .ToList();
+            if (problems.Count == 0)
+                problems.Add("Configuration is valid.");
+            var infos = includeWarnings ? validation.Infos.Select(FormatIssue) : Enumerable.Empty<string>();
 
-            return string.Join(Environment.NewLine, issues.Select(issue =>
-                $"{issue.Severity}: {issue.Message}" +
-                (string.IsNullOrWhiteSpace(issue.Path) ? string.Empty : $" ({issue.Path})")));
+            return string.Join(Environment.NewLine, problems.Concat(infos));
+        }
+
+        private static string FormatIssue(ValidationIssue issue)
+        {
+            return $"{issue.Severity}: {issue.Message}" +
+                   (string.IsNullOrWhiteSpace(issue.Path) ? string.Empty : $" ({issue.Path})");
         }
     }
 }

@@ -7,9 +7,9 @@ namespace ProxiFyre.Configuration
 {
     public enum ValidationSeverity
     {
-        Info,
-        Warning,
-        Error
+        Warning = 0,
+        Error = 1,
+        Info = 2 // added last so the existing values and default(ValidationSeverity) are unchanged
     }
 
     public sealed class ValidationIssue
