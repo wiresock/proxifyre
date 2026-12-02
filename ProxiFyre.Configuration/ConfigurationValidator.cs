@@ -356,6 +356,35 @@ namespace ProxiFyre.Configuration
                         ruleIndex));
                 }
             }
+            else if (ApplicationMatchPattern.IsPathPattern(value))
+            {
+                // Patterns are new in 2.9.0 (earlier versions treated "C:\**" as a substring that
+                // matched nothing). One such as "**\*", "?:\**", or "C:\**" reaches every program,
+                // or every program on a drive: an exclusion like that silently keeps them all out
+                // of the proxy, and an application entry proxies them all.
+                var breadth = BreadthOf(value);
+                if (breadth != EntryBreadth.Narrow)
+                {
+                    var scope = "This pattern matches every program " +
+                                (breadth == EntryBreadth.Drive ? "on that drive" : "on every drive");
+                    if (codePrefix == "APP")
+                    {
+                        issues.Add(Info(
+                            "APP_PATTERN_BROAD",
+                            scope + ", so this rule proxies all of them. Narrow it if only some applications should be proxied.",
+                            path,
+                            ruleIndex));
+                    }
+                    else
+                    {
+                        issues.Add(Warning(
+                            "EXCLUSION_PATTERN_BROAD",
+                            scope + ", so it keeps all of them out of the proxy. Narrow it or remove it unless that is intended.",
+                            path,
+                            ruleIndex));
+                    }
+                }
+            }
 
             if (PatternHasSurroundingWhitespace(value))
             {

@@ -590,6 +590,55 @@ namespace ProxiFyre.Tests
             NoIssueWithPrefix(result, "EXCLUSION_SLASH_NORMALIZED_BROAD");
         }
 
+        [TestCase(@"?:\**", false)]
+        [TestCase(@"**\*", false)]
+        [TestCase(@"**\*.exe", false)]
+        [TestCase(@"*:\**\*.ex?", false)]
+        [TestCase(@"C:\**", true)]
+        [TestCase(@"**\C:\**", true)]
+        [TestCase(@"c:\**\*.exe", true)]
+        public void BackslashPatternsThatReachADriveOrEveryProgramAreReported(string value, bool driveOnly)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { value };
+            configuration.Excludes = new List<string> { value };
+            var result = _validator.Validate(configuration);
+
+            HasIssue(result, "APP_PATTERN_BROAD", ValidationSeverity.Info);
+            HasIssue(result, "EXCLUSION_PATTERN_BROAD", ValidationSeverity.Warning);
+            var exclusion = result.Issues.Single(issue => issue.Code == "EXCLUSION_PATTERN_BROAD");
+            Assert.That(exclusion.Message.Contains("on that drive"), Is.EqualTo(driveOnly));
+            Assert.That(result.Issues.Any(issue => issue.Code.Contains("SLASH_NORMALIZED")), Is.False);
+        }
+
+        [TestCase(@"C:\Games\**")]
+        [TestCase(@"**\chrome.exe")]
+        [TestCase(@"**\?.exe")]
+        [TestCase(@"**\C:\*.exe")]
+        [TestCase(@"?:\*")]
+        [TestCase(@"\\**\Share\*.exe")]
+        public void NarrowerBackslashPatternsAreNotReportedAsBroad(string value)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { value };
+            configuration.Excludes = new List<string> { value };
+            var result = _validator.Validate(configuration);
+
+            Assert.That(result.Issues.Any(issue => issue.Code == "APP_PATTERN_BROAD" ||
+                                                   issue.Code == "EXCLUSION_PATTERN_BROAD"), Is.False);
+        }
+
+        [TestCase(@"C:\")]
+        [TestCase(@"\")]
+        public void PlainBroadSubstringsKeepTheirEarlierMeaningAndAreNotReportedAsBroadPatterns(string value)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { value };
+            var result = _validator.Validate(configuration);
+
+            Assert.That(result.Issues.Any(issue => issue.Code == "EXCLUSION_PATTERN_BROAD"), Is.False);
+        }
+
         [Test]
         public void APlainPathWithALeadingSpaceBeforeItsDriveOrShareNeverMatches()
         {

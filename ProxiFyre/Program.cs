@@ -302,8 +302,14 @@ namespace ProxiFyre
             }
 
             var validation = new ConfigurationValidator().Validate(configuration);
-            foreach (var info in validation.Infos)
-                LoggerInstance.Info(FormatValidationIssue(info));
+            // The configured minimum level is applied only after this method returns, so honour
+            // it here: informational validation notes are emitted at Info level and above only,
+            // matching every other Info message the service writes.
+            if (MapLogLevel(ConfigurationValueParser.GetLogLevel(configuration.LogLevel)) >= LogLevel.Info)
+            {
+                foreach (var info in validation.Infos)
+                    LoggerInstance.Info(FormatValidationIssue(info));
+            }
             foreach (var warning in validation.Warnings)
                 LoggerInstance.Warn(FormatValidationIssue(warning));
 
