@@ -266,6 +266,35 @@ namespace ProxiFyre.Tests
             HasIssue(_validator.Validate(configuration), "EXCLUSION_NAME_WILDCARD_UNSUPPORTED", ValidationSeverity.Warning);
         }
 
+        [TestCase("chrom?", @"**\chrom?.exe", @"**\*chrom?*")]
+        [TestCase("chrome*", @"**\chrome*", @"**\*chrome*")]
+        [TestCase("*proxy", @"**\*proxy.exe", @"**\*proxy*")]
+        [TestCase("app?.exe", @"**\app?.exe", @"**\*app?.exe*")]
+        public void NameWildcardAdviceSuggestsAPatternThatMatchesTheFileName(string value, string appAdvice, string exclusionAdvice)
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { value };
+            var appIssue = _validator.ValidateRule(rule).Issues.Single(issue => issue.Code == "APP_NAME_WILDCARD_UNSUPPORTED");
+            StringAssert.Contains("Use " + appAdvice + " ", appIssue.Message);
+            Assert.That(ApplicationMatchPattern.IsMatch(appAdvice, @"C:\Apps\" + SampleFileFor(value)), Is.True);
+
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { value };
+            var exclusionIssue = _validator.Validate(configuration).Issues.Single(issue => issue.Code == "EXCLUSION_NAME_WILDCARD_UNSUPPORTED");
+            StringAssert.Contains("Use " + exclusionAdvice + " ", exclusionIssue.Message);
+        }
+
+        private static string SampleFileFor(string value)
+        {
+            switch (value)
+            {
+                case "chrom?": return "chrome.exe";
+                case "chrome*": return "chrome.exe";
+                case "*proxy": return "chrome_proxy.exe";
+                default: return "app1.exe";
+            }
+        }
+
         [TestCase(@"Games\**")]
         [TestCase(@"\Games\*.exe")]
         [TestCase("Games/*.exe")]
@@ -532,6 +561,8 @@ namespace ProxiFyre.Tests
         [TestCase("C:/Games/**")]
         [TestCase("**/chrome.exe")]
         [TestCase("**/?.exe")]
+        [TestCase("**/C:/*.exe")]
+        [TestCase("**/?:/*")]
         public void NarrowerSlashEntriesStayInformation(string value)
         {
             var configuration = TestModels.ValidConfiguration();

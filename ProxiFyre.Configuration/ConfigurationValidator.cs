@@ -391,7 +391,8 @@ namespace ProxiFyre.Configuration
                 issues.Add(Warning(
                     codePrefix + "_NAME_WILDCARD_UNSUPPORTED",
                     "Wildcards work only in path patterns (entries containing \\ or /), so this entry never matches. " +
-                    "Use **\\" + value.Trim() + " to match this file name in any folder" +
+                    "Use " + SuggestedPatternForName(value.Trim(), codePrefix == "APP") +
+                    " to match it in any folder" +
                     (codePrefix == "APP" ? ", or an empty string to match every application." : "."),
                     path,
                     ruleIndex));
@@ -421,6 +422,21 @@ namespace ProxiFyre.Configuration
                         ruleIndex));
                 }
             }
+        }
+
+        /// <summary>
+        /// A path pattern with the meaning a wildcard name entry was probably given. A pattern must
+        /// match the whole file name, extension included: an application name such as "chrom?"
+        /// becomes "**\chrom?.exe", and an exclusion, which matches part of a name, becomes
+        /// "**\*proxy*" for "*proxy". A name that already ends in '*' or has an extension is kept.
+        /// </summary>
+        private static string SuggestedPatternForName(string name, bool isApplicationMatch)
+        {
+            if (!isApplicationMatch)
+                return "**\\*" + name.Trim('*') + "*";
+            return name.EndsWith("*", StringComparison.Ordinal) || name.IndexOf('.') >= 0
+                ? "**\\" + name
+                : "**\\" + name + ".exe";
         }
 
         /// <summary>

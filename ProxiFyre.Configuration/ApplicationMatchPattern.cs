@@ -230,49 +230,46 @@ namespace ProxiFyre.Configuration
         }
 
         /// <summary>
+        /// Program paths on several drives and at several depths. A pattern that matches all of
+        /// them, with a file-name segment that matches any name, matches every program on every
+        /// drive letter.
+        /// </summary>
+        private static readonly string[] SampleProgramPaths =
+        {
+            @"C:\F",
+            @"M:\x\F",
+            @"D:\Program Files\Vendor\F",
+            @"Z:\Users\Name\AppData\Local\Programs\Tool 1.0\bin\F"
+        };
+
+        /// <summary>
         /// True when a path pattern can match an executable on every drive letter, at any depth,
-        /// such as "**\*", "?:\**", or "*:\**\*". Shares are covered only by a head that also
-        /// matches the empty first segment of a UNC path ("**" or "*"): "?:\**" and "*:\**" do not
-        /// match "\\server\share\x.exe". Used for shadowing warnings, which assume programs run
-        /// from a drive letter. "C:\**" depends on the drive, and "*:\*" matches only programs
-        /// directly in a drive root, so neither counts.
+        /// such as "**\*", "?:\**", "**\?:\**", or "?:\*\**". It is decided by matching sample program
+        /// paths, so leading "**" segments are judged by what they really match: "**\?:\*", like
+        /// "*:\*", matches only programs directly in a drive root and does not count, and neither
+        /// does "C:\**", which depends on the drive. Shares are not considered ("?:\**" does not
+        /// match "\\server\share\x.exe"); the shadowing warnings that use this assume programs run
+        /// from a drive letter.
         /// </summary>
         public static bool CoversAnyLocation(string pattern)
         {
             var segments = SplitSegments(Normalize(pattern));
-            if (segments.Length == 0)
-                return false;
-
-            // Leading "**" segments can absorb anything before the head ("**\?:\**").
-            var start = 0;
-            while (start < segments.Length - 1 && segments[start] == Globstar)
-                start++;
-            var hasGlobstar = start > 0 || segments[start] == Globstar;
-
-            // The head stands for the drive or share, unless it is also the file name.
-            if (start == segments.Length - 1
-                    ? !IsAnyFolderSegment(segments[start])
-                    : !IsUniversalLocationHead(segments[start]))
-                return false;
-
-            // Every folder after the head must be "**", and so must one segment at least, so that
-            // any depth is reached; the last segment may be any run of '*' (the file name).
-            for (var index = start + 1; index < segments.Length; index++)
+            if (segments.Length == 0 || !IsAnyFolderSegment(segments[segments.Length - 1]))
+                return false; // the file name must be able to be anything
+            foreach (var path in SampleProgramPaths)
             {
-                var segment = segments[index];
-                if (segment == Globstar)
-                    hasGlobstar = true;
-                else if (index < segments.Length - 1 || !IsAnyFolderSegment(segment))
+                if (!IsMatch(pattern, path))
                     return false;
             }
 
-            return hasGlobstar;
+            return true;
         }
 
         /// <summary>
         /// True when the folders of a path pattern, everything before its file-name segment, can
-        /// be any folders on any drive letter (see <see cref="CoversAnyLocation"/>): "**\chrome.exe", "?:\**\*.exe", and "?:\**" do, while
-        /// "C:\**\chrome.exe" and "*:\chrome.exe" do not.
+        /// be any folders on any drive letter (see <see cref="CoversAnyLocation"/>):
+        /// "**\chrome.exe", "?:\**\*.exe", and "?:\**" do, while "C:\**\chrome.exe",
+        /// "*:\chrome.exe", and "**\?:\chrome.exe" do not.
         /// </summary>
         public static bool CoversAnyFolder(string pattern)
         {
@@ -288,23 +285,6 @@ namespace ProxiFyre.Configuration
         internal static bool IsAnyFolderSegment(string segment)
         {
             return segment == Globstar || (segment.Length > 0 && segment.Trim('*').Length == 0);
-        }
-
-        private static bool IsUniversalLocationHead(string segment)
-        {
-            // A leading empty segment is UNC-only (for example "\**\*") and does not
-            // match a drive path such as "C:\...".
-            if (IsAnyFolderSegment(segment))
-                return true; // "**", "*", "***", ...
-            // A first segment that can match every drive letter, such as "?:" or "*:".
-            var matchesDrive = 0;
-            for (var letter = 'A'; letter <= 'Z'; letter++)
-            {
-                if (SegmentMatches(segment, letter + ":"))
-                    matchesDrive++;
-            }
-
-            return matchesDrive == 26;
         }
 
         /// <summary>
