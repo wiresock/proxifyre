@@ -327,29 +327,34 @@ namespace ProxiFyre.Configuration
             int? ruleIndex,
             ICollection<ValidationIssue> issues)
         {
-            if (value.IndexOf('/') >= 0 && IsDriveOrRootSubstring(value))
-            {
-                // Before 2.9.0 a '/' entry matched nothing. "C:/" and "/" now match every path on
-                // a drive, or every path, which can silently exclude or proxy far more than before.
-                issues.Add(Warning(
-                    codePrefix + "_SLASH_NORMALIZED_BROAD",
-                    "This entry contains '/', which is now treated as '\\'. Earlier versions matched nothing with it, " +
-                    "but it now matches every program " +
-                    (ApplicationMatchPattern.Normalize(value) == "\\" ? "" : "on that drive ") +
-                    (codePrefix == "APP" ? "and proxies them." : "and keeps them out of the proxy.") +
-                    " Remove the entry unless that is intended.",
-                    path,
-                    ruleIndex));
-            }
-            else if (value.IndexOf('/') >= 0)
+            if (value.IndexOf('/') >= 0)
             {
                 var slashCode = codePrefix == "APP" ? "APP_MATCH_SLASH_NORMALIZED" : "EXCLUSION_SLASH_NORMALIZED";
-                issues.Add(Info(
-                    slashCode,
-                    "This entry contains '/'. '/' is now treated as '\\', so the entry matches paths that use backslashes. " +
-                    "It is kept in the file as typed.",
-                    path,
-                    ruleIndex));
+                var breadth = BreadthOf(value);
+                if (breadth != EntryBreadth.Narrow)
+                {
+                    // Before 2.9.0 a '/' entry matched nothing. "C:/", "/", "C:/**", and "**/*" now
+                    // match every program on a drive, or every program, which can silently exclude or
+                    // proxy far more than before.
+                    issues.Add(Warning(
+                        slashCode + "_BROAD",
+                        "This entry contains '/', which is now treated as '\\'. Earlier versions matched nothing with it, " +
+                        "but it now matches every program " +
+                        (breadth == EntryBreadth.Drive ? "on that drive " : string.Empty) +
+                        (codePrefix == "APP" ? "and proxies them." : "and keeps them out of the proxy.") +
+                        " Remove the entry unless that is intended.",
+                        path,
+                        ruleIndex));
+                }
+                else
+                {
+                    issues.Add(Info(
+                        slashCode,
+                        "This entry contains '/'. '/' is now treated as '\\', so the entry matches paths that use backslashes. " +
+                        "It is kept in the file as typed.",
+                        path,
+                        ruleIndex));
+                }
             }
 
             if (PatternHasSurroundingWhitespace(value))
@@ -436,15 +441,49 @@ namespace ProxiFyre.Configuration
                    ApplicationMatchPattern.HasNonUncEmptySegment(value);
         }
 
+        private enum EntryBreadth
+        {
+            Narrow,
+            Drive,
+            Everything
+        }
+
         /// <summary>
-        /// True when a plain path entry, after '/' becomes '\\', is "\\" or a drive root such as
-        /// "C:\\", so as a substring it occurs in every executable path, or in every one on that drive.
+        /// How much of the file system a (normalized) entry covers. A plain substring "\" or ":\"
+        /// occurs in every executable path (":\" in every drive path), and "C:\" in every one on
+        /// drive C:. A pattern covers everything when it reaches every folder with a file name that
+        /// singles out no application ("**\*", "?:\**", "**\*.exe"), and a drive when it does so
+        /// below a literal drive ("C:\**").
         /// </summary>
-        private static bool IsDriveOrRootSubstring(string value)
+        private static EntryBreadth BreadthOf(string value)
         {
             var normalized = ApplicationMatchPattern.Normalize(value);
-            return normalized == "\\" ||
-                   (normalized.Length == 3 && char.IsLetter(normalized[0]) && normalized[1] == ':' && normalized[2] == '\\');
+            if (ApplicationMatchPattern.IsPathPattern(normalized))
+            {
+                if (ReachesEveryProgram(normalized))
+                    return EntryBreadth.Everything;
+                var segments = ApplicationMatchPattern.SplitSegments(normalized);
+                var head = segments[0];
+                if (head.Length == 2 && char.IsLetter(head[0]) && head[1] == ':')
+                {
+                    segments[0] = "*:";
+                    if (ReachesEveryProgram(string.Join("\\", segments)))
+                        return EntryBreadth.Drive;
+                }
+                return EntryBreadth.Narrow;
+            }
+
+            if (normalized == "\\" || normalized == ":\\")
+                return EntryBreadth.Everything;
+            return normalized.Length == 3 && char.IsLetter(normalized[0]) && normalized[1] == ':' && normalized[2] == '\\'
+                ? EntryBreadth.Drive
+                : EntryBreadth.Narrow;
+        }
+
+        private static bool ReachesEveryProgram(string pattern)
+        {
+            var segments = ApplicationMatchPattern.SplitSegments(pattern);
+            return ApplicationMatchPattern.CoversAnyFolder(pattern) && !NamesAnApplication(segments[segments.Length - 1]);
         }
 
         /// <summary>
@@ -695,6 +734,9 @@ namespace ProxiFyre.Configuration
             {
                 var pathValue = leftIsPath ? left : right;
                 var nameValue = leftIsPath ? right : left;
+                // "\" and ":\" occur in every executable path, so they reach every named application.
+                if (BreadthOf(pathValue) == EntryBreadth.Everything)
+                    return true;
                 var pathTail = GetPathTail(pathValue);
                 return !string.IsNullOrEmpty(pathTail) && NameMatchesOverlap(pathTail, nameValue);
             }
@@ -759,14 +801,14 @@ namespace ProxiFyre.Configuration
                 other = ApplicationMatchPattern.WithoutLongPathPrefix(other);
                 var literalSegments = ApplicationMatchPattern.SplitSegments(other);
 
-                // A plain path is a substring match. An unanchored one can occur anywhere, so it
-                // conservatively overlaps. One that starts with a drive or a share is found only
-                // at the start of a path. If it names an executable ("C:\Games\x.exe") it is
+                // A plain path is a substring match. An unanchored one can occur anywhere, so the
+                // pattern must accept some path containing it. One that starts with a drive or a
+                // share is found only at the start of a path. If it names an executable ("C:\Games\x.exe") it is
                 // treated as that path, so "C:\Games\*.dll" does not overlap it. Otherwise the
                 // pattern must accept some path that begins with it: "C:\Users\john.doe" is a
                 // folder prefix of "C:\Users\john.doe\AppData\x.exe".
                 if (!IsAnchoredLiteralPath(other))
-                    return true;
+                    return PatternAcceptsPathContaining(patternSegments, literalSegments);
                 if (literalSegments[literalSegments.Length - 1].EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                     return ApplicationMatchPattern.IsMatch(pattern, other);
                 return PatternAcceptsPathStartingWith(patternSegments, literalSegments);
@@ -819,6 +861,74 @@ namespace ProxiFyre.Configuration
 
             memo[i, j] = result;
             return result;
+        }
+
+        /// <summary>
+        /// Whether a path pattern matches at least one path that contains the literal
+        /// <paramref name="literal"/> (split at '\'): its first segment ends a path segment, its last
+        /// starts one, and those between are whole segments. "\Steam\" is in no path that
+        /// "C:\Games\*.exe" matches.
+        /// </summary>
+        private static bool PatternAcceptsPathContaining(string[] pattern, string[] literal)
+        {
+            if (literal.Length < 2)
+                return true; // not a path-form substring; nothing to align
+            var memo = new bool?[pattern.Length + 1, literal.Length + 1];
+            return ContainsFrom(pattern, 0, literal, 0, memo);
+        }
+
+        /// <param name="j">0 while the literal has not started; otherwise the index of the
+        /// literal segment that must start the next path segment.</param>
+        private static bool ContainsFrom(string[] pattern, int i, string[] literal, int j, bool?[,] memo)
+        {
+            var cached = memo[i, j];
+            if (cached.HasValue)
+                return cached.Value;
+
+            bool result;
+            if (i == pattern.Length)
+            {
+                result = false; // the literal has not ended within the path
+            }
+            else if (j == 0)
+            {
+                // Either this pattern segment comes before the literal, or the literal starts at
+                // the end of the path segment it matches ("**" can also go on absorbing segments).
+                var isGlobstar = pattern[i] == ApplicationMatchPattern.Globstar;
+                result = ContainsFrom(pattern, i + 1, literal, 0, memo) ||
+                         (isGlobstar
+                             ? ContainsFrom(pattern, i, literal, 1, memo) || ContainsFrom(pattern, i + 1, literal, 1, memo)
+                             : SegmentMatchesEndOf(pattern[i], literal[0]) && ContainsFrom(pattern, i + 1, literal, 1, memo));
+            }
+            else if (pattern[i] == ApplicationMatchPattern.Globstar)
+            {
+                // "**" may absorb the rest of the literal, or end before the next literal segment.
+                result = j == literal.Length - 1 ||
+                         ContainsFrom(pattern, i + 1, literal, j, memo) ||
+                         ContainsFrom(pattern, i, literal, j + 1, memo);
+            }
+            else if (j == literal.Length - 1)
+            {
+                result = SegmentMatchesStartOf(pattern[i], literal[j]);
+            }
+            else
+            {
+                result = ApplicationMatchPattern.SegmentMatches(pattern[i], literal[j]) &&
+                         ContainsFrom(pattern, i + 1, literal, j + 1, memo);
+            }
+
+            memo[i, j] = result;
+            return result;
+        }
+
+        /// <summary>
+        /// Whether a pattern segment matches some segment that ends with <paramref name="text"/>.
+        /// </summary>
+        private static bool SegmentMatchesEndOf(string pattern, string text)
+        {
+            var reversedPattern = new string(pattern.Reverse().ToArray());
+            var reversedText = new string(text.Reverse().ToArray());
+            return SegmentMatchesStartOf(reversedPattern, reversedText);
         }
 
         /// <summary>

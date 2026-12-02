@@ -168,6 +168,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Apps\firefox.exe", "firefox.exe")]
         [TestCase("firefox", @"C:\Apps\firefox.exe")]
         [TestCase(@"C:\Apps\firefox", "firefox.exe")]
+        [TestCase(@"\", "chrome")]
+        [TestCase(@":\", "chrome")]
         public void FullPathAndExecutableNameOverlapsAreReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -189,6 +191,9 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Program Files\Foo\**", @"C:\Prog")]
         [TestCase(@"C:/Apps/firefox.exe", @"C:\Apps\firefox.exe")]
         [TestCase(@"C:\Apps\*\app.exe", @"\Apps\")]
+        [TestCase(@"C:\Games\**\*.exe", @"\bin\x")]
+        [TestCase(@"C:\Games\**", @"Games\Sub\")]
+        [TestCase(@"\Steam\", @"**\steam.exe")]
         [TestCase(@"C:\Users\john.doe", @"C:\Users\*\AppData\**")]
         [TestCase(@"C:\Users\*\AppData\**", @"C:\Users\john.doe")]
         [TestCase(@"C:\Games\*.exe", @"C:\Games\x.exe")]
@@ -222,6 +227,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Games\*.dll", @"C:\Games\x.exe")]
         [TestCase(@"C:\Users\*\AppData\**", @"C:\Users\john.doe\Desktop")]
         [TestCase(@"\\?\UNC\server\share\", @"\\server\share\x.exe")]
+        [TestCase(@"C:\Games\*.exe", @"\Steam\")]
+        [TestCase(@"Games\", @"D:\Other\*.exe")]
         public void DisjointPathPatternsAreNotReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -492,6 +499,11 @@ namespace ProxiFyre.Tests
 
         [TestCase("C:/")]
         [TestCase("/")]
+        [TestCase(":/")]
+        [TestCase("C:/**")]
+        [TestCase("?:/**")]
+        [TestCase("**/*")]
+        [TestCase("**/*.exe")]
         public void SlashEntriesThatBecomeADriveOrEveryPathAreWarnings(string value)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -499,7 +511,7 @@ namespace ProxiFyre.Tests
             configuration.Excludes = new List<string> { value };
             var result = _validator.Validate(configuration);
 
-            HasIssue(result, "APP_SLASH_NORMALIZED_BROAD", ValidationSeverity.Warning);
+            HasIssue(result, "APP_MATCH_SLASH_NORMALIZED_BROAD", ValidationSeverity.Warning);
             HasIssue(result, "EXCLUSION_SLASH_NORMALIZED_BROAD", ValidationSeverity.Warning);
             Assert.That(result.Issues.Any(issue => issue.Code == "APP_MATCH_SLASH_NORMALIZED" ||
                                                    issue.Code == "EXCLUSION_SLASH_NORMALIZED"), Is.False);
@@ -508,6 +520,8 @@ namespace ProxiFyre.Tests
         [TestCase("//")]
         [TestCase("C://")]
         [TestCase("C:/Tools/")]
+        [TestCase("C:/Games/**")]
+        [TestCase("**/chrome.exe")]
         public void NarrowerSlashEntriesStayInformation(string value)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -532,6 +546,14 @@ namespace ProxiFyre.Tests
             HasIssue(result, "APP_PATH_LEADING_WHITESPACE", ValidationSeverity.Warning);
             HasIssue(result, "EXCLUSION_PATH_LEADING_WHITESPACE", ValidationSeverity.Warning);
             NoIssueWithPrefix(result, "APP_MATCH_SHADOWED");
+        }
+
+        [Test]
+        public void SeverityValuesKeepTheirNumbersAndDefault()
+        {
+            Assert.That((int)ValidationSeverity.Warning, Is.EqualTo(0));
+            Assert.That((int)ValidationSeverity.Error, Is.EqualTo(1));
+            Assert.That(default(ValidationSeverity), Is.EqualTo(ValidationSeverity.Warning));
         }
 
         [Test]
