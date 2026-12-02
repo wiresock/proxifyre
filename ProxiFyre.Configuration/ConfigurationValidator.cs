@@ -462,11 +462,15 @@ namespace ProxiFyre.Configuration
             {
                 if (ReachesEveryProgram(normalized))
                     return EntryBreadth.Everything;
+                // A literal drive ("C:", or after leading "**" segments) in place of any drive.
                 var segments = ApplicationMatchPattern.SplitSegments(normalized);
-                var head = segments[0];
+                var headIndex = 0;
+                while (headIndex < segments.Length - 1 && segments[headIndex] == ApplicationMatchPattern.Globstar)
+                    headIndex++;
+                var head = segments[headIndex];
                 if (head.Length == 2 && char.IsLetter(head[0]) && head[1] == ':')
                 {
-                    segments[0] = "*:";
+                    segments[headIndex] = "*:";
                     if (ReachesEveryProgram(string.Join("\\", segments)))
                         return EntryBreadth.Drive;
                 }
@@ -774,15 +778,18 @@ namespace ProxiFyre.Configuration
         }
 
         /// <summary>
-        /// True when a file-name segment has letters or digits of its own, apart from wildcards
-        /// and an ".exe" extension, so it singles out an application ("chrome*.exe" does,
-        /// "*.exe" and "*" do not).
+        /// Executable file names with nothing in common but ".exe". A file-name segment that
+        /// matches all of them ("*", "*.exe", "*.ex?", "*e") matches nearly every program.
+        /// </summary>
+        private static readonly string[] UnrelatedExecutableNames = { "zz.exe", "Program_Name-1 x.exe", "A.EXE" };
+
+        /// <summary>
+        /// True when a file-name segment singles out an application ("chrome*.exe", "?.exe"):
+        /// it does not match every one of a few unrelated executable names.
         /// </summary>
         private static bool NamesAnApplication(string segment)
         {
-            if (segment.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                segment = segment.Substring(0, segment.Length - 4);
-            return segment.Any(char.IsLetterOrDigit);
+            return !UnrelatedExecutableNames.All(name => ApplicationMatchPattern.SegmentMatches(segment, name));
         }
 
         /// <summary>

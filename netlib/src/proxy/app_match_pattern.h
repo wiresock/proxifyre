@@ -290,14 +290,28 @@ namespace proxy
     }
 
     /**
+     * @brief True when a pattern starts with a "\\?" or "\\." namespace segment ("\\?\C:\..." or
+     *        "\\.\C:\..."). Paths are matched without such a prefix, so the pattern never matches,
+     *        and the validator reports it as not anchored. Without this rule the '?' would match
+     *        a one-character server name.
+     */
+    [[nodiscard]] constexpr bool has_namespace_prefix(const std::wstring_view pattern) noexcept
+    {
+        return pattern.size() >= 3 && pattern[0] == L'\\' && pattern[1] == L'\\' &&
+            (pattern[2] == L'?' || pattern[2] == L'.') && (pattern.size() == 3 || pattern[3] == L'\\');
+    }
+
+    /**
      * @brief Matches a normalized, upper-cased path pattern against an upper-cased executable
      *        path (see the rules at the top of this header).
      *
      * A "\\?\" path prefix is ignored, and a "\\?\UNC\server\..." path is matched as
-     * "\\server\...".
+     * "\\server\...". A pattern with a namespace prefix never matches (has_namespace_prefix()).
      */
     [[nodiscard]] constexpr bool match_path_pattern(const std::wstring_view pattern, std::wstring_view path) noexcept
     {
+        if (has_namespace_prefix(pattern))
+            return false;
         constexpr std::wstring_view unc_prefix = L"\\\\?\\UNC";
         constexpr std::wstring_view win32_prefix = L"\\\\?\\";
         if (path.starts_with(unc_prefix) && path.size() > unc_prefix.size() && path[unc_prefix.size()] == L'\\')

@@ -71,6 +71,16 @@ namespace ProxiFyre.Configuration
             return value.Substring(LongPathPrefixLength(value));
         }
 
+        /// <summary>
+        /// True when a pattern starts with a "\\?" or "\\." namespace segment ("\\?\C:\..." or
+        /// "\\.\C:\..."). Such a pattern never matches, in the engine (has_namespace_prefix) and here.
+        /// </summary>
+        private static bool HasNamespacePrefix(string[] segments)
+        {
+            return segments.Length >= 3 && segments[0].Length == 0 && segments[1].Length == 0 &&
+                   (segments[2] == "?" || segments[2] == ".");
+        }
+
         internal static int LongPathPrefixLength(string value)
         {
             return value.StartsWith(@"\\?\", StringComparison.Ordinal) ? 4 : 0;
@@ -96,8 +106,7 @@ namespace ProxiFyre.Configuration
             var segments = SplitSegments(Normalize(pattern));
             if (segments.Length == 0)
                 return false;
-            if (segments.Length >= 3 && segments[0].Length == 0 && segments[1].Length == 0 &&
-                (segments[2] == "?" || segments[2] == "."))
+            if (HasNamespacePrefix(segments))
                 return false; // a Win32 or device namespace prefix, not a share
             // A leading "\\" is a UNC share. A single leading "\" also matches a UNC path when
             // the rest can stand for the share ("\**\x.exe" matches "\\server\share\x.exe").
@@ -127,6 +136,8 @@ namespace ProxiFyre.Configuration
                 return false; // a service owner has no path
 
             var patternSegments = SplitSegments(Upper(Normalize(pattern)));
+            if (HasNamespacePrefix(patternSegments))
+                return false; // as in the engine: paths are matched without such a prefix
             var pathSegments = SplitSegments(Upper(normalizedPath));
             var memo = new bool?[patternSegments.Length + 1, pathSegments.Length + 1];
             return MatchFrom(patternSegments, 0, pathSegments, 0, memo);
@@ -232,13 +243,21 @@ namespace ProxiFyre.Configuration
             if (segments.Length == 0)
                 return false;
 
-            if (!IsUniversalLocationHead(segments[0]))
+            // Leading "**" segments can absorb anything before the head ("**\?:\**").
+            var start = 0;
+            while (start < segments.Length - 1 && segments[start] == Globstar)
+                start++;
+            var hasGlobstar = start > 0 || segments[start] == Globstar;
+
+            // The head stands for the drive or share, unless it is also the file name.
+            if (start == segments.Length - 1
+                    ? !IsAnyFolderSegment(segments[start])
+                    : !IsUniversalLocationHead(segments[start]))
                 return false;
 
             // Every folder after the head must be "**", and so must one segment at least, so that
             // any depth is reached; the last segment may be any run of '*' (the file name).
-            var hasGlobstar = segments[0] == Globstar;
-            for (var index = 1; index < segments.Length; index++)
+            for (var index = start + 1; index < segments.Length; index++)
             {
                 var segment = segments[index];
                 if (segment == Globstar)

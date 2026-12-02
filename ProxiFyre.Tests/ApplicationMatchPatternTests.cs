@@ -88,6 +88,10 @@ namespace ProxiFyre.Tests
         [TestCase(@"c:/игры/**", @"C:\Игры\Sub\x.exe", true)]
         [TestCase(@"C:\Straße\Stra?e.exe", @"c:\straße\straße.exe", true)]
         [TestCase(@"C:\Strasse\**", @"C:\Straße\x.exe", false)]
+        [TestCase(@"\\?\**", @"\\X\share\a.exe", false)]
+        [TestCase(@"\\?\*\**", @"\\A\B\A", false)]
+        [TestCase(@"\\.\**", @"\\.\share\a.exe", false)]
+        [TestCase(@"\\??\**", @"\\XY\share\a.exe", true)]
         public void MatchesTheWholeExecutablePathLikeTheEngine(string pattern, string path, bool expected)
         {
             Assert.That(ApplicationMatchPattern.IsMatch(pattern, path), Is.EqualTo(expected));
@@ -157,6 +161,10 @@ namespace ProxiFyre.Tests
         [TestCase(@"*:\*", false)]
         [TestCase(@"*\*", false)]
         [TestCase(@"?:\*\**", false)]
+        [TestCase(@"**\?:\**", true)]
+        [TestCase(@"**\**\*", true)]
+        [TestCase(@"**\C:\**", false)]
+        [TestCase(@"**\?:", false)]
         public void UniversalLocationPatternsAreDetected(string pattern, bool expected)
         {
             Assert.That(ApplicationMatchPattern.CoversAnyLocation(pattern), Is.EqualTo(expected));
