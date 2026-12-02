@@ -445,6 +445,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"*:\**\*")]
         [TestCase(@"**\*.exe")]
         [TestCase(@"C:\Games\chrome*.exe")]
+        [TestCase(@"**\?:\**")]
+        [TestCase(@"**\*.ex?")]
         public void BroadOrNamingPatternsShadowNameEntries(string earlier)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -462,6 +464,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"*\*")]
         [TestCase(@"C:\Games\*.exe")]
         [TestCase(@"C:\**\*")]
+        [TestCase(@"C:\Games\*.ex?")]
+        [TestCase(@"C:\Games\*e")]
         public void PatternsLimitedToSomeLocationsDoNotShadowNameEntries(string earlier)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -504,6 +508,11 @@ namespace ProxiFyre.Tests
         [TestCase("?:/**")]
         [TestCase("**/*")]
         [TestCase("**/*.exe")]
+        [TestCase("**/*.ex?")]
+        [TestCase("**/*.e*")]
+        [TestCase("**/?:/**")]
+        [TestCase("**/C:/**")]
+        [TestCase("C:/**/*.ex?")]
         public void SlashEntriesThatBecomeADriveOrEveryPathAreWarnings(string value)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -522,6 +531,7 @@ namespace ProxiFyre.Tests
         [TestCase("C:/Tools/")]
         [TestCase("C:/Games/**")]
         [TestCase("**/chrome.exe")]
+        [TestCase("**/?.exe")]
         public void NarrowerSlashEntriesStayInformation(string value)
         {
             var configuration = TestModels.ValidConfiguration();

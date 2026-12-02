@@ -71,6 +71,11 @@ namespace
         EXPECT_FALSE(is_path_match_pattern(L"\\\\?\\C:\\LONGDIR\\"));
         EXPECT_TRUE(is_path_match_pattern(L"\\\\?\\C:\\GAMES\\**"));
         EXPECT_TRUE(is_path_match_pattern(L"\\\\?\\C:\\GAME?\\A.EXE"));
+        // A pattern written with a namespace prefix never matches; its '?' is not a wildcard.
+        EXPECT_FALSE(proxy::match_path_pattern(L"\\\\?\\**", L"\\\\X\\SHARE\\A.EXE"));
+        EXPECT_FALSE(proxy::match_path_pattern(L"\\\\?\\*\\**", L"\\\\A\\B\\A"));
+        EXPECT_FALSE(proxy::match_path_pattern(L"\\\\.\\**", L"\\\\.\\SHARE\\A.EXE"));
+        EXPECT_TRUE(proxy::match_path_pattern(L"\\\\??\\**", L"\\\\XY\\SHARE\\A.EXE"));
         EXPECT_TRUE(is_path_match_entry(L"C:\\GAMES"));
         EXPECT_FALSE(is_path_match_entry(L"CHROME.EXE"));
     }
@@ -247,6 +252,10 @@ namespace
         EXPECT_TRUE(proxy::match_path_pattern(fold(L"C:\\Straße\\Stra?e.exe"), fold(L"c:\\straße\\straße.exe")));
         EXPECT_FALSE(proxy::match_path_pattern(fold(L"C:\\Strasse\\**"), fold(L"C:\\Straße\\x.exe")));
         EXPECT_EQ(fold(L"\u01DD"), std::wstring(L"\u018E"));
+        // The generated table covers the whole BMP, like .NET ToUpperInvariant.
+        EXPECT_EQ(fold(L"\u0253\u0561\u1EA1\u03F2\uFF41\u1F80\u017F"),
+            std::wstring(L"\u0181\u0531\u1EA0\u03F9\uFF21\u1F88S"));
+        EXPECT_EQ(fold(L"\u0131"), std::wstring(L"\u0131")) << ".NET leaves dotless i unchanged";
     }
 
     TEST(AppMatchPatternTest, EmptySegmentsAreLiteral)
@@ -324,6 +333,14 @@ namespace
         return j < path.size() && reference_segment(pattern[i], 0, path[j], 0) && reference_match(pattern, i + 1, path, j + 1);
     }
 
+    // A pattern whose first segments are "", "", and "?" or "." is written with a "\\?\" or "\\.\"
+    // namespace prefix and never matches.
+    bool reference_namespace_prefixed(const std::vector<std::wstring>& pattern)
+    {
+        return pattern.size() >= 3 && pattern[0].empty() && pattern[1].empty() &&
+            (pattern[2] == L"?" || pattern[2] == L".");
+    }
+
     TEST(AppMatchPatternTest, AgreesWithAReferenceMatcherOnEverySmallCaseWithAndWithoutPrefixes)
     {
         const std::vector<std::wstring> pattern_segments{ L"A", L"B", L"*", L"?", L"**", L"***", L"A*", L"A**", L"*B", L"" };
@@ -372,6 +389,7 @@ namespace
                 {
                     const auto seen = path_seen_by_matcher(candidate);
                     const bool expected = is_path_match_entry(seen) &&
+                        !reference_namespace_prefixed(pattern_split) &&
                         reference_match(pattern_split, 0, split_segments(seen), 0);
                     ++compared;
                     if (match_path_pattern(pattern, candidate) != expected && ++mismatches <= 20)
@@ -419,7 +437,9 @@ namespace
         {
             const std::wstring pattern = random_value(pattern_segments, 8);
             const std::wstring path = random_value(path_segments, 9);
-            const bool expected = reference_match(split_segments(pattern), 0, split_segments(path), 0);
+            const auto pattern_split = split_segments(pattern);
+            const bool expected = !reference_namespace_prefixed(pattern_split) &&
+                reference_match(pattern_split, 0, split_segments(path), 0);
             matched += expected ? 1 : 0;
             if (match_path_pattern(pattern, path) != expected && ++mismatches <= 20)
             {
