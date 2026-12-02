@@ -59,31 +59,42 @@ namespace ProxiFyre.Configuration
         }
 
         /// <summary>
-        /// Returns a plain path without a leading "\\?\" prefix, and "\\?\UNC\server" as
-        /// "\\server", the form the engine matches path patterns against.
+        /// Returns a plain path without a leading "\\?\" or "\??\" prefix, and "\\?\UNC\server" or
+        /// "\??\UNC\server" as "\\server", the form the engine matches path patterns against.
         /// </summary>
         public static string WithoutLongPathPrefix(string value)
         {
             if (value == null)
                 return null;
-            if (value.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
-                return @"\\" + value.Substring(8);
-            return value.Substring(LongPathPrefixLength(value));
+            var prefix = LongPathPrefixLength(value);
+            if (prefix != 0 && value.Length > prefix + 3 &&
+                string.Compare(value, prefix, "UNC\\", 0, 4, StringComparison.OrdinalIgnoreCase) == 0)
+                return @"\\" + value.Substring(prefix + 4);
+            return value.Substring(prefix);
         }
 
         /// <summary>
-        /// True when a pattern starts with a "\\?" or "\\." namespace segment ("\\?\C:\..." or
-        /// "\\.\C:\..."). Such a pattern never matches, in the engine (has_namespace_prefix) and here.
+        /// True when a pattern starts with a "\\?", "\\.", or "\??" namespace segment ("\\?\C:\...",
+        /// "\\.\C:\...", "\??\C:\..."). Such a pattern never matches, in the engine
+        /// (has_namespace_prefix) and here.
         /// </summary>
         private static bool HasNamespacePrefix(string[] segments)
         {
-            return segments.Length >= 3 && segments[0].Length == 0 && segments[1].Length == 0 &&
-                   (segments[2] == "?" || segments[2] == ".");
+            return (segments.Length >= 3 && segments[0].Length == 0 && segments[1].Length == 0 &&
+                    (segments[2] == "?" || segments[2] == ".")) ||
+                   (segments.Length >= 2 && segments[0].Length == 0 && segments[1] == "??");
         }
 
+        /// <summary>
+        /// Length of a leading Win32 "\\?\" or NT "\??\" prefix, or 0. Its '?' characters are part
+        /// of the prefix, not wildcards.
+        /// </summary>
         internal static int LongPathPrefixLength(string value)
         {
-            return value.StartsWith(@"\\?\", StringComparison.Ordinal) ? 4 : 0;
+            return value.StartsWith(@"\\?\", StringComparison.Ordinal) ||
+                   value.StartsWith(@"\??\", StringComparison.Ordinal)
+                ? 4
+                : 0;
         }
 
         /// <summary>
@@ -138,6 +149,13 @@ namespace ProxiFyre.Configuration
             var patternSegments = SplitSegments(Upper(Normalize(pattern)));
             if (HasNamespacePrefix(patternSegments))
                 return false; // as in the engine: paths are matched without such a prefix
+            if (patternSegments[patternSegments.Length - 1] == Globstar)
+            {
+                // A final "**" matches one or more segments, as in the engine: "C:\Games\**" is
+                // everything beneath C:\Games, not C:\Games itself, so it reads as "C:\Games\**\*".
+                Array.Resize(ref patternSegments, patternSegments.Length + 1);
+                patternSegments[patternSegments.Length - 1] = "*";
+            }
             var pathSegments = SplitSegments(Upper(normalizedPath));
             var memo = new bool?[patternSegments.Length + 1, pathSegments.Length + 1];
             return MatchFrom(patternSegments, 0, pathSegments, 0, memo);
@@ -244,7 +262,7 @@ namespace ProxiFyre.Configuration
 
         /// <summary>
         /// True when a path pattern can match an executable on every drive letter, at any depth,
-        /// such as "**\*", "?:\**", "**\?:\**", or "?:\*\**". It is decided by matching sample program
+        /// such as "**\*", "?:\**", or "**\?:\**". It is decided by matching sample program
         /// paths, so leading "**" segments are judged by what they really match: "**\?:\*", like
         /// "*:\*", matches only programs directly in a drive root and does not count, and neither
         /// does "C:\**", which depends on the drive. Shares are not considered ("?:\**" does not

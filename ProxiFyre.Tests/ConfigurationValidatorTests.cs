@@ -284,6 +284,23 @@ namespace ProxiFyre.Tests
             StringAssert.Contains("Use " + exclusionAdvice + " ", exclusionIssue.Message);
         }
 
+        [TestCase("*")]
+        [TestCase("**")]
+        public void WildcardOnlyNamesGetNoPatternThatMatchesEverything(string value)
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { value };
+            var appIssue = _validator.ValidateRule(rule).Issues.Single(issue => issue.Code == "APP_NAME_WILDCARD_UNSUPPORTED");
+            StringAssert.DoesNotContain("**\\", appIssue.Message);
+            StringAssert.Contains("empty string", appIssue.Message);
+
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { value };
+            var exclusionIssue = _validator.Validate(configuration).Issues.Single(issue => issue.Code == "EXCLUSION_NAME_WILDCARD_UNSUPPORTED");
+            StringAssert.DoesNotContain("**\\", exclusionIssue.Message);
+            StringAssert.DoesNotContain("Use ", exclusionIssue.Message);
+        }
+
         private static string SampleFileFor(string value)
         {
             switch (value)

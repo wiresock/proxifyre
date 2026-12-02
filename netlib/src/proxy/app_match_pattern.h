@@ -10,14 +10,16 @@
 // Rules:
 //   - Every entry is normalized once, when it is configured: '/' becomes '\'.
 //   - A PATH PATTERN is an entry containing '\' and at least one '*' or '?' (not counting the
-//     '?' of a leading "\\?\" prefix). Neither character can occur in a Windows file name, so
+//     '?' of a leading "\\?\" or "\??\" prefix). Neither character can occur in a Windows file name, so
 //     no such entry matched anything before patterns were supported. A pattern is matched
 //     against the WHOLE executable path (anchored at both ends):
 //       '?'  matches one character other than '\';
 //       '*'  matches zero or more characters within one path segment;
 //       '**' as a whole segment matches zero or more whole segments, so "C:\Games\**" matches
 //            every executable beneath C:\Games (but not C:\GamesOld\a.exe), and a leading
-//            "**\" matches on any drive or share. Inside a segment "**" behaves like '*'.
+//            "**\" matches on any drive or share. At the end of a pattern it matches one or more
+//            segments, so "C:\Games\**" does not match a file whose path is "C:\Games" itself.
+//            Inside a segment "**" behaves like '*'.
 //   - Every other entry keeps its established meaning (anchored file name, path substring, or
 //     the "" catch-all); process_routing_policy.h applies those.
 // Both sides are expected to be upper-cased already. An owner whose "path" contains no '\' (a
@@ -47,17 +49,18 @@ namespace proxy
         return entry.find(L'\\') != std::wstring_view::npos;
     }
 
-    /// Length of a leading "\\?\" Win32 long-path prefix (which also starts "\\?\UNC\"), or 0.
+    /// Length of a leading Win32 long-path prefix "\\?\" or NT prefix "\??\" (either may continue
+    /// "UNC\"), or 0. Its '?' characters are part of the prefix, not wildcards.
     [[nodiscard]] constexpr std::size_t long_path_prefix_length(const std::wstring_view entry) noexcept
     {
-        return entry.starts_with(L"\\\\?\\") ? 4 : 0;
+        return entry.starts_with(L"\\\\?\\") || entry.starts_with(L"\\??\\") ? 4 : 0;
     }
 
     /**
      * @brief True when a (normalized) entry is a path pattern: path-form with a '*' or '?'
-     *        wildcard. The '?' of a leading "\\?\" prefix is part of the prefix, not a wildcard,
-     *        so an entry such as "\\?\UNC\SERVER\SHARE\" keeps matching as a substring, as it
-     *        did before patterns were supported.
+     *        wildcard. The '?' of a leading "\\?\" or "\??\" prefix is part of the prefix, not a
+     *        wildcard, so an entry such as "\\?\UNC\SERVER\SHARE\" keeps matching as a substring,
+     *        as it did before patterns were supported.
      */
     [[nodiscard]] constexpr bool is_path_match_pattern(const std::wstring_view entry) noexcept
     {
@@ -233,7 +236,9 @@ namespace proxy
                 suffix_start = start;
             }
 
-            // Every middle block goes at its leftmost position before the last block.
+            // Every middle block goes at its leftmost position before the last block. Leftmost
+            // placement also leaves the most path for a final "**", which must match at least one
+            // segment ("C:\Games\**" is everything beneath C:\Games, not C:\Games itself).
             std::size_t globstar = first_globstar;
             while (globstar != last_globstar)
             {
@@ -263,7 +268,7 @@ namespace proxy
                     return false;
             }
 
-            return true;
+            return suffix_start != npos || position != npos;
         }
 
         /**
@@ -290,34 +295,38 @@ namespace proxy
     }
 
     /**
-     * @brief True when a pattern starts with a "\\?" or "\\." namespace segment ("\\?\C:\..." or
-     *        "\\.\C:\..."). Paths are matched without such a prefix, so the pattern never matches,
-     *        and the validator reports it as not anchored. Without this rule the '?' would match
-     *        a one-character server name.
+     * @brief True when a pattern starts with a "\\?", "\\.", or "\??" namespace segment
+     *        ("\\?\C:\...", "\\.\C:\...", "\??\C:\..."). Paths are matched without such a prefix,
+     *        so the pattern never matches, and the validator reports it as not anchored. Without
+     *        this rule the '?' would match a one-character server name.
      */
     [[nodiscard]] constexpr bool has_namespace_prefix(const std::wstring_view pattern) noexcept
     {
-        return pattern.size() >= 3 && pattern[0] == L'\\' && pattern[1] == L'\\' &&
-            (pattern[2] == L'?' || pattern[2] == L'.') && (pattern.size() == 3 || pattern[3] == L'\\');
+        if (pattern.size() < 3 || pattern[0] != L'\\' || (pattern.size() > 3 && pattern[3] != L'\\'))
+            return false;
+        return (pattern[1] == L'\\' && (pattern[2] == L'?' || pattern[2] == L'.')) ||
+            (pattern[1] == L'?' && pattern[2] == L'?');
     }
 
     /**
      * @brief Matches a normalized, upper-cased path pattern against an upper-cased executable
      *        path (see the rules at the top of this header).
      *
-     * A "\\?\" path prefix is ignored, and a "\\?\UNC\server\..." path is matched as
-     * "\\server\...". A pattern with a namespace prefix never matches (has_namespace_prefix()).
+     * A "\\?\" (Win32) or "\??\" (NT) path prefix is ignored, and a "\\?\UNC\server\..." or
+     * "\??\UNC\server\..." path is matched as "\\server\...". A pattern with a namespace prefix
+     * never matches (has_namespace_prefix()).
      */
     [[nodiscard]] constexpr bool match_path_pattern(const std::wstring_view pattern, std::wstring_view path) noexcept
     {
         if (has_namespace_prefix(pattern))
             return false;
-        constexpr std::wstring_view unc_prefix = L"\\\\?\\UNC";
-        constexpr std::wstring_view win32_prefix = L"\\\\?\\";
-        if (path.starts_with(unc_prefix) && path.size() > unc_prefix.size() && path[unc_prefix.size()] == L'\\')
-            return app_match_detail::match_unc_rest(pattern, path.substr(unc_prefix.size()));
-        if (path.starts_with(win32_prefix))
-            path.remove_prefix(win32_prefix.size());
+        if (const std::size_t prefix = long_path_prefix_length(path); prefix != 0)
+        {
+            path.remove_prefix(prefix);
+            constexpr std::wstring_view unc = L"UNC";
+            if (path.starts_with(unc) && path.size() > unc.size() && path[unc.size()] == L'\\')
+                return app_match_detail::match_unc_rest(pattern, path.substr(unc.size()));
+        }
         return app_match_detail::match_unprefixed(pattern, path);
     }
 }
