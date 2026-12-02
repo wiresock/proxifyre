@@ -271,12 +271,27 @@ namespace ProxiFyre.Configuration
         /// </summary>
         public static bool CoversAnyLocation(string pattern)
         {
+            return CoversSampleLocations(pattern, 0);
+        }
+
+        /// <summary>
+        /// Like <see cref="CoversAnyLocation"/>, but a program directly in a drive root
+        /// ("C:\x.exe") need not match: "?:\*\**" covers every program in a folder on every drive.
+        /// Used only to judge how broad an entry is, never to decide that one entry shadows another.
+        /// </summary>
+        internal static bool CoversAnyLocationBelowDriveRoot(string pattern)
+        {
+            return CoversSampleLocations(pattern, 1);
+        }
+
+        private static bool CoversSampleLocations(string pattern, int firstSample)
+        {
             var segments = SplitSegments(Normalize(pattern));
             if (segments.Length == 0 || !IsAnyFolderSegment(segments[segments.Length - 1]))
                 return false; // the file name must be able to be anything
-            foreach (var path in SampleProgramPaths)
+            for (var index = firstSample; index < SampleProgramPaths.Length; index++)
             {
-                if (!IsMatch(pattern, path))
+                if (!IsMatch(pattern, SampleProgramPaths[index]))
                     return false;
             }
 
@@ -291,13 +306,27 @@ namespace ProxiFyre.Configuration
         /// </summary>
         public static bool CoversAnyFolder(string pattern)
         {
+            return CoversFolders(pattern, CoversAnyLocation);
+        }
+
+        /// <summary>
+        /// Like <see cref="CoversAnyFolder"/>, but the folders need not include a drive root
+        /// (see <see cref="CoversAnyLocationBelowDriveRoot"/>).
+        /// </summary>
+        internal static bool CoversAnyFolderBelowDriveRoot(string pattern)
+        {
+            return CoversFolders(pattern, CoversAnyLocationBelowDriveRoot);
+        }
+
+        private static bool CoversFolders(string pattern, Func<string, bool> coversLocations)
+        {
             var segments = SplitSegments(Normalize(pattern));
             if (segments.Length < 2)
                 return false;
             if (segments[segments.Length - 1] == Globstar)
-                return CoversAnyLocation(pattern); // "?:\**" reaches every folder itself
+                return coversLocations(pattern); // "?:\**" reaches every folder itself
             segments[segments.Length - 1] = "*";
-            return CoversAnyLocation(string.Join("\\", segments));
+            return coversLocations(string.Join("\\", segments));
         }
 
         internal static bool IsAnyFolderSegment(string segment)

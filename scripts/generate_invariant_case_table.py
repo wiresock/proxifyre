@@ -6,7 +6,12 @@ Usage: generate_invariant_case_table.py [path/to/UnicodeData.txt]
 Reads the Unicode simple uppercase mapping (field 12 of UnicodeData.txt) for the Basic
 Multilingual Plane and prints it as runs of {first, last, delta, stride}: every
 stride-th code point from first to last uppercases by adding delta. U+0131 (dotless i)
-is left out because .NET ToUpperInvariant, which the validator uses, does not map it.
+is left out because the invariant culture does not map it.
+
+The engine uses this table only off Windows or when LCMapStringEx fails; on Windows it
+uses the same NLS casing as the validator (see the comment in invariant_case.h). The
+result agrees with .NET 8 char.ToUpperInvariant on all of the BMP; the Windows NLS
+table may lag behind the Unicode version of UnicodeData.txt for recently added letters.
 """
 import bisect
 import sys
