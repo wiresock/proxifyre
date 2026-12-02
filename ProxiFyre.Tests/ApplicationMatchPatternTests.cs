@@ -28,6 +28,7 @@ namespace ProxiFyre.Tests
         [TestCase("//?/C:/LongDir/", false)]
         [TestCase(@"\\?\C:\Games\**", true)]
         [TestCase(@"\\?\C:\Game?\a.exe", true)]
+        [TestCase(@"\??\C:\Tools\", false)]
         public void OnlyPathFormEntriesWithWildcardsArePatterns(string value, bool expected)
         {
             Assert.That(ApplicationMatchPattern.IsPathPattern(value), Is.EqualTo(expected));
@@ -92,6 +93,13 @@ namespace ProxiFyre.Tests
         [TestCase(@"\\?\*\**", @"\\A\B\A", false)]
         [TestCase(@"\\.\**", @"\\.\share\a.exe", false)]
         [TestCase(@"\\??\**", @"\\XY\share\a.exe", true)]
+        [TestCase(@"\??\C:\**", @"\??\C:\a.exe", false)]
+        [TestCase(@"C:\Games\**", @"\??\C:\Games\a.exe", true)]
+        [TestCase(@"\\server\share\**", @"\??\UNC\server\share\a.exe", true)]
+        [TestCase(@"C:\Tools\**", @"C:\Tools", false)]
+        [TestCase(@"C:\Tools\**", @"C:\Tools\a", true)]
+        [TestCase(@"C:\**\Tools\**", @"C:\x\Tools", false)]
+        [TestCase(@"\\server\share\**", @"\\?\UNC\server\share", false)]
         public void MatchesTheWholeExecutablePathLikeTheEngine(string pattern, string path, bool expected)
         {
             Assert.That(ApplicationMatchPattern.IsMatch(pattern, path), Is.EqualTo(expected));
@@ -160,7 +168,7 @@ namespace ProxiFyre.Tests
         [TestCase(@"*:\**\*", true)]
         [TestCase(@"*:\*", false)]
         [TestCase(@"*\*", false)]
-        [TestCase(@"?:\*\**", true)]
+        [TestCase(@"?:\*\**", false)] // a final "**" needs a name, so not files in a drive root
         [TestCase(@"**\?:\*", false)]
         [TestCase(@"**\*:\*", false)]
         [TestCase(@"**\*\*", true)]

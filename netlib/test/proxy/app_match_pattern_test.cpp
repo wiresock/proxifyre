@@ -76,6 +76,17 @@ namespace
         EXPECT_FALSE(proxy::match_path_pattern(L"\\\\?\\*\\**", L"\\\\A\\B\\A"));
         EXPECT_FALSE(proxy::match_path_pattern(L"\\\\.\\**", L"\\\\.\\SHARE\\A.EXE"));
         EXPECT_TRUE(proxy::match_path_pattern(L"\\\\??\\**", L"\\\\XY\\SHARE\\A.EXE"));
+        EXPECT_FALSE(proxy::match_path_pattern(L"\\??\\C:\\**", L"\\??\\C:\\A.EXE"));
+        // NT "\??\" paths are matched like "\\?\" paths, and such entries stay substrings.
+        EXPECT_TRUE(proxy::match_path_pattern(L"C:\\WINDOWS\\**", L"\\??\\C:\\WINDOWS\\SYSTEM32\\X.EXE"));
+        EXPECT_TRUE(proxy::match_path_pattern(L"\\\\S\\SH\\**", L"\\??\\UNC\\S\\SH\\X.EXE"));
+        EXPECT_FALSE(is_path_match_pattern(L"\\??\\C:\\TOOLS\\"));
+        // A final "**" needs at least one segment: the folder itself is not beneath it.
+        EXPECT_FALSE(proxy::match_path_pattern(L"C:\\TOOLS\\**", L"C:\\TOOLS"));
+        EXPECT_TRUE(proxy::match_path_pattern(L"C:\\TOOLS\\**", L"C:\\TOOLS\\A"));
+        EXPECT_FALSE(proxy::match_path_pattern(L"C:\\**\\TOOLS\\**", L"C:\\X\\TOOLS"));
+        EXPECT_TRUE(proxy::match_path_pattern(L"C:\\**\\TOOLS\\**", L"C:\\X\\TOOLS\\A"));
+        EXPECT_FALSE(proxy::match_path_pattern(L"\\\\S\\SH\\**", L"\\\\?\\UNC\\S\\SH"));
         EXPECT_TRUE(is_path_match_entry(L"C:\\GAMES"));
         EXPECT_FALSE(is_path_match_entry(L"CHROME.EXE"));
     }
@@ -279,15 +290,19 @@ namespace
     }
 
 
-    // The path the matcher actually compares after it strips a "\\?\" or "\\?\UNC\" prefix.
+    // The path the matcher actually compares after it strips a "\\?\" or "\??\" prefix, or
+    // reads "\\?\UNC\..." or "\??\UNC\..." as "\\...".
     std::wstring path_seen_by_matcher(std::wstring path)
     {
-        constexpr std::wstring_view unc = L"\\\\?\\UNC";
-        constexpr std::wstring_view win = L"\\\\?\\";
-        if (path.starts_with(unc) && path.size() > unc.size() && path[unc.size()] == L'\\')
-            return std::wstring(L"\\") + std::wstring(path.substr(unc.size()));
-        if (path.starts_with(win))
-            path.erase(0, win.size());
+        for (const std::wstring_view prefix : { std::wstring_view(L"\\\\?\\"), std::wstring_view(L"\\??\\") })
+        {
+            if (!path.starts_with(prefix))
+                continue;
+            path.erase(0, prefix.size());
+            if (path.starts_with(L"UNC\\"))
+                return L"\\" + path.substr(3);
+            return path;
+        }
         return path;
     }
 
@@ -337,8 +352,17 @@ namespace
     // namespace prefix and never matches.
     bool reference_namespace_prefixed(const std::vector<std::wstring>& pattern)
     {
-        return pattern.size() >= 3 && pattern[0].empty() && pattern[1].empty() &&
-            (pattern[2] == L"?" || pattern[2] == L".");
+        return (pattern.size() >= 3 && pattern[0].empty() && pattern[1].empty() &&
+                   (pattern[2] == L"?" || pattern[2] == L".")) ||
+            (pattern.size() >= 2 && pattern[0].empty() && pattern[1] == L"??");
+    }
+
+    // A final "**" matches one or more segments: "A\**" is "A\**\*".
+    std::vector<std::wstring> with_final_globstar_rule(std::vector<std::wstring> pattern)
+    {
+        if (!pattern.empty() && pattern.back() == L"**")
+            pattern.push_back(L"*");
+        return pattern;
     }
 
     TEST(AppMatchPatternTest, AgreesWithAReferenceMatcherOnEverySmallCaseWithAndWithoutPrefixes)
@@ -375,16 +399,20 @@ namespace
         std::size_t mismatches = 0;
         for (const auto& pattern : patterns)
         {
-            const auto pattern_split = split_segments(pattern);
+            const auto pattern_split = with_final_globstar_rule(split_segments(pattern));
             for (const auto& path : paths)
             {
                 std::vector<std::wstring> candidates{
                     path,
                     L"\\\\?\\" + path,
+                    L"\\??\\" + path,
                     L"\\\\?\\UNC" + path // no separator: must not be treated as a UNC prefix
                 };
                 if (path.starts_with(L"\\\\"))
+                {
                     candidates.push_back(L"\\\\?\\UNC\\" + path.substr(2));
+                    candidates.push_back(L"\\??\\UNC\\" + path.substr(2));
+                }
                 for (const auto& candidate : candidates)
                 {
                     const auto seen = path_seen_by_matcher(candidate);
@@ -437,7 +465,7 @@ namespace
         {
             const std::wstring pattern = random_value(pattern_segments, 8);
             const std::wstring path = random_value(path_segments, 9);
-            const auto pattern_split = split_segments(pattern);
+            const auto pattern_split = with_final_globstar_rule(split_segments(pattern));
             const bool expected = !reference_namespace_prefixed(pattern_split) &&
                 reference_match(pattern_split, 0, split_segments(path), 0);
             matched += expected ? 1 : 0;

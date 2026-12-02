@@ -8,6 +8,7 @@ Multilingual Plane and prints it as runs of {first, last, delta, stride}: every
 stride-th code point from first to last uppercases by adding delta. U+0131 (dotless i)
 is left out because .NET ToUpperInvariant, which the validator uses, does not map it.
 """
+import bisect
 import sys
 
 
@@ -44,12 +45,25 @@ def runs_of(mapping):
         runs.append(best)
         done.update(range(best[0], best[1] + 1, best[3]))
 
-    covered = {}
-    for first, last, delta, stride in runs:
-        for code in range(first, last + 1, stride):
-            covered[code] = code + delta
-    if covered != mapping:
-        raise SystemExit('the runs do not reproduce the mapping')
+    runs.sort()
+    # simple_upper() binary-searches for the last run starting at or before a code point, so
+    # runs must not interleave: each must start after the previous one ends.
+    for previous, current in zip(runs, runs[1:]):
+        if current[0] <= previous[1]:
+            raise SystemExit('runs {} and {} overlap; the lookup would miss code points'.format(previous, current))
+
+    # Emulate that lookup for every BMP code point and compare it with the mapping.
+    firsts = [run[0] for run in runs]
+    for code in range(0x10000):
+        index = bisect.bisect_right(firsts, code)
+        expected = mapping.get(code, code)
+        actual = code
+        if index:
+            first, last, delta, stride = runs[index - 1]
+            if code <= last and (code - first) % stride == 0:
+                actual = code + delta
+        if actual != expected:
+            raise SystemExit('lookup of U+{:04X} gives U+{:04X}, expected U+{:04X}'.format(code, actual, expected))
     return runs
 
 

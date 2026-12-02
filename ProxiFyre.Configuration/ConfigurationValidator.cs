@@ -388,12 +388,20 @@ namespace ProxiFyre.Configuration
 
             if (ApplicationMatchPattern.IsNameWithWildcard(value.Trim()))
             {
+                var suggestion = SuggestedPatternForName(value.Trim(), codePrefix == "APP");
+                string advice;
+                if (suggestion != null)
+                    advice = "Use " + suggestion + " to match it in any folder" +
+                             (codePrefix == "APP" ? ", or an empty string to match every application." : ".");
+                else if (codePrefix == "APP")
+                    advice = "Use an empty string to match every application.";
+                else
+                    advice = "An exclusion that matched every name would keep every program out of the proxy; " +
+                             "name the programs to exclude instead.";
                 issues.Add(Warning(
                     codePrefix + "_NAME_WILDCARD_UNSUPPORTED",
                     "Wildcards work only in path patterns (entries containing \\ or /), so this entry never matches. " +
-                    "Use " + SuggestedPatternForName(value.Trim(), codePrefix == "APP") +
-                    " to match it in any folder" +
-                    (codePrefix == "APP" ? ", or an empty string to match every application." : "."),
+                    advice,
                     path,
                     ruleIndex));
             }
@@ -429,9 +437,13 @@ namespace ProxiFyre.Configuration
         /// match the whole file name, extension included: an application name such as "chrom?"
         /// becomes "**\chrom?.exe", and an exclusion, which matches part of a name, becomes
         /// "**\*proxy*" for "*proxy". A name that already ends in '*' or has an extension is kept.
+        /// Returns null for a name made only of '*', which would match every program: such a
+        /// pattern is not offered as a fix.
         /// </summary>
         private static string SuggestedPatternForName(string name, bool isApplicationMatch)
         {
+            if (name.Trim('*').Length == 0)
+                return null;
             if (!isApplicationMatch)
                 return "**\\*" + name.Trim('*') + "*";
             return name.EndsWith("*", StringComparison.Ordinal) || name.IndexOf('.') >= 0

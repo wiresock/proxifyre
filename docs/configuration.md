@@ -103,7 +103,7 @@ At least one proxy rule is required; every rule may be disabled, in which case t
 | --- | --- |
 | `?` | Exactly one UTF-16 code unit other than `\`. A character outside the Basic Multilingual Plane is two code units and is therefore written `??`. |
 | `*` | Zero or more characters within one folder or file name. `C:\Games\*.exe` matches `C:\Games\a.exe` but not `C:\Games\Sub\a.exe`. |
-| `**` as a whole segment | Zero or more whole folders. `C:\Games\**` matches everything beneath `C:\Games`; `C:\Games\**\game.exe` matches `game.exe` directly in `C:\Games` or in any subfolder. Inside a longer segment, such as `a**b`, it behaves like `*`. |
+| `**` as a whole segment | Zero or more whole folders. `C:\Games\**` matches everything beneath `C:\Games`; `C:\Games\**\game.exe` matches `game.exe` directly in `C:\Games` or in any subfolder. At the end of a pattern it stands for at least one name, so `C:\Games\**` does not match a file whose path is `C:\Games` itself. Inside a longer segment, such as `a**b`, it behaves like `*`. |
 
 Examples (as typed in the GUI; in the JSON file every `\` is written as `\\`, for example `"C:\\Games\\**"`):
 
@@ -124,7 +124,7 @@ Notes:
 - A `/` entry that now matches every program, or every program on a drive, where earlier versions matched nothing with it, is reported as a warning (`APP_MATCH_SLASH_NORMALIZED_BROAD` or `EXCLUSION_SLASH_NORMALIZED_BROAD`) instead of the usual information message. Examples are `/`, `:/`, and `C:/`, which become substrings found in every path (or every path on `C:`), and patterns whose file name matches nearly every program, such as `**/*`, `**/*.exe`, `**/*.ex?`, `?:/**`, and `C:/**`.
 - Wildcards in a name-form entry, such as `chrome*` without any `\`, are not supported and never match. The validator reports `APP_NAME_WILDCARD_UNSUPPORTED` or `EXCLUSION_NAME_WILDCARD_UNSUPPORTED`; write `**\chrome*.exe` instead.
 - Environment variables such as `%LOCALAPPDATA%` are not expanded.
-- The path being matched is the Win32 path of the executable. For a path pattern, a `\\?\` prefix is ignored, and a `\\?\UNC\server\share` path is matched as `\\server\share`. Substring entries are not prefix-stripped: `\\server\share\` does not match a process whose path is reported as `\\?\UNC\server\share\...`.
+- The path being matched is the Win32 path of the executable. For a path pattern, a `\\?\` or NT `\??\` prefix is ignored, and a `\\?\UNC\server\share` or `\??\UNC\server\share` path is matched as `\\server\share`. The `?` of either prefix in an entry is not a wildcard, and a pattern written with one never matches. Substring entries are not prefix-stripped: `\\server\share\` does not match a process whose path is reported as `\\?\UNC\server\share\...`.
 - Whether a program started from a mapped network drive is reported with the drive letter or with a UNC path has not been verified on Windows. If a drive-letter pattern does not match such a program, add the UNC form as well.
 - Network activity attributed to a Windows service hosted in `svchost.exe` may carry only the service name, not a path; such an owner never matches a path pattern.
 - The validator reports a pattern that overlaps an earlier or later rule the same way as other overlapping entries. The overlap check is conservative: it may warn about two entries that could match the same program even when none currently does.
