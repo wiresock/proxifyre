@@ -6,10 +6,11 @@
 // ToUpperInvariant, which the validator and GUI use (ApplicationMatchPattern.IsMatch):
 // "ß" stays "ß" and does not become "SS", so '?' always stands for exactly one code
 // unit on both sides. The Windows path uses LCMapStringEx with LOCALE_NAME_INVARIANT
-// and LCMAP_LINGUISTIC_CASING; a result whose length differs from the input is
-// rejected in favor of the portable fallback. The fallback is used on non-Windows
-// builds and if the API fails; it covers ASCII, Latin-1, Latin Extended A/B, Greek,
-// Coptic, and Cyrillic. It is not a complete Unicode case mapper.
+// and LCMAP_UPPERCASE alone, the call .NET makes for the invariant culture (it adds
+// LCMAP_LINGUISTIC_CASING only for other cultures); a result whose length differs
+// from the input is rejected in favor of the portable fallback. The fallback is used
+// on non-Windows builds and if the API fails; it covers ASCII, Latin-1, Latin Extended
+// A/B, Greek, Coptic, and Cyrillic. It is not a complete Unicode case mapper.
 
 #include <string>
 
@@ -161,7 +162,7 @@ namespace tools::strings
 #ifdef _WIN32
         if (!value.empty())
         {
-            const DWORD flags = LCMAP_UPPERCASE | LCMAP_LINGUISTIC_CASING;
+            constexpr DWORD flags = LCMAP_UPPERCASE;
             const int needed = ::LCMapStringEx(LOCALE_NAME_INVARIANT, flags,
                 value.c_str(), static_cast<int>(value.size()), nullptr, 0, nullptr, nullptr, 0);
             if (needed > 0)
@@ -174,12 +175,6 @@ namespace tools::strings
                 if (written > 0 && static_cast<std::size_t>(written) == value.size())
                 {
                     upper.resize(static_cast<std::size_t>(written));
-                    // ToUpperInvariant has no uppercase for ß; never let it become U+1E9E.
-                    for (std::size_t i = 0; i < value.size(); ++i)
-                    {
-                        if (value[i] == L'\u00DF')
-                            upper[i] = L'\u00DF';
-                    }
                     return upper;
                 }
             }

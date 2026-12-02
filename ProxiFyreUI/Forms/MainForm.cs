@@ -904,7 +904,7 @@ namespace ProxiFyreUI.Forms
                 return;
             var configuration = _workspace.Configuration;
             using (var dialog = new InputDialog("Add exclusion",
-                "Enter a process name or path substring. Exclusion matching is deliberately permissive:"))
+                "Enter a name or path substring (matched permissively) or a pattern (C:\\Games\\**):"))
             {
                 if (ShowConfigurationDialog(dialog) == DialogResult.OK)
                     AddExclusions(configuration, new[] { dialog.Value });
@@ -919,7 +919,10 @@ namespace ProxiFyreUI.Forms
             var added = false;
             foreach (var value in values.Where(value => !string.IsNullOrWhiteSpace(value)))
             {
-                if (exclusions.Any(existing => string.Equals(existing, value, StringComparison.OrdinalIgnoreCase)))
+                // As in the rule editor: "C:/Tools/" duplicates "C:\Tools\", and "**\**" is "**".
+                var canonical = ApplicationMatchPattern.CanonicalizePattern(value);
+                if (exclusions.Any(existing => string.Equals(
+                        ApplicationMatchPattern.CanonicalizePattern(existing), canonical, StringComparison.OrdinalIgnoreCase)))
                     continue;
                 exclusions.Add(value);
                 added = true;
