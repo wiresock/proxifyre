@@ -143,6 +143,17 @@ namespace ProxiFyre.Tests
             Assert.That(ApplicationMatchPattern.CanonicalizePattern(@"C:\Games\**"), Is.EqualTo(@"C:\Games\**"));
         }
 
+        [TestCase(@"**\**", @"**\**")]
+        [TestCase(@"**\**\**", @"**\**")]
+        [TestCase(@"**/**", @"**\**")]
+        public void GlobstarOnlyPatternsStayPathPatterns(string value, string expected)
+        {
+            var canonical = ApplicationMatchPattern.CanonicalizePattern(value);
+            Assert.That(canonical, Is.EqualTo(expected));
+            Assert.That(canonical, Is.Not.EqualTo(ApplicationMatchPattern.CanonicalizePattern("**")));
+            Assert.That(ApplicationMatchPattern.IsPathPattern(canonical), Is.True);
+        }
+
         [TestCase(@"C:\\Games\**", true)]
         [TestCase(@"C:\Games\**\", true)]
         [TestCase(@"\\server\share\**", false)]

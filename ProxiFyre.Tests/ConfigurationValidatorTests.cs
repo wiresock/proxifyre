@@ -203,6 +203,9 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Games\**", @"C:\Games\*.exe")]
         [TestCase(@"C:\Games\*\**", @"C:\Games\*\x.exe")]
         [TestCase(@"C:\Games\**", @"C:\Games\*\**")]
+        [TestCase(@"C:\Tools\app.exec*", @"C:\Tools\app.exe")]
+        [TestCase(@"C:\Tools\app.exe*\**", @"C:\Tools\app.exe")]
+        [TestCase(@"C:\Tools\*\**\*.exe", @"C:\Tools\app.exe")]
         public void PathPatternOverlapsAreReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -245,6 +248,17 @@ namespace ProxiFyre.Tests
             configuration.Proxies.Add(second);
 
             NoIssueWithPrefix(_validator.Validate(configuration), "APP_MATCH_SHADOWED");
+        }
+
+        [Test]
+        public void AGlobstarOnlyPatternIsNotADuplicateOfTheBareName()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "**", @"**\**" };
+            var result = _validator.ValidateRule(rule);
+
+            NoIssueWithPrefix(result, "APP_MATCH_DUPLICATE");
+            HasIssue(result, "APP_NAME_WILDCARD_UNSUPPORTED", ValidationSeverity.Warning);
         }
 
         [Test]

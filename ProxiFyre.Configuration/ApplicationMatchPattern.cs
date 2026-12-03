@@ -192,7 +192,9 @@ namespace ProxiFyre.Configuration
 
         /// <summary>
         /// Collapses consecutive "**" segments so that "C:\Games\**" and "C:\Games\**\**" compare
-        /// equal. Entries are otherwise kept as typed; this is only for duplicate detection.
+        /// equal. Entries are otherwise kept as typed; this is only for duplicate detection. The
+        /// result stays a path pattern: "**\**\**" becomes "**\**" (every program), never "**",
+        /// which has no separator and is a name entry that matches nothing.
         /// </summary>
         public static string CanonicalizePattern(string value)
         {
@@ -209,6 +211,8 @@ namespace ProxiFyre.Configuration
                 collapsed.Add(segment);
             }
 
+            if (collapsed.Count == 1)
+                collapsed.Add(Globstar); // only "**" segments: keep a separator
             return string.Join("\\", collapsed);
         }
 
