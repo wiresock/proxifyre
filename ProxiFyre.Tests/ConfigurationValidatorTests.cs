@@ -208,6 +208,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Tools\*\**\*.exe", @"C:\Tools\app.exe")]
         [TestCase(@"**\chrome.exe", "chrome")]
         [TestCase(@"**\chrome.beta.exe", "chrome")]
+        [TestCase(@"**\chrome.co?", "chrome")]
+        [TestCase(@"**\chrome.*", "chrome")]
         public void PathPatternOverlapsAreReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -243,6 +245,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Game?", @"C:\Games\**")]
         [TestCase(@"**\chrome", "chrome.exe")]
         [TestCase(@"C:\Apps\chrom?", "chrome.exe")]
+        [TestCase(@"**\chromex.co?", "chrome")]
+        [TestCase(@"**\chrome.co?", "chrome.exe")]
         public void DisjointPathPatternsAreNotReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -285,6 +289,30 @@ namespace ProxiFyre.Tests
             var result = _validator.Validate(configuration);
 
             Assert.That(result.Issues.Any(issue => issue.Code.EndsWith("_PATTERN_NO_EXTENSION")), Is.False);
+        }
+
+        [TestCase("Games/*.exe")]
+        [TestCase("C://Games/*.exe")]
+        public void ASlashEntryThatNeverMatchesGetsNoNormalizedInfo(string value)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { value };
+            var result = _validator.Validate(configuration);
+
+            NoIssueWithPrefix(result, "EXCLUSION_SLASH_NORMALIZED");
+            Assert.That(result.Issues.Any(issue => issue.Severity == ValidationSeverity.Warning &&
+                                                   issue.Code.StartsWith("EXCLUSION_PATTERN_")), Is.True);
+        }
+
+        [TestCase(@"?\UNC\", true)]
+        [TestCase(@"\\?", true)]
+        [TestCase(@"Games\chrom?.exe", false)]
+        public void ANotAnchoredEntryWithPartOfALongPathPrefixExplainsTheChange(string value, bool hinted)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { value };
+            var issue = _validator.Validate(configuration).Issues.Single(found => found.Code == "EXCLUSION_PATTERN_NOT_ANCHORED");
+            Assert.That(issue.Message.Contains("Before 2.9.0"), Is.EqualTo(hinted), issue.Message);
         }
 
         [Test]
@@ -668,6 +696,7 @@ namespace ProxiFyre.Tests
         [TestCase("**/C:/**")]
         [TestCase("C:/**/*.ex?")]
         [TestCase("?:/*/**")]
+        [TestCase("C*/**")]
         public void SlashEntriesThatBecomeADriveOrEveryPathAreWarnings(string value)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -709,6 +738,11 @@ namespace ProxiFyre.Tests
         [TestCase(@"?:\*\**", false)]
         [TestCase(@"**\?:\*\**\*.exe", false)]
         [TestCase(@"C:\*\**", true)]
+        [TestCase(@"C*\**", true)]
+        [TestCase(@"C?\**", true)]
+        [TestCase(@"C:*\**", true)]
+        [TestCase(@"*C:\**", true)]
+        [TestCase(@"**\C*\**", true)]
         public void BackslashPatternsThatReachADriveOrEveryProgramAreReported(string value, bool driveOnly)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -748,6 +782,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"**\C:\*.exe")]
         [TestCase(@"?:\*")]
         [TestCase(@"\\**\Share\*.exe")]
+        [TestCase(@"[CD]:\**")]
+        [TestCase(@"C:\Games*\**")]
         public void NarrowerBackslashPatternsAreNotReportedAsBroad(string value)
         {
             var configuration = TestModels.ValidConfiguration();
