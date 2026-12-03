@@ -723,6 +723,25 @@ namespace ProxiFyre.Tests
             Assert.That(result.Issues.Any(issue => issue.Code.Contains("SLASH_NORMALIZED")), Is.False);
         }
 
+        [TestCase(@"?:\*\**", true, false)]
+        [TestCase(@"C:\*\**", true, true)]
+        [TestCase(@"?:\**", false, false)]
+        [TestCase(@"C:\**", false, true)]
+        public void BroadPatternMessagesSayWhetherDriveRootProgramsAreIncluded(string value, bool skipsRoot, bool driveOnly)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { value, value.Replace('\\', '/') };
+            var result = _validator.Validate(configuration);
+
+            foreach (var code in new[] { "EXCLUSION_PATTERN_BROAD", "EXCLUSION_SLASH_NORMALIZED_BROAD" })
+            {
+                var message = result.Issues.Single(issue => issue.Code == code).Message;
+                Assert.That(message.Contains("every program in a folder"), Is.EqualTo(skipsRoot), message);
+                Assert.That(message.Contains("directly in a drive root"), Is.EqualTo(skipsRoot), message);
+                Assert.That(message.Contains("on that drive"), Is.EqualTo(driveOnly), message);
+            }
+        }
+
         [TestCase(@"C:\Games\**")]
         [TestCase(@"**\chrome.exe")]
         [TestCase(@"**\?.exe")]

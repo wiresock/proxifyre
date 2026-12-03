@@ -330,7 +330,7 @@ namespace ProxiFyre.Configuration
             if (value.IndexOf('/') >= 0)
             {
                 var slashCode = codePrefix == "APP" ? "APP_MATCH_SLASH_NORMALIZED" : "EXCLUSION_SLASH_NORMALIZED";
-                var breadth = BreadthOf(value);
+                var breadth = BreadthOf(value, out var skipsDriveRoot);
                 if (breadth != EntryBreadth.Narrow)
                 {
                     // Before 2.9.0 a '/' entry matched nothing. "C:/", "/", "C:/**", and "**/*" now
@@ -339,8 +339,7 @@ namespace ProxiFyre.Configuration
                     issues.Add(Warning(
                         slashCode + "_BROAD",
                         "This entry contains '/', which is now treated as '\\'. Earlier versions matched nothing with it, " +
-                        "but it now matches every program " +
-                        (breadth == EntryBreadth.Drive ? "on that drive " : string.Empty) +
+                        "but it now matches " + DescribeBreadth(breadth, skipsDriveRoot, false) + " " +
                         (codePrefix == "APP" ? "and proxies them." : "and keeps them out of the proxy.") +
                         " Remove the entry unless that is intended.",
                         path,
@@ -362,11 +361,10 @@ namespace ProxiFyre.Configuration
                 // matched nothing). One such as "**\*", "?:\**", or "C:\**" reaches every program,
                 // or every program on a drive: an exclusion like that silently keeps them all out
                 // of the proxy, and an application entry proxies them all.
-                var breadth = BreadthOf(value);
+                var breadth = BreadthOf(value, out var skipsDriveRoot);
                 if (breadth != EntryBreadth.Narrow)
                 {
-                    var scope = "This pattern matches every program " +
-                                (breadth == EntryBreadth.Drive ? "on that drive" : "on every drive");
+                    var scope = "This pattern matches " + DescribeBreadth(breadth, skipsDriveRoot, true);
                     if (codePrefix == "APP")
                     {
                         issues.Add(Info(
@@ -540,11 +538,24 @@ namespace ProxiFyre.Configuration
         /// </summary>
         private static EntryBreadth BreadthOf(string value)
         {
+            return BreadthOf(value, out _);
+        }
+
+        /// <summary>
+        /// <see cref="BreadthOf(string)"/>, also telling whether a broad pattern skips programs
+        /// directly in a drive root ("?:\*\**" reaches every program in a folder, but not C:\x.exe).
+        /// </summary>
+        private static EntryBreadth BreadthOf(string value, out bool skipsDriveRoot)
+        {
+            skipsDriveRoot = false;
             var normalized = ApplicationMatchPattern.Normalize(value);
             if (ApplicationMatchPattern.IsPathPattern(normalized))
             {
                 if (ReachesEveryProgram(normalized))
+                {
+                    skipsDriveRoot = !ApplicationMatchPattern.CoversAnyFolder(normalized);
                     return EntryBreadth.Everything;
+                }
                 // A literal drive ("C:", or after leading "**" segments) in place of any drive.
                 var segments = ApplicationMatchPattern.SplitSegments(normalized);
                 var headIndex = 0;
@@ -554,8 +565,12 @@ namespace ProxiFyre.Configuration
                 if (head.Length == 2 && char.IsLetter(head[0]) && head[1] == ':')
                 {
                     segments[headIndex] = "*:";
-                    if (ReachesEveryProgram(string.Join("\\", segments)))
+                    var anyDrive = string.Join("\\", segments);
+                    if (ReachesEveryProgram(anyDrive))
+                    {
+                        skipsDriveRoot = !ApplicationMatchPattern.CoversAnyFolder(anyDrive);
                         return EntryBreadth.Drive;
+                    }
                 }
                 return EntryBreadth.Narrow;
             }
@@ -565,6 +580,20 @@ namespace ProxiFyre.Configuration
             return normalized.Length == 3 && char.IsLetter(normalized[0]) && normalized[1] == ':' && normalized[2] == '\\'
                 ? EntryBreadth.Drive
                 : EntryBreadth.Narrow;
+        }
+
+        /// <summary>
+        /// What a broad entry matches, for messages: "every program", "every program on that
+        /// drive", or, for a pattern that skips programs directly in a drive root, "every program
+        /// in a folder" (on that drive).
+        /// </summary>
+        private static string DescribeBreadth(EntryBreadth breadth, bool skipsDriveRoot, bool nameEveryDrive)
+        {
+            return "every program" +
+                   (skipsDriveRoot ? " in a folder" : string.Empty) +
+                   (breadth == EntryBreadth.Drive ? " on that drive"
+                       : nameEveryDrive ? " on every drive" : string.Empty) +
+                   (skipsDriveRoot ? " (all but those directly in a drive root)" : string.Empty);
         }
 
         private static bool ReachesEveryProgram(string pattern)
@@ -815,6 +844,8 @@ namespace ProxiFyre.Configuration
             {
                 // Either may be written with a "\\?\" prefix that the other omits; the rest of
                 // a prefixed entry ("C:\Games\" or "UNC\server\") is what occurs in the path.
+                // Both can match one process: a program started through a "\\?\" path has its
+                // path reported with that prefix, which contains both substrings.
                 var leftPath = left.Substring(ApplicationMatchPattern.LongPathPrefixLength(left));
                 var rightPath = right.Substring(ApplicationMatchPattern.LongPathPrefixLength(right));
                 return leftPath.IndexOf(rightPath, StringComparison.OrdinalIgnoreCase) >= 0 ||
@@ -894,7 +925,9 @@ namespace ProxiFyre.Configuration
 
             if (!otherIsPattern)
             {
-                // The engine matches a pattern against a path without its "\\?\" prefix.
+                // The engine matches a pattern against a path without its "\\?\" prefix, so a
+                // prefixed plain entry overlaps a pattern through a path reported with the prefix
+                // (a program started through a "\\?\" path), where both match.
                 other = ApplicationMatchPattern.WithoutLongPathPrefix(other);
                 var literalSegments = ApplicationMatchPattern.SplitSegments(other);
 

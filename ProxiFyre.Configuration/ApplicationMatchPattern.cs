@@ -163,14 +163,15 @@ namespace ProxiFyre.Configuration
 
         /// <summary>
         /// Returns the recursive directory pattern for <paramref name="folder"/>: the folder
-        /// without trailing separators, followed by "\**".
+        /// without trailing separators, followed by "\**". The folder is kept as given otherwise: a
+        /// folder name may end with a space ("D:\Tools "), so whitespace is not trimmed.
         /// </summary>
         public static string ToDirectoryPattern(string folder)
         {
             if (string.IsNullOrWhiteSpace(folder))
                 throw new ArgumentException("A folder is required.", nameof(folder));
 
-            var trimmed = Normalize(folder.Trim()).TrimEnd('\\');
+            var trimmed = Normalize(folder).TrimEnd('\\');
             return trimmed + "\\" + Globstar;
         }
 
