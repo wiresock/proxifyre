@@ -210,6 +210,10 @@ namespace ProxiFyre.Tests
         [TestCase(@"**\chrome.beta.exe", "chrome")]
         [TestCase(@"**\chrome.co?", "chrome")]
         [TestCase(@"**\chrome.*", "chrome")]
+        [TestCase(@"C:\**", "chrome")]
+        [TestCase(@"C:\*\**", "chrome.exe")]
+        [TestCase(@"C:\**\*", "chrome")]
+        [TestCase(@"?:\*\**", "chrome")]
         public void PathPatternOverlapsAreReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -313,6 +317,37 @@ namespace ProxiFyre.Tests
             configuration.Excludes = new List<string> { value };
             var issue = _validator.Validate(configuration).Issues.Single(found => found.Code == "EXCLUSION_PATTERN_NOT_ANCHORED");
             Assert.That(issue.Message.Contains("Before 2.9.0"), Is.EqualTo(hinted), issue.Message);
+        }
+
+        [TestCase(@"C:\Program Files\..\Tools\*.exe")]
+        [TestCase(@"C:\.\Tools\*.exe")]
+        [TestCase(@"**\..\*.exe")]
+        [TestCase(@"C:/Games/../*.exe")]
+        public void APatternWithADotFolderNeverMatchesAndDoesNotShadow(string value)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { value };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { @"C:\Tools\x.exe" };
+            configuration.Proxies.Add(second);
+            configuration.Excludes = new List<string> { value };
+            var result = _validator.Validate(configuration);
+
+            HasIssue(result, "APP_PATTERN_DOT_SEGMENT", ValidationSeverity.Warning);
+            HasIssue(result, "EXCLUSION_PATTERN_DOT_SEGMENT", ValidationSeverity.Warning);
+            NoIssueWithPrefix(result, "APP_MATCH_SHADOWED");
+            NoIssueWithPrefix(result, "EXCLUSION_SLASH_NORMALIZED");
+        }
+
+        [TestCase(@"C:\Games\.config\*.exe")]
+        [TestCase(@"C:\Games\..x\*.exe")]
+        [TestCase(@"C:\Games\*\*.exe")]
+        public void DotsInsideFolderNamesAreNotDotSegments(string value)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { value };
+
+            NoIssueWithPrefix(_validator.Validate(configuration), "EXCLUSION_PATTERN_DOT_SEGMENT");
         }
 
         [Test]
@@ -645,7 +680,6 @@ namespace ProxiFyre.Tests
         [TestCase(@"*:\*")]
         [TestCase(@"*\*")]
         [TestCase(@"C:\Games\*.exe")]
-        [TestCase(@"C:\**\*")]
         [TestCase(@"C:\Games\*.ex?")]
         [TestCase(@"C:\Games\*e")]
         public void PatternsLimitedToSomeLocationsDoNotShadowNameEntries(string earlier)
