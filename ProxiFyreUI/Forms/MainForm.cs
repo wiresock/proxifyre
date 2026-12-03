@@ -919,7 +919,7 @@ namespace ProxiFyreUI.Forms
             var added = false;
             foreach (var value in values.Where(value => !string.IsNullOrWhiteSpace(value)))
             {
-                // As in the rule editor: "C:/Tools/" duplicates "C:\Tools\", and "**\**" is "**".
+                // As in the rule editor: "C:/Tools/" duplicates "C:\Tools\", and "C:\Games\**\**" is "C:\Games\**".
                 var canonical = ApplicationMatchPattern.CanonicalizePattern(value);
                 if (exclusions.Any(existing => string.Equals(
                         ApplicationMatchPattern.CanonicalizePattern(existing), canonical, StringComparison.OrdinalIgnoreCase)))

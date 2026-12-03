@@ -879,20 +879,39 @@ namespace ProxiFyre.Configuration
 
                 // A plain path is a substring match. An unanchored one can occur anywhere, so the
                 // pattern must accept some path containing it. One that starts with a drive or a
-                // share is found only at the start of a path. If it names an executable ("C:\Games\x.exe") it is
-                // treated as that path, so "C:\Games\*.dll" does not overlap it. Otherwise the
-                // pattern must accept some path that begins with it: "C:\Users\john.doe" is a
-                // folder prefix of "C:\Users\john.doe\AppData\x.exe".
+                // share is found only at the start of a path. If it names an executable ("C:\Games\x.exe"),
+                // the pattern must accept that path or a longer executable path that starts with it:
+                // "C:\Tools\app.exec*" shares "C:\Tools\app.executor.exe" with "C:\Tools\app.exe".
+                // Only paths ending in ".exe" are considered, so "C:\Games\*.dll" does not overlap
+                // "C:\Games\x.exe" through "x.exe.dll". Otherwise the pattern must accept some path
+                // that begins with it: "C:\Users\john.doe" is a folder prefix of
+                // "C:\Users\john.doe\AppData\x.exe".
                 if (!IsAnchoredLiteralPath(other))
                     return PatternAcceptsPathContaining(patternSegments, literalSegments);
                 if (literalSegments[literalSegments.Length - 1].EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                    return ApplicationMatchPattern.IsMatch(pattern, other);
+                    return PatternAcceptsExecutableStartingWith(pattern, other, literalSegments);
                 return PatternAcceptsPathStartingWith(patternSegments, literalSegments);
             }
 
             var otherSegments = ApplicationMatchPattern.SplitSegments(other);
             return LiteralPrefixesCompatible(LiteralPrefix(patternSegments), LiteralPrefix(otherSegments)) &&
                    PatternsMayShareAPath(patternSegments, otherSegments);
+        }
+
+        /// <summary>
+        /// Whether a path pattern matches the executable path <paramref name="literal"/>, or a
+        /// longer one ending in ".exe" that starts with it, as a plain path entry is found at the
+        /// start of every such path: one with a longer file name ("x.exe" + "*.exe") or one below a
+        /// folder whose name starts with the file name ("x.exe*" + "\**\*.exe").
+        /// </summary>
+        private static bool PatternAcceptsExecutableStartingWith(string pattern, string literal, string[] literalSegments)
+        {
+            if (ApplicationMatchPattern.IsMatch(pattern, literal))
+                return true;
+            var folders = string.Join("\\", literalSegments, 0, literalSegments.Length - 1);
+            var name = literalSegments[literalSegments.Length - 1];
+            return PatternOverlapsPath(pattern, folders + "\\" + name + "*.exe", true) ||
+                   PatternOverlapsPath(pattern, folders + "\\" + name + "*\\**\\*.exe", true);
         }
 
         /// <summary>
