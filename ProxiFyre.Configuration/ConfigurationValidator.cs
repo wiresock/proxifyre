@@ -906,8 +906,9 @@ namespace ProxiFyre.Configuration
             {
                 var pathValue = leftIsPath ? left : right;
                 var nameValue = leftIsPath ? right : left;
-                // "\" and ":\" occur in every executable path, so they reach every named application.
-                if (BreadthOf(pathValue) == EntryBreadth.Everything)
+                // "\" and ":\" occur in every executable path, and "C:\" in every one on drive C:,
+                // so they reach every named application there, as "C:\**" does.
+                if (BreadthOf(pathValue) != EntryBreadth.Narrow)
                     return true;
                 var pathTail = GetPathTail(pathValue);
                 return !string.IsNullOrEmpty(pathTail) && NameMatchesOverlap(pathTail, nameValue);
