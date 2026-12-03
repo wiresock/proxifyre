@@ -206,6 +206,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Tools\app.exec*", @"C:\Tools\app.exe")]
         [TestCase(@"C:\Tools\app.exe*\**", @"C:\Tools\app.exe")]
         [TestCase(@"C:\Tools\*\**\*.exe", @"C:\Tools\app.exe")]
+        [TestCase(@"**\chrome.exe", "chrome")]
+        [TestCase(@"**\chrome.beta.exe", "chrome")]
         public void PathPatternOverlapsAreReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -239,6 +241,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Games\*.exe", @"C:\Games\*\**")]
         [TestCase(@"C:\Games\**", @"C:\Game?")]
         [TestCase(@"C:\Game?", @"C:\Games\**")]
+        [TestCase(@"**\chrome", "chrome.exe")]
+        [TestCase(@"C:\Apps\chrom?", "chrome.exe")]
         public void DisjointPathPatternsAreNotReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -248,6 +252,39 @@ namespace ProxiFyre.Tests
             configuration.Proxies.Add(second);
 
             NoIssueWithPrefix(_validator.Validate(configuration), "APP_MATCH_SHADOWED");
+        }
+
+        [TestCase(@"**\chrome", @"**\chrome.exe", @"C:\Program Files\Google\Chrome\Application\chrome.exe")]
+        [TestCase(@"C:\Games\**\game", @"C:\Games\**\game.exe", @"C:\Games\Studio\game.exe")]
+        [TestCase(@"C:/Games/*/bin", @"C:\Games\*\bin.exe", @"C:\Games\x\bin.exe")]
+        public void APatternWhoseFileNameHasNoExtensionIsReported(string value, string suggestion, string program)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { value };
+            configuration.Excludes = new List<string> { value };
+            var result = _validator.Validate(configuration);
+
+            var appIssue = result.Issues.Single(issue => issue.Code == "APP_PATTERN_NO_EXTENSION");
+            Assert.That(appIssue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            StringAssert.Contains("Use " + suggestion + " ", appIssue.Message);
+            HasIssue(result, "EXCLUSION_PATTERN_NO_EXTENSION", ValidationSeverity.Warning);
+            Assert.That(ApplicationMatchPattern.IsMatch(value, program), Is.False);
+            Assert.That(ApplicationMatchPattern.IsMatch(suggestion, program), Is.True);
+        }
+
+        [TestCase(@"**\chrome.exe")]
+        [TestCase(@"**\chrom*")]
+        [TestCase(@"C:\Games\**")]
+        [TestCase(@"C:\Games\*")]
+        [TestCase(@"**\setup.ex?")]
+        public void PatternsWithAnExtensionOrWildcardFileNameAreNotReportedAsMissingOne(string value)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { value };
+            configuration.Excludes = new List<string> { value };
+            var result = _validator.Validate(configuration);
+
+            Assert.That(result.Issues.Any(issue => issue.Code.EndsWith("_PATTERN_NO_EXTENSION")), Is.False);
         }
 
         [Test]

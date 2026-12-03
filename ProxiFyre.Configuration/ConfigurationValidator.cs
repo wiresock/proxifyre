@@ -458,6 +458,23 @@ namespace ProxiFyre.Configuration
                         path,
                         ruleIndex));
                 }
+
+                // A pattern matches the whole file name, unlike a name entry ("chrome" matches
+                // chrome.exe), so "**\chrome" matches only a file named exactly "chrome".
+                var segments = ApplicationMatchPattern.SplitSegments(ApplicationMatchPattern.Normalize(value));
+                var fileName = segments[segments.Length - 1];
+                if (fileName.Length > 0 && fileName != "." && fileName != ".." &&
+                    !ApplicationMatchPattern.HasWildcard(fileName) && fileName.IndexOf('.') < 0)
+                {
+                    segments[segments.Length - 1] = fileName + ".exe";
+                    issues.Add(Warning(
+                        codePrefix + "_PATTERN_NO_EXTENSION",
+                        "A path pattern must match the whole file name, extension included, so \"" + fileName +
+                        "\" matches only a file named exactly that, not " + fileName + ".exe. Use " +
+                        string.Join("\\", segments) + " to match the program.",
+                        path,
+                        ruleIndex));
+                }
             }
         }
 
@@ -833,7 +850,11 @@ namespace ProxiFyre.Configuration
             var lastMatchesName = ApplicationMatchPattern.HasWildcard(last)
                 ? ApplicationMatchPattern.SegmentMatches(last, name) ||
                   ApplicationMatchPattern.SegmentMatches(last, name + ".exe")
-                : NameMatchesOverlap(last, name);
+                // A literal file name must be the whole name, which a name entry matches when it
+                // equals it or is its stem: "**\chrome.exe" overlaps "chrome", but "**\chrome"
+                // does not overlap "chrome.exe".
+                : string.Equals(last, name, StringComparison.OrdinalIgnoreCase) ||
+                  last.StartsWith(name + ".", StringComparison.OrdinalIgnoreCase);
             if (!lastMatchesName)
                 return false;
 
