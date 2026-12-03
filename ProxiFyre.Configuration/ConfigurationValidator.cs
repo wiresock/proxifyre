@@ -452,6 +452,16 @@ namespace ProxiFyre.Configuration
                         ruleIndex));
                 }
 
+                if (HasDotSegment(value))
+                {
+                    issues.Add(Warning(
+                        codePrefix + "_PATTERN_DOT_SEGMENT",
+                        "This path pattern contains a '.' or '..' folder. Windows reports executable paths without " +
+                        "them, so it never matches. Write the folder path out in full instead.",
+                        path,
+                        ruleIndex));
+                }
+
                 if (ApplicationMatchPattern.HasNonUncEmptySegment(value))
                 {
                     issues.Add(Warning(
@@ -524,7 +534,8 @@ namespace ProxiFyre.Configuration
             if (!ApplicationMatchPattern.IsPathPattern(value))
                 return false;
             return !ApplicationMatchPattern.IsAnchored(value) ||
-                   ApplicationMatchPattern.HasNonUncEmptySegment(value);
+                   ApplicationMatchPattern.HasNonUncEmptySegment(value) ||
+                   HasDotSegment(value);
         }
 
         private enum EntryBreadth
@@ -584,6 +595,16 @@ namespace ProxiFyre.Configuration
             return normalized.Length == 3 && char.IsLetter(normalized[0]) && normalized[1] == ':' && normalized[2] == '\\'
                 ? EntryBreadth.Drive
                 : EntryBreadth.Narrow;
+        }
+
+        /// <summary>
+        /// True when a path pattern has a "." or ".." segment ("C:\A\..\B\*.exe"). Executable
+        /// paths are reported fully resolved, so such a pattern never matches.
+        /// </summary>
+        private static bool HasDotSegment(string value)
+        {
+            return ApplicationMatchPattern.SplitSegments(ApplicationMatchPattern.Normalize(value.Trim()))
+                .Any(segment => segment == "." || segment == "..");
         }
 
         /// <summary>
@@ -925,6 +946,10 @@ namespace ProxiFyre.Configuration
             // drive-only head such as "?:" does not reach a share; the warning assumes the
             // application runs from a drive letter, as nearly every installed program does.
             if (ApplicationMatchPattern.CoversAnyFolder(pattern))
+                return true;
+            // "C:\**" or "?:\*\**" reaches every program on a drive, or in a folder, so it also
+            // catches a named application there.
+            if (BreadthOf(pattern) != EntryBreadth.Narrow)
                 return true;
 
             return NamesAnApplication(last);
