@@ -109,7 +109,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Games\", @"C:\Games\**")]
         [TestCase(@"C:\", @"C:\**")]
         [TestCase(@"\\server\share", @"\\server\share\**")]
-        [TestCase(@"C:\Program Files\Foo  ", @"C:\Program Files\Foo\**")]
+        [TestCase(@"D:\Tools ", @"D:\Tools \**")]
+        [TestCase(@"D:\Tools \", @"D:\Tools \**")]
         public void DirectoryPatternCoversTheFolderRecursively(string folder, string expected)
         {
             var pattern = ApplicationMatchPattern.ToDirectoryPattern(folder);
@@ -117,6 +118,14 @@ namespace ProxiFyre.Tests
             Assert.That(pattern, Is.EqualTo(expected));
             Assert.That(ApplicationMatchPattern.IsPathPattern(pattern), Is.True);
             Assert.That(ApplicationMatchPattern.IsAnchored(pattern), Is.True);
+        }
+
+        [Test]
+        public void ADirectoryPatternForAFolderEndingInASpaceMatchesOnlyThatFolder()
+        {
+            var pattern = ApplicationMatchPattern.ToDirectoryPattern(@"D:\Tools ");
+            Assert.That(ApplicationMatchPattern.IsMatch(pattern, @"D:\Tools \x.exe"), Is.True);
+            Assert.That(ApplicationMatchPattern.IsMatch(pattern, @"D:\Tools\x.exe"), Is.False);
         }
 
         [Test]
