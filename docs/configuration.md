@@ -134,7 +134,7 @@ Notes:
 Behavior changes in 2.9.0:
 
 - `/` in a path entry is now treated as `\`. Previously an entry such as `C:/Tools/` never matched, because Windows paths use `\`; it now matches programs under `C:\Tools`, and an exclusion written that way now takes effect. The validator reports this with an `APP_MATCH_SLASH_NORMALIZED` or `EXCLUSION_SLASH_NORMALIZED` information message, and the service logs it at startup. The entry is kept in the file as typed.
-- Path entries containing `*` or `?` are now patterns. Previously they were substrings that could not occur in a path and therefore never matched. The `?` of a leading `\\?\` prefix does not count: an entry such as `\\?\UNC\server\share\` is still a substring and matches as before.
+- Path entries containing `*` or `?` are now patterns. Previously they were substrings, which almost never occur in a path, so such entries almost never matched. The `?` of a leading `\\?\` prefix does not count: an entry such as `\\?\UNC\server\share\` is still a substring and matches as before. Only the whole prefix counts, though. An entry with only part of one, such as `?\UNC\` or `\\?` with no trailing `\`, used to be a substring that could match a process started through a long path. It is now a pattern that never matches, and the validator's `*_PATTERN_NOT_ANCHORED` warning explains how to write it with the whole `\\?\` prefix.
 - ProxiFyre 2.8.0 and earlier treat patterns as never matching and do not match entries written with `/`. Before going back to such a version, replace patterns with plain path substrings, for example `C:\Games\` instead of `C:\Games\**`, and `/` with `\`.
 
 ## Exclusions

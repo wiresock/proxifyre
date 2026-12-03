@@ -345,8 +345,9 @@ namespace ProxiFyre.Configuration
                         path,
                         ruleIndex));
                 }
-                else
+                else if (!EntryCannotMatch(value))
                 {
+                    // An entry that never matches gets its own warning below instead.
                     issues.Add(Info(
                         slashCode,
                         "This entry contains '/'. '/' is now treated as '\\', so the entry matches paths that use backslashes. " +
@@ -442,7 +443,11 @@ namespace ProxiFyre.Configuration
                         codePrefix + "_PATTERN_NOT_ANCHORED",
                         "A path pattern is matched against the whole executable path, so it must start with a drive " +
                         "(C:\\...), a share (\\\\server\\share\\... or \\**\\...), or **\\, without a \\\\?\\ prefix. " +
-                        "As written it never matches.",
+                        "As written it never matches." +
+                        (LooksLikePartOfALongPathPrefix(value)
+                            ? " Before 2.9.0 an entry with '?' was a plain substring; to match part of a long path " +
+                              "such as \\\\?\\UNC\\server\\..., write it starting with the whole \\\\?\\ prefix."
+                            : string.Empty),
                         path,
                         ruleIndex));
                 }
@@ -561,8 +566,7 @@ namespace ProxiFyre.Configuration
                 var headIndex = 0;
                 while (headIndex < segments.Length - 1 && segments[headIndex] == ApplicationMatchPattern.Globstar)
                     headIndex++;
-                var head = segments[headIndex];
-                if (head.Length == 2 && char.IsLetter(head[0]) && head[1] == ':')
+                if (MatchesExactlyOneDrive(segments[headIndex]))
                 {
                     segments[headIndex] = "*:";
                     var anyDrive = string.Join("\\", segments);
@@ -580,6 +584,32 @@ namespace ProxiFyre.Configuration
             return normalized.Length == 3 && char.IsLetter(normalized[0]) && normalized[1] == ':' && normalized[2] == '\\'
                 ? EntryBreadth.Drive
                 : EntryBreadth.Narrow;
+        }
+
+        /// <summary>
+        /// True when an entry has a "?" or "??" folder, as in part of a "\\?\" or "\??\" prefix
+        /// ("?\UNC\", "\\?"). Before 2.9.0 such an entry was a substring of a long path.
+        /// </summary>
+        private static bool LooksLikePartOfALongPathPrefix(string value)
+        {
+            return ApplicationMatchPattern.SplitSegments(ApplicationMatchPattern.Normalize(value))
+                .Any(segment => segment == "?" || segment == "??");
+        }
+
+        /// <summary>
+        /// True when a segment matches exactly one drive ("C:", "c:", "C*", "C?", "C:*"), so a
+        /// pattern that starts with it is judged as covering that drive.
+        /// </summary>
+        private static bool MatchesExactlyOneDrive(string segment)
+        {
+            var count = 0;
+            for (var letter = 'A'; letter <= 'Z'; letter++)
+            {
+                if (ApplicationMatchPattern.SegmentMatches(segment, letter + ":") && ++count > 1)
+                    return false;
+            }
+
+            return count == 1;
         }
 
         /// <summary>
@@ -879,8 +909,10 @@ namespace ProxiFyre.Configuration
             var segments = ApplicationMatchPattern.SplitSegments(pattern);
             var last = segments[segments.Length - 1];
             var lastMatchesName = ApplicationMatchPattern.HasWildcard(last)
+                // A name entry matches the name itself or any "name.<extension>" ("chrome" matches
+                // chrome.exe and chrome.com), so "**\chrome.co?" overlaps "chrome".
                 ? ApplicationMatchPattern.SegmentMatches(last, name) ||
-                  ApplicationMatchPattern.SegmentMatches(last, name + ".exe")
+                  SegmentMatchesStartOf(last, name + ".")
                 // A literal file name must be the whole name, which a name entry matches when it
                 // equals it or is its stem: "**\chrome.exe" overlaps "chrome", but "**\chrome"
                 // does not overlap "chrome.exe".
