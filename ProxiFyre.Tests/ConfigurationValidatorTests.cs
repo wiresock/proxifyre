@@ -170,6 +170,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Apps\firefox", "firefox.exe")]
         [TestCase(@"\", "chrome")]
         [TestCase(@":\", "chrome")]
+        [TestCase(@"C:\", "chrome")]
+        [TestCase(@"c:/", "chrome.exe")]
         public void FullPathAndExecutableNameOverlapsAreReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
