@@ -316,7 +316,7 @@ namespace ProxiFyre.Configuration
         }
 
         /// <summary>
-        /// Reports entries that can never match a process, and an Info when a legacy '/'
+        /// Reports entries that can never match a process, and a warning when a legacy '/'
         /// will now be treated as '\'. The code prefix is "APP" for an application match
         /// and "EXCLUSION" for an exclusion.
         /// </summary>
@@ -348,8 +348,8 @@ namespace ProxiFyre.Configuration
                 else if (!EntryCannotMatch(value))
                 {
                     // An entry that never matches gets its own warning below instead.
-                    // This is a warning so it is visible at Warning and at the service default
-                    // (Info). logLevel Error, as in the sample file, still hides it.
+                    // Logged as a warning. The service writes validation warnings before it
+                    // applies the configured log level, so they appear even at logLevel Error.
                     issues.Add(Warning(
                         slashCode,
                         "This entry contains '/'. '/' is now treated as '\\', so the entry matches paths that use backslashes. " +
@@ -405,7 +405,8 @@ namespace ProxiFyre.Configuration
                     ruleIndex));
             }
             else if (codePrefix == "APP" && !ApplicationMatchPattern.IsPathForm(value) &&
-                     value.Length > 0 && char.IsWhiteSpace(value[value.Length - 1]))
+                     value.Length > 0 && char.IsWhiteSpace(value[value.Length - 1]) &&
+                     !ApplicationMatchPattern.IsNameWithWildcard(value.Trim()))
             {
                 issues.Add(Warning(
                     "APP_NAME_TRAILING_WHITESPACE",
@@ -579,7 +580,10 @@ namespace ProxiFyre.Configuration
                 var headIndex = 0;
                 while (headIndex < segments.Length - 1 && segments[headIndex] == ApplicationMatchPattern.Globstar)
                     headIndex++;
-                if (MatchesExactlyOneDrive(segments[headIndex]))
+                // "C*" after "**" also matches folders such as "Common", so it is not a drive.
+                // A first segment "C*" can only be a drive letter on a real executable path.
+                if (MatchesExactlyOneDrive(segments[headIndex]) &&
+                    (segments[headIndex].IndexOf(':') >= 0 || headIndex == 0))
                 {
                     segments[headIndex] = "*:";
                     var anyDrive = string.Join("\\", segments);
@@ -988,11 +992,11 @@ namespace ProxiFyre.Configuration
             {
                 var name = FileNameOf(pattern);
                 return otherIsPattern
-                    ? PatternOverlapsName(other, name)
-                    : PlainPathOverlapsName(other, name);
+                    ? PatternOverlapsFileName(other, name)
+                    : PlainPathOverlapsFileName(other, name);
             }
             if (otherIsPattern && IsFileNameOnlyPattern(other))
-                return PatternOverlapsName(pattern, FileNameOf(other));
+                return PatternOverlapsFileName(pattern, FileNameOf(other));
 
             var patternSegments = ApplicationMatchPattern.SplitSegments(pattern);
 
@@ -1310,13 +1314,41 @@ namespace ProxiFyre.Configuration
         }
 
         /// <summary>
-        /// The same rule as a file-name entry against a plain path: they overlap only when the
-        /// last segment of the path is a name of that application.
+        /// Whether a path pattern overlaps a file-name segment, which may contain wildcards
+        /// ("chrome*.exe"). A folder-limited pattern is not reported unless it is broad or its
+        /// own file-name segment is compatible, matching the policy for name entries.
         /// </summary>
-        private static bool PlainPathOverlapsName(string path, string name)
+        private static bool PatternOverlapsFileName(string pattern, string fileName)
         {
+            if (IsFileNameOnlyPattern(pattern))
+                return SegmentsCompatible(FileNameOf(pattern), fileName);
+
+            var segments = ApplicationMatchPattern.SplitSegments(ApplicationMatchPattern.Normalize(pattern));
+            var last = segments[segments.Length - 1];
+            if (!SegmentsCompatible(last, fileName))
+                return false;
+            if (ApplicationMatchPattern.CoversAnyFolder(pattern))
+                return true;
+            if (BreadthOf(pattern) != EntryBreadth.Narrow)
+                return true;
+            return NamesAnApplication(last);
+        }
+
+        /// <summary>
+        /// The same rule as a file-name entry against a plain path, plus drive-wide substrings
+        /// such as "C:\" (an empty tail would otherwise hide the overlap), and wildcard
+        /// file-name segments compared with <see cref="SegmentsCompatible"/>.
+        /// </summary>
+        private static bool PlainPathOverlapsFileName(string path, string fileName)
+        {
+            if (BreadthOf(path) != EntryBreadth.Narrow)
+                return true;
             var pathTail = GetPathTail(path);
-            return !string.IsNullOrEmpty(pathTail) && NameMatchesOverlap(pathTail, name);
+            if (string.IsNullOrEmpty(pathTail))
+                return false;
+            return ApplicationMatchPattern.HasWildcard(fileName)
+                ? SegmentsCompatible(pathTail, fileName)
+                : NameMatchesOverlap(pathTail, fileName);
         }
 
         private static bool IsAnchoredLiteralPath(string value)

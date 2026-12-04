@@ -256,6 +256,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"**\chrome.co?", "chrome.exe")]
         [TestCase(@"**\chrome.exe", @"C:\Games\**")]
         [TestCase(@"C:\Games\**", @"**\chrome.exe")]
+        [TestCase(@"**\chrome*.exe", @"C:\Games\**")]
+        [TestCase(@"C:\Games\**", @"**\chrome*.exe")]
         [TestCase(@"**\app1.exe", @"D:\Tools\12\*.exe")]
         [TestCase(@"**\app1.exe", @"C:\Program Files\Vendor11\")]
         [TestCase(@"\Steam\", @"**\steam.exe")]
@@ -614,6 +616,89 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void AWildcardNameWithTrailingWhitespaceIsOnlyReportedAsUnsupported()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "chrome* " };
+
+            var result = _validator.ValidateRule(rule);
+            HasIssue(result, "APP_NAME_WILDCARD_UNSUPPORTED", ValidationSeverity.Warning);
+            NoIssueWithPrefix(result, "APP_NAME_TRAILING_WHITESPACE");
+        }
+
+        [TestCase(@"**\chrome*.exe", @"**\chrome_proxy.exe")]
+        [TestCase(@"**\chrome_proxy.exe", @"**\chrome*.exe")]
+        [TestCase(@"**\chrom?.exe", @"**\chrome.exe")]
+        [TestCase(@"**\chrome.exe", @"**\chrom?.exe")]
+        [TestCase(@"**\chrome*.exe", @"C:\Tools\chrome_proxy.exe")]
+        [TestCase(@"C:\Tools\chrome_proxy.exe", @"**\chrome*.exe")]
+        [TestCase(@"C:\**", @"**\chrome*.exe")]
+        [TestCase(@"**\chrome*.exe", @"C:\**")]
+        public void FileNameOnlyWildcardPatternsShadowCompatibleEntries(string earlier, string later)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { earlier };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { later };
+            configuration.Proxies.Add(second);
+
+            HasIssue(_validator.Validate(configuration), "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
+        }
+
+        [TestCase(@"C:\", @"**\chrome.exe")]
+        [TestCase(@"**\chrome.exe", @"C:\")]
+        [TestCase(@"C:\", @"**\chrome*.exe")]
+        [TestCase(@"**\chrome*.exe", @"C:\")]
+        public void DriveRootPlainPathsShadowFileNameOnlyPatterns(string earlier, string later)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { earlier };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { later };
+            configuration.Proxies.Add(second);
+
+            HasIssue(_validator.Validate(configuration), "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
+        }
+
+        [Test]
+        public void OverlapWarningsAreSymmetricForAPatternCorpus()
+        {
+            var corpus = new[]
+            {
+                @"**\chrome*.exe", @"**\chrome_proxy.exe", @"**\chrome.exe", @"**\chrom?.exe",
+                @"C:\Games\**", @"C:\", "chrome", "chrome.exe", @"C:\Games\chrome.exe",
+                @"C:\Tools\chrome_proxy.exe", @"**\*.exe", @"?:\**",
+                @"D:\Tools\12\*.exe", @"C:\Program Files\Vendor11\", @"C:\**",
+                @"**\firefox.exe", @"C:\Games\*.exe", @"\Steam\", @"**\steam.exe"
+            };
+
+            var mismatches = new System.Collections.Generic.List<string>();
+            for (var i = 0; i < corpus.Length; i++)
+            {
+                for (var j = i + 1; j < corpus.Length; j++)
+                {
+                    var forward = HasShadow(corpus[i], corpus[j]);
+                    var backward = HasShadow(corpus[j], corpus[i]);
+                    if (forward != backward)
+                        mismatches.Add(corpus[i] + " vs " + corpus[j] +
+                                       " (forward=" + forward + ", backward=" + backward + ")");
+                }
+            }
+
+            Assert.That(mismatches, Is.Empty, string.Join("; ", mismatches));
+        }
+
+        private bool HasShadow(string earlier, string later)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { earlier };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { later };
+            configuration.Proxies.Add(second);
+            return _validator.Validate(configuration).Issues.Any(issue => issue.Code == "APP_MATCH_SHADOWED");
+        }
+
+        [Test]
         public void ALeadingSpaceInAnApplicationNameIsAValidFileNameAndStillShadows()
         {
             var configuration = TestModels.ValidConfiguration();
@@ -801,7 +886,6 @@ namespace ProxiFyre.Tests
         [TestCase(@"C?\**", true)]
         [TestCase(@"C:*\**", true)]
         [TestCase(@"*C:\**", true)]
-        [TestCase(@"**\C*\**", true)]
         public void BackslashPatternsThatReachADriveOrEveryProgramAreReported(string value, bool driveOnly)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -843,6 +927,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"\\**\Share\*.exe")]
         [TestCase(@"[CD]:\**")]
         [TestCase(@"C:\Games*\**")]
+        [TestCase(@"**\C*\**")]
+        [TestCase(@"**\C?\**")]
         public void NarrowerBackslashPatternsAreNotReportedAsBroad(string value)
         {
             var configuration = TestModels.ValidConfiguration();
