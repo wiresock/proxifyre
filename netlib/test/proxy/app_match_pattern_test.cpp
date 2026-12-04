@@ -267,6 +267,11 @@ namespace
         EXPECT_EQ(fold(L"\u0253\u0561\u1EA1\u03F2\uFF41\u1F80\u017F"),
             std::wstring(L"\u0181\u0531\u1EA0\u03F9\uFF21\u1F88S"));
         EXPECT_EQ(fold(L"\u0131"), std::wstring(L"\u0131")) << ".NET leaves dotless i unchanged";
+        // Invariant casing, not Turkish: "i" becomes "I", and dotted capital I stays as it is.
+        EXPECT_EQ(fold(L"i"), std::wstring(L"I"));
+        EXPECT_EQ(fold(L"\u0130"), std::wstring(L"\u0130"));
+        EXPECT_TRUE(proxy::match_path_pattern(fold(L"C:\\Stra?e\\**"), fold(L"C:\\Straße\\x.exe")));
+        EXPECT_FALSE(proxy::match_path_pattern(fold(L"C:\\Straße\\**"), fold(L"C:\\STRASSE\\x.exe")));
     }
 
     TEST(AppMatchPatternTest, EmptySegmentsAreLiteral)
