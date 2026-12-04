@@ -9,9 +9,11 @@ stride-th code point from first to last uppercases by adding delta. U+0131 (dotl
 is left out because the invariant culture does not map it.
 
 The engine uses this table only off Windows or when LCMapStringEx fails; on Windows it
-uses the same NLS casing as the validator (see the comment in invariant_case.h). The
-result agrees with .NET 8 char.ToUpperInvariant on all of the BMP; the Windows NLS
-table may lag behind the Unicode version of UnicodeData.txt for recently added letters.
+uses the same NLS casing as the validator (see the comment in invariant_case.h). Against
+.NET 8 char.ToUpperInvariant the table matches the whole BMP when that runtime uses ICU
+with Unicode 15.1 or earlier. ICU 76 diverges on five letters added later (U+019B,
+U+0264, U+1C8A, U+A7CD, U+A7DB). The Windows NLS table may lag behind the Unicode
+version of UnicodeData.txt for recently added letters.
 """
 import bisect
 import sys
