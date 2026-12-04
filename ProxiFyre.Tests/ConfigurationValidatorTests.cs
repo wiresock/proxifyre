@@ -195,7 +195,6 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Apps\*\app.exe", @"\Apps\")]
         [TestCase(@"C:\Games\**\*.exe", @"\bin\x")]
         [TestCase(@"C:\Games\**", @"Games\Sub\")]
-        [TestCase(@"\Steam\", @"**\steam.exe")]
         [TestCase(@"C:\Users\john.doe", @"C:\Users\*\AppData\**")]
         [TestCase(@"C:\Users\*\AppData\**", @"C:\Users\john.doe")]
         [TestCase(@"C:\Games\*.exe", @"C:\Games\x.exe")]
@@ -212,6 +211,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"**\chrome.beta.exe", "chrome")]
         [TestCase(@"**\chrome.co?", "chrome")]
         [TestCase(@"**\chrome.*", "chrome")]
+        [TestCase(@"**\chrome.exe", @"C:\Games\chrome.exe")]
+        [TestCase(@"C:\Games\chrome.exe", @"**\chrome.exe")]
         [TestCase(@"C:\**", "chrome")]
         [TestCase(@"C:\*\**", "chrome.exe")]
         [TestCase(@"C:\**\*", "chrome")]
@@ -253,6 +254,11 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Apps\chrom?", "chrome.exe")]
         [TestCase(@"**\chromex.co?", "chrome")]
         [TestCase(@"**\chrome.co?", "chrome.exe")]
+        [TestCase(@"**\chrome.exe", @"C:\Games\**")]
+        [TestCase(@"C:\Games\**", @"**\chrome.exe")]
+        [TestCase(@"**\app1.exe", @"D:\Tools\12\*.exe")]
+        [TestCase(@"**\app1.exe", @"C:\Program Files\Vendor11\")]
+        [TestCase(@"\Steam\", @"**\steam.exe")]
         public void DisjointPathPatternsAreNotReported(string earlier, string later)
         {
             var configuration = TestModels.ValidConfiguration();
@@ -525,9 +531,8 @@ namespace ProxiFyre.Tests
 
             if (value.IndexOf('/') >= 0)
             {
-                HasIssue(result, "APP_MATCH_SLASH_NORMALIZED", ValidationSeverity.Info);
-                HasIssue(result, "EXCLUSION_SLASH_NORMALIZED", ValidationSeverity.Info);
-                Assert.That(result.HasWarnings, Is.False);
+                HasIssue(result, "APP_MATCH_SLASH_NORMALIZED", ValidationSeverity.Warning);
+                HasIssue(result, "EXCLUSION_SLASH_NORMALIZED", ValidationSeverity.Warning);
             }
         }
 
@@ -536,6 +541,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Games\**\")]
         [TestCase(@"C:\Games\*\")]
         [TestCase("c:/games/**/")]
+        [TestCase(@"**\")]
+        [TestCase(@"?\")]
         public void EmptySegmentsInPathPatternsAreReportedAsNeverMatching(string value)
         {
             var rule = TestModels.ValidRule();
@@ -586,8 +593,24 @@ namespace ProxiFyre.Tests
             rule.AppNames = new List<string> { "chrome " };
 
             var result = _validator.ValidateRule(rule);
-            HasIssue(result, "APP_NAME_TRAILING_WHITESPACE", ValidationSeverity.Warning);
+            var issue = result.Issues.Single(item => item.Code == "APP_NAME_TRAILING_WHITESPACE");
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            StringAssert.Contains("\"chrome \"", issue.Message);
+            StringAssert.Contains("\"chrome .exe\"", issue.Message);
             NoIssueWithPrefix(result, "APP_PATTERN_");
+        }
+
+        [Test]
+        public void TrailingWhitespaceMessageUsesTheEntryAsTheExample()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "chrome.exe " };
+
+            var result = _validator.ValidateRule(rule);
+            var issue = result.Issues.Single(item => item.Code == "APP_NAME_TRAILING_WHITESPACE");
+            StringAssert.Contains("\"chrome.exe \"", issue.Message);
+            StringAssert.Contains("\"chrome.exe .exe\"", issue.Message);
+            StringAssert.DoesNotContain("\"chrome .exe\"", issue.Message);
         }
 
         [Test]
@@ -705,18 +728,18 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
-        public void ForwardSlashesAreReportedAsAnInfoAndDoNotFailValidation()
+        public void ForwardSlashesAreReportedAsAWarningAndDoNotFailValidation()
         {
             var configuration = TestModels.ValidConfiguration();
             configuration.Proxies[0].AppNames = new List<string> { "C:/Tools/" };
             configuration.Excludes = new List<string> { "C:/Tools/legacy.exe" };
             var result = _validator.Validate(configuration);
 
-            HasIssue(result, "APP_MATCH_SLASH_NORMALIZED", ValidationSeverity.Info);
-            HasIssue(result, "EXCLUSION_SLASH_NORMALIZED", ValidationSeverity.Info);
+            HasIssue(result, "APP_MATCH_SLASH_NORMALIZED", ValidationSeverity.Warning);
+            HasIssue(result, "EXCLUSION_SLASH_NORMALIZED", ValidationSeverity.Warning);
             Assert.That(result.IsValid, Is.True);
-            Assert.That(result.HasWarnings, Is.False);
-            Assert.That(result.HasInfo, Is.True);
+            Assert.That(result.HasWarnings, Is.True);
+            Assert.That(result.HasInfo, Is.False);
         }
 
         [TestCase("C:/")]
@@ -754,13 +777,13 @@ namespace ProxiFyre.Tests
         [TestCase("**/?.exe")]
         [TestCase("**/C:/*.exe")]
         [TestCase("**/?:/*")]
-        public void NarrowerSlashEntriesStayInformation(string value)
+        public void NarrowerSlashEntriesAreWarningsNotBroad(string value)
         {
             var configuration = TestModels.ValidConfiguration();
             configuration.Excludes = new List<string> { value };
             var result = _validator.Validate(configuration);
 
-            HasIssue(result, "EXCLUSION_SLASH_NORMALIZED", ValidationSeverity.Info);
+            HasIssue(result, "EXCLUSION_SLASH_NORMALIZED", ValidationSeverity.Warning);
             NoIssueWithPrefix(result, "EXCLUSION_SLASH_NORMALIZED_BROAD");
         }
 

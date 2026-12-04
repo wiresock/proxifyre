@@ -348,7 +348,9 @@ namespace ProxiFyre.Configuration
                 else if (!EntryCannotMatch(value))
                 {
                     // An entry that never matches gets its own warning below instead.
-                    issues.Add(Info(
+                    // This is a warning so it is visible at Warning and at the service default
+                    // (Info). logLevel Error, as in the sample file, still hides it.
+                    issues.Add(Warning(
                         slashCode,
                         "This entry contains '/'. '/' is now treated as '\\', so the entry matches paths that use backslashes. " +
                         "It is kept in the file as typed.",
@@ -407,9 +409,9 @@ namespace ProxiFyre.Configuration
             {
                 issues.Add(Warning(
                     "APP_NAME_TRAILING_WHITESPACE",
-                    "Trailing whitespace is part of the entry. Windows file names cannot end with a space, so it matches " +
-                    "only a file with spaces before its extension, such as \"chrome .exe\". Remove the extra spaces " +
-                    "if they are not intended.",
+                    "Trailing whitespace is part of the entry. Windows file names cannot end with a space, so \"" +
+                    value + "\" matches only a file with spaces before its extension, such as \"" +
+                    value.TrimEnd() + " .exe\". Remove the extra spaces if they are not intended.",
                     path,
                     ruleIndex));
             }
@@ -979,6 +981,19 @@ namespace ProxiFyre.Configuration
         /// </summary>
         private static bool PatternOverlapsPath(string pattern, string other, bool otherIsPattern)
         {
+            // A pattern limited only by a file name ("**\chrome.exe") is compared with folder
+            // entries the same way as a name entry: whether they overlap depends on where the
+            // application is installed, so "C:\Games\**" and "**\chrome.exe" are not reported.
+            if (IsFileNameOnlyPattern(pattern))
+            {
+                var name = FileNameOf(pattern);
+                return otherIsPattern
+                    ? PatternOverlapsName(other, name)
+                    : PlainPathOverlapsName(other, name);
+            }
+            if (otherIsPattern && IsFileNameOnlyPattern(other))
+                return PatternOverlapsName(pattern, FileNameOf(other));
+
             var patternSegments = ApplicationMatchPattern.SplitSegments(pattern);
 
             if (!otherIsPattern)
@@ -1272,6 +1287,36 @@ namespace ProxiFyre.Configuration
             var rightTail = right.Substring(right.LastIndexOfAny(new[] { '*', '?' }) + 1);
             return leftTail.EndsWith(rightTail, StringComparison.OrdinalIgnoreCase) ||
                    rightTail.EndsWith(leftTail, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// True when a path pattern can stand in any folder and is limited only by a file name
+        /// that names an application, such as "**\chrome.exe" or "?:\\**\\chrome*.exe".
+        /// "**\\*" and "**\\*.exe" are not: they match nearly every program.
+        /// </summary>
+        private static bool IsFileNameOnlyPattern(string pattern)
+        {
+            if (!ApplicationMatchPattern.IsPathPattern(pattern) ||
+                !ApplicationMatchPattern.CoversAnyFolder(pattern))
+                return false;
+            var name = FileNameOf(pattern);
+            return name.Length > 0 && NamesAnApplication(name);
+        }
+
+        private static string FileNameOf(string pattern)
+        {
+            var segments = ApplicationMatchPattern.SplitSegments(ApplicationMatchPattern.Normalize(pattern));
+            return segments.Length == 0 ? string.Empty : segments[segments.Length - 1];
+        }
+
+        /// <summary>
+        /// The same rule as a file-name entry against a plain path: they overlap only when the
+        /// last segment of the path is a name of that application.
+        /// </summary>
+        private static bool PlainPathOverlapsName(string path, string name)
+        {
+            var pathTail = GetPathTail(path);
+            return !string.IsNullOrEmpty(pathTail) && NameMatchesOverlap(pathTail, name);
         }
 
         private static bool IsAnchoredLiteralPath(string value)

@@ -273,6 +273,10 @@ namespace
 #ifdef _WIN32
         EXPECT_EQ(fold(L"\u017F"), std::wstring(L"\u017F"));
 #endif
+        // The fallback table walks runs with a stride; skipping that check would map Ă (U+0102)
+        // to ā. The uppercase Ă is unchanged; ă (U+0101) maps to Ā (U+0100).
+        EXPECT_EQ(tools::strings::detail::simple_upper(L'\u0102'), L'\u0102');
+        EXPECT_EQ(tools::strings::detail::simple_upper(L'\u0101'), L'\u0100');
         EXPECT_EQ(fold(L"\u0131"), std::wstring(L"\u0131")) << ".NET leaves dotless i unchanged";
         // Invariant casing, not Turkish: "i" becomes "I", and dotted capital I stays as it is.
         EXPECT_EQ(fold(L"i"), std::wstring(L"I"));

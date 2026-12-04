@@ -173,6 +173,8 @@ namespace ProxiFyre.Tests
         [TestCase(@"\\**\x.exe", false)]
         [TestCase(@"\\**\\x.exe", true)]
         [TestCase(@"C:\Games\\x.exe", true)]
+        [TestCase(@"**\", true)]
+        [TestCase(@"?\", true)]
         public void NonUncEmptySegmentsAreDetected(string value, bool expected)
         {
             Assert.That(ApplicationMatchPattern.HasNonUncEmptySegment(value), Is.EqualTo(expected));
