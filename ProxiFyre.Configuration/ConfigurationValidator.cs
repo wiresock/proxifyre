@@ -122,7 +122,10 @@ namespace ProxiFyre.Configuration
                         "EXCLUSION_BLANK",
                         "Null and whitespace-only exclusions are ignored.",
                         "excludes[" + index + "]"));
+                    continue;
                 }
+
+                ValidateMatchPattern(excludes[index], "EXCLUSION", "excludes[" + index + "]", null, issues);
             }
         }
 
@@ -261,6 +264,7 @@ namespace ProxiFyre.Configuration
 
             var meaningfulCount = 0;
             var catchAllCount = 0;
+            // Entries are compared as the engine stores them: '/' and '\' are the same separator.
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (var index = 0; index < appNames.Count; index++)
             {
@@ -282,7 +286,8 @@ namespace ProxiFyre.Configuration
                 }
 
                 meaningfulCount++;
-                if (!seen.Add(appName))
+                ValidateMatchPattern(appName, "APP", prefix + ".appNames[" + index + "]", ruleIndex, issues);
+                if (!seen.Add(ApplicationMatchPattern.CanonicalizePattern(appName)))
                 {
                     issues.Add(Warning(
                         "APP_MATCH_DUPLICATE",
@@ -308,6 +313,377 @@ namespace ProxiFyre.Configuration
                     prefix + ".appNames",
                     ruleIndex));
             }
+        }
+
+        /// <summary>
+        /// Reports entries that can never match a process, and a warning when a legacy '/'
+        /// will now be treated as '\'. The code prefix is "APP" for an application match
+        /// and "EXCLUSION" for an exclusion.
+        /// </summary>
+        private static void ValidateMatchPattern(
+            string value,
+            string codePrefix,
+            string path,
+            int? ruleIndex,
+            ICollection<ValidationIssue> issues)
+        {
+            if (value.IndexOf('/') >= 0)
+            {
+                var slashCode = codePrefix == "APP" ? "APP_MATCH_SLASH_NORMALIZED" : "EXCLUSION_SLASH_NORMALIZED";
+                var breadth = BreadthOf(value, out var skipsDriveRoot);
+                if (breadth != EntryBreadth.Narrow)
+                {
+                    // Before 2.9.0 a '/' entry matched nothing. "C:/", "/", "C:/**", and "**/*" now
+                    // match every program on a drive, or every program, which can silently exclude or
+                    // proxy far more than before.
+                    issues.Add(Warning(
+                        slashCode + "_BROAD",
+                        "This entry contains '/', which is now treated as '\\'. Earlier versions matched nothing with it, " +
+                        "but it now matches " + DescribeBreadth(breadth, skipsDriveRoot, false) + " " +
+                        (codePrefix == "APP" ? "and proxies them." : "and keeps them out of the proxy.") +
+                        " Remove the entry unless that is intended.",
+                        path,
+                        ruleIndex));
+                }
+                else if (!EntryCannotMatch(value))
+                {
+                    // An entry that never matches gets its own warning below instead.
+                    // Logged as a warning. The service writes validation warnings before it
+                    // applies the configured log level, so they appear even at logLevel Error.
+                    issues.Add(Warning(
+                        slashCode,
+                        "This entry contains '/'. '/' is now treated as '\\', so the entry matches paths that use backslashes. " +
+                        "It is kept in the file as typed.",
+                        path,
+                        ruleIndex));
+                }
+            }
+            else if (ApplicationMatchPattern.IsPathPattern(value))
+            {
+                // Patterns are new in 2.9.0 (earlier versions treated "C:\**" as a substring that
+                // matched nothing). One such as "**\*", "?:\**", or "C:\**" reaches every program,
+                // or every program on a drive: an exclusion like that silently keeps them all out
+                // of the proxy, and an application entry proxies them all.
+                var breadth = BreadthOf(value, out var skipsDriveRoot);
+                if (breadth != EntryBreadth.Narrow)
+                {
+                    var scope = "This pattern matches " + DescribeBreadth(breadth, skipsDriveRoot, true);
+                    if (codePrefix == "APP")
+                    {
+                        issues.Add(Info(
+                            "APP_PATTERN_BROAD",
+                            scope + ", so this rule proxies all of them. Narrow it if only some applications should be proxied.",
+                            path,
+                            ruleIndex));
+                    }
+                    else
+                    {
+                        issues.Add(Warning(
+                            "EXCLUSION_PATTERN_BROAD",
+                            scope + ", so it keeps all of them out of the proxy. Narrow it or remove it unless that is intended.",
+                            path,
+                            ruleIndex));
+                    }
+                }
+            }
+
+            if (PatternHasSurroundingWhitespace(value))
+            {
+                issues.Add(Warning(
+                    codePrefix + "_PATTERN_SURROUNDING_WHITESPACE",
+                    "Leading or trailing whitespace is part of this path pattern, so it never matches. Remove the extra spaces.",
+                    path,
+                    ruleIndex));
+            }
+            else if (PlainPathHasLeadingWhitespaceBeforeAnchor(value))
+            {
+                issues.Add(Warning(
+                    codePrefix + "_PATH_LEADING_WHITESPACE",
+                    "This path starts with whitespace before its drive or share. Executable paths never do, so this " +
+                    "entry never matches. Remove the leading spaces.",
+                    path,
+                    ruleIndex));
+            }
+            else if (codePrefix == "APP" && !ApplicationMatchPattern.IsPathForm(value) &&
+                     value.Length > 0 && char.IsWhiteSpace(value[value.Length - 1]) &&
+                     !ApplicationMatchPattern.IsNameWithWildcard(value.Trim()))
+            {
+                issues.Add(Warning(
+                    "APP_NAME_TRAILING_WHITESPACE",
+                    "Trailing whitespace is part of the entry. Windows file names cannot end with a space, so \"" +
+                    value + "\" matches only a file with spaces before its extension, such as \"" +
+                    value.TrimEnd() + " .exe\". Remove the extra spaces if they are not intended.",
+                    path,
+                    ruleIndex));
+            }
+
+            if (ApplicationMatchPattern.IsNameWithWildcard(value.Trim()))
+            {
+                var suggestion = SuggestedPatternForName(value.Trim(), codePrefix == "APP");
+                string advice;
+                if (suggestion != null)
+                    advice = "Use " + suggestion + " to match it in any folder" +
+                             (codePrefix == "APP" ? ", or an empty string to match every application." : ".");
+                else if (codePrefix == "APP")
+                    advice = "Name the applications to proxy instead, or use an empty string to match every application.";
+                else
+                    advice = "An exclusion that matched every name would keep every program out of the proxy; " +
+                             "name the programs to exclude instead.";
+                issues.Add(Warning(
+                    codePrefix + "_NAME_WILDCARD_UNSUPPORTED",
+                    "Wildcards work only in path patterns (entries containing \\ or /), so this entry never matches. " +
+                    advice,
+                    path,
+                    ruleIndex));
+            }
+            else if (ApplicationMatchPattern.IsPathPattern(value))
+            {
+                // Surrounding whitespace is reported above; judge the rest of the pattern without it.
+                value = value.Trim();
+                if (!ApplicationMatchPattern.IsAnchored(value))
+                {
+                    issues.Add(Warning(
+                        codePrefix + "_PATTERN_NOT_ANCHORED",
+                        "A path pattern is matched against the whole executable path, so it must start with a drive " +
+                        "(C:\\...), a share (\\\\server\\share\\... or \\**\\...), or **\\, without a \\\\?\\ prefix. " +
+                        "As written it never matches." +
+                        (LooksLikePartOfALongPathPrefix(value)
+                            ? " Before 2.9.0 an entry with '?' was a plain substring; to match part of a long path " +
+                              "such as \\\\?\\UNC\\server\\..., write it starting with the whole \\\\?\\ prefix."
+                            : string.Empty),
+                        path,
+                        ruleIndex));
+                }
+
+                if (HasDotSegment(value))
+                {
+                    issues.Add(Warning(
+                        codePrefix + "_PATTERN_DOT_SEGMENT",
+                        "This path pattern contains a '.' or '..' folder. Windows reports executable paths without " +
+                        "them, so it never matches. Write the folder path out in full instead.",
+                        path,
+                        ruleIndex));
+                }
+
+                if (ApplicationMatchPattern.HasNonUncEmptySegment(value))
+                {
+                    issues.Add(Warning(
+                        codePrefix + "_PATTERN_EMPTY_SEGMENT",
+                        "This path pattern contains an empty folder name (a doubled, leading, or trailing separator) " +
+                        "and never matches a real executable path.",
+                        path,
+                        ruleIndex));
+                }
+
+                // A pattern matches the whole file name, unlike a name entry ("chrome" matches
+                // chrome.exe), so "**\chrome" matches only a file named exactly "chrome".
+                var segments = ApplicationMatchPattern.SplitSegments(ApplicationMatchPattern.Normalize(value));
+                var fileName = segments[segments.Length - 1];
+                if (fileName.Length > 0 && fileName != "." && fileName != ".." &&
+                    !ApplicationMatchPattern.HasWildcard(fileName) && fileName.IndexOf('.') < 0)
+                {
+                    segments[segments.Length - 1] = fileName + ".exe";
+                    issues.Add(Warning(
+                        codePrefix + "_PATTERN_NO_EXTENSION",
+                        "A path pattern must match the whole file name, extension included, so \"" + fileName +
+                        "\" matches only a file named exactly that, not " + fileName + ".exe. Use " +
+                        string.Join("\\", segments) + " to match the program.",
+                        path,
+                        ruleIndex));
+                }
+            }
+        }
+
+        /// <summary>
+        /// A path pattern with the meaning a wildcard name entry was probably given. A pattern must
+        /// match the whole file name, extension included: an application name such as "chrom?"
+        /// becomes "**\chrom?.exe", and an exclusion, which matches part of a name, becomes
+        /// "**\*proxy*" for "*proxy". A name that already ends in '*' or has an extension is kept.
+        /// A suggestion that would match every program is never offered: for an exclusion the
+        /// whole-name form is tried instead ("x*" becomes "**\x*", since "**\*x*" would match every
+        /// ".exe"), and null is returned when that is broad too ("*", "*.exe").
+        /// </summary>
+        private static string SuggestedPatternForName(string name, bool isApplicationMatch)
+        {
+            if (name.Trim('*').Length == 0)
+                return null;
+            var wholeName = name.EndsWith("*", StringComparison.Ordinal) || name.IndexOf('.') >= 0
+                ? "**\\" + name
+                : "**\\" + name + ".exe";
+            var candidates = isApplicationMatch
+                ? new[] { wholeName }
+                : new[] { "**\\*" + name.Trim('*') + "*", wholeName };
+            foreach (var candidate in candidates)
+            {
+                if (BreadthOf(candidate) == EntryBreadth.Narrow)
+                    return candidate;
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// True when an application match or exclusion can never match a process, so it must
+        /// not participate in overlap or shadowing reports.
+        /// </summary>
+        private static bool EntryCannotMatch(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return true;
+            if (PatternHasSurroundingWhitespace(value) || PlainPathHasLeadingWhitespaceBeforeAnchor(value))
+                return true;
+            if (ApplicationMatchPattern.IsNameWithWildcard(value))
+                return true;
+            if (!ApplicationMatchPattern.IsPathPattern(value))
+                return false;
+            return !ApplicationMatchPattern.IsAnchored(value) ||
+                   ApplicationMatchPattern.HasNonUncEmptySegment(value) ||
+                   HasDotSegment(value);
+        }
+
+        private enum EntryBreadth
+        {
+            Narrow,
+            Drive,
+            Everything
+        }
+
+        /// <summary>
+        /// How much of the file system a (normalized) entry covers. A plain substring "\" or ":\"
+        /// occurs in every executable path (":\" in every drive path), and "C:\" in every one on
+        /// drive C:. A pattern covers everything when it reaches every folder with a file name that
+        /// singles out no application ("**\*", "?:\**", "**\*.exe"), and a drive when it does so
+        /// below a literal drive ("C:\**").
+        /// </summary>
+        private static EntryBreadth BreadthOf(string value)
+        {
+            return BreadthOf(value, out _);
+        }
+
+        /// <summary>
+        /// <see cref="BreadthOf(string)"/>, also telling whether a broad pattern skips programs
+        /// directly in a drive root ("?:\*\**" reaches every program in a folder, but not C:\x.exe).
+        /// </summary>
+        private static EntryBreadth BreadthOf(string value, out bool skipsDriveRoot)
+        {
+            skipsDriveRoot = false;
+            var normalized = ApplicationMatchPattern.Normalize(value);
+            if (ApplicationMatchPattern.IsPathPattern(normalized))
+            {
+                if (ReachesEveryProgram(normalized))
+                {
+                    skipsDriveRoot = !ApplicationMatchPattern.CoversAnyFolder(normalized);
+                    return EntryBreadth.Everything;
+                }
+                // A literal drive ("C:", or after leading "**" segments) in place of any drive.
+                var segments = ApplicationMatchPattern.SplitSegments(normalized);
+                var headIndex = 0;
+                while (headIndex < segments.Length - 1 && segments[headIndex] == ApplicationMatchPattern.Globstar)
+                    headIndex++;
+                // "C*" after "**" also matches folders such as "Common", so it is not a drive.
+                // A first segment "C*" can only be a drive letter on a real executable path.
+                if (MatchesExactlyOneDrive(segments[headIndex]) &&
+                    (segments[headIndex].IndexOf(':') >= 0 || headIndex == 0))
+                {
+                    segments[headIndex] = "*:";
+                    var anyDrive = string.Join("\\", segments);
+                    if (ReachesEveryProgram(anyDrive))
+                    {
+                        skipsDriveRoot = !ApplicationMatchPattern.CoversAnyFolder(anyDrive);
+                        return EntryBreadth.Drive;
+                    }
+                }
+                return EntryBreadth.Narrow;
+            }
+
+            if (normalized == "\\" || normalized == ":\\")
+                return EntryBreadth.Everything;
+            return normalized.Length == 3 && char.IsLetter(normalized[0]) && normalized[1] == ':' && normalized[2] == '\\'
+                ? EntryBreadth.Drive
+                : EntryBreadth.Narrow;
+        }
+
+        /// <summary>
+        /// True when a path pattern has a "." or ".." segment ("C:\A\..\B\*.exe"). Executable
+        /// paths are reported fully resolved, so such a pattern never matches.
+        /// </summary>
+        private static bool HasDotSegment(string value)
+        {
+            return ApplicationMatchPattern.SplitSegments(ApplicationMatchPattern.Normalize(value.Trim()))
+                .Any(segment => segment == "." || segment == "..");
+        }
+
+        /// <summary>
+        /// True when an entry has a "?" or "??" folder, as in part of a "\\?\" or "\??\" prefix
+        /// ("?\UNC\", "\\?"). Before 2.9.0 such an entry was a substring of a long path.
+        /// </summary>
+        private static bool LooksLikePartOfALongPathPrefix(string value)
+        {
+            return ApplicationMatchPattern.SplitSegments(ApplicationMatchPattern.Normalize(value))
+                .Any(segment => segment == "?" || segment == "??");
+        }
+
+        /// <summary>
+        /// True when a segment matches exactly one drive ("C:", "c:", "C*", "C?", "C:*"), so a
+        /// pattern that starts with it is judged as covering that drive.
+        /// </summary>
+        private static bool MatchesExactlyOneDrive(string segment)
+        {
+            var count = 0;
+            for (var letter = 'A'; letter <= 'Z'; letter++)
+            {
+                if (ApplicationMatchPattern.SegmentMatches(segment, letter + ":") && ++count > 1)
+                    return false;
+            }
+
+            return count == 1;
+        }
+
+        /// <summary>
+        /// What a broad entry matches, for messages: "every program", "every program on that
+        /// drive", or, for a pattern that skips programs directly in a drive root, "every program
+        /// in a folder" (on that drive).
+        /// </summary>
+        private static string DescribeBreadth(EntryBreadth breadth, bool skipsDriveRoot, bool nameEveryDrive)
+        {
+            return "every program" +
+                   (skipsDriveRoot ? " in a folder" : string.Empty) +
+                   (breadth == EntryBreadth.Drive ? " on that drive"
+                       : nameEveryDrive ? " on every drive" : string.Empty) +
+                   (skipsDriveRoot ? " (all but those directly in a drive root)" : string.Empty);
+        }
+
+        private static bool ReachesEveryProgram(string pattern)
+        {
+            var segments = ApplicationMatchPattern.SplitSegments(pattern);
+            // A pattern that skips only programs directly in a drive root ("?:\*\**") still keeps
+            // nearly every installed program in or out of the proxy, so it counts as broad.
+            return ApplicationMatchPattern.CoversAnyFolderBelowDriveRoot(pattern) &&
+                   !NamesAnApplication(segments[segments.Length - 1]);
+        }
+
+        /// <summary>
+        /// True when a plain path entry is a drive or share path ("C:\Tools\", "\\server\") preceded
+        /// by whitespace. Matched as a substring, " C:\Tools\" never occurs in an executable path.
+        /// </summary>
+        private static bool PlainPathHasLeadingWhitespaceBeforeAnchor(string value)
+        {
+            if (string.IsNullOrEmpty(value) || !char.IsWhiteSpace(value[0]) ||
+                !ApplicationMatchPattern.IsPathForm(value) || ApplicationMatchPattern.IsPathPattern(value))
+                return false;
+            return IsAnchoredLiteralPath(ApplicationMatchPattern.Normalize(value).TrimStart());
+        }
+
+        /// <summary>
+        /// True when a path pattern has leading or trailing whitespace. A pattern must match the
+        /// whole path, and no drive, share, or file name in one starts or ends with a space, so it
+        /// never matches. Plain path entries and "excludes" names are substrings whose spaces are
+        /// matched as written (" (x86)\Steam\" is found in "C:\Program Files (x86)\Steam\steam.exe"),
+        /// and a file name may start with a space, so those are not reported.
+        /// </summary>
+        private static bool PatternHasSurroundingWhitespace(string value)
+        {
+            return value != value.Trim() && ApplicationMatchPattern.IsPathPattern(value);
         }
 
         private static void ValidateProtocols(
@@ -478,7 +854,7 @@ namespace ProxiFyre.Configuration
                 for (var appIndex = 0; appIndex < rule.AppNames.Count; appIndex++)
                 {
                     var value = rule.AppNames[appIndex];
-                    if (string.IsNullOrWhiteSpace(value))
+                    if (string.IsNullOrWhiteSpace(value) || EntryCannotMatch(value))
                         continue;
 
                     var shadowingMatch = previous.FirstOrDefault(item => MatchesOverlap(item.Value, value));
@@ -503,25 +879,511 @@ namespace ProxiFyre.Configuration
 
         private static bool MatchesOverlap(string left, string right)
         {
+            left = ApplicationMatchPattern.Normalize(left);
+            right = ApplicationMatchPattern.Normalize(right);
             if (string.Equals(left, right, StringComparison.OrdinalIgnoreCase))
                 return true;
 
-            var leftIsPath = left.IndexOf('/') >= 0 || left.IndexOf('\\') >= 0;
-            var rightIsPath = right.IndexOf('/') >= 0 || right.IndexOf('\\') >= 0;
+            var leftIsPath = ApplicationMatchPattern.IsPathForm(left);
+            var rightIsPath = ApplicationMatchPattern.IsPathForm(right);
+            var leftIsPattern = ApplicationMatchPattern.IsPathPattern(left);
+            var rightIsPattern = ApplicationMatchPattern.IsPathPattern(right);
+            if (leftIsPattern || rightIsPattern)
+            {
+                var pattern = leftIsPattern ? left : right;
+                var other = leftIsPattern ? right : left;
+                var otherIsPath = leftIsPattern ? rightIsPath : leftIsPath;
+                return otherIsPath
+                    ? PatternOverlapsPath(pattern, other, ApplicationMatchPattern.IsPathPattern(other))
+                    : PatternOverlapsName(pattern, other);
+            }
             if (leftIsPath && rightIsPath)
             {
-                return left.IndexOf(right, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                       right.IndexOf(left, StringComparison.OrdinalIgnoreCase) >= 0;
+                // Either may be written with a "\\?\" prefix that the other omits; the rest of
+                // a prefixed entry ("C:\Games\" or "UNC\server\") is what occurs in the path.
+                // Both can match one process: a program started through a "\\?\" path has its
+                // path reported with that prefix, which contains both substrings.
+                var leftPath = left.Substring(ApplicationMatchPattern.LongPathPrefixLength(left));
+                var rightPath = right.Substring(ApplicationMatchPattern.LongPathPrefixLength(right));
+                return leftPath.IndexOf(rightPath, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                       rightPath.IndexOf(leftPath, StringComparison.OrdinalIgnoreCase) >= 0;
             }
             if (leftIsPath || rightIsPath)
             {
                 var pathValue = leftIsPath ? left : right;
                 var nameValue = leftIsPath ? right : left;
+                // "\" and ":\" occur in every executable path, and "C:\" in every one on drive C:,
+                // so they reach every named application there, as "C:\**" does.
+                if (BreadthOf(pathValue) != EntryBreadth.Narrow)
+                    return true;
                 var pathTail = GetPathTail(pathValue);
                 return !string.IsNullOrEmpty(pathTail) && NameMatchesOverlap(pathTail, nameValue);
             }
 
             return NameMatchesOverlap(left, right);
+        }
+
+        /// <summary>
+        /// Whether a path pattern and a file-name entry can match the same process. A pattern
+        /// limited to some folders ("C:\Games\**", "C:\Games\*.exe") is not reported against a
+        /// name unless its file-name part names that application: whether they overlap depends on
+        /// where the application is installed.
+        /// </summary>
+        private static bool PatternOverlapsName(string pattern, string name)
+        {
+            if (ApplicationMatchPattern.HasWildcard(name))
+                return false; // never matches (reported separately)
+
+            var segments = ApplicationMatchPattern.SplitSegments(pattern);
+            var last = segments[segments.Length - 1];
+            var lastMatchesName = ApplicationMatchPattern.HasWildcard(last)
+                // A name entry matches the name itself or any "name.<extension>" ("chrome" matches
+                // chrome.exe and chrome.com), so "**\chrome.co?" overlaps "chrome".
+                ? ApplicationMatchPattern.SegmentMatches(last, name) ||
+                  SegmentMatchesStartOf(last, name + ".")
+                // A literal file name must be the whole name, which a name entry matches when it
+                // equals it or is its stem: "**\chrome.exe" overlaps "chrome", but "**\chrome"
+                // does not overlap "chrome.exe".
+                : string.Equals(last, name, StringComparison.OrdinalIgnoreCase) ||
+                  last.StartsWith(name + ".", StringComparison.OrdinalIgnoreCase);
+            if (!lastMatchesName)
+                return false;
+
+            // "**\*", "**\*.exe", "?:\**\chrome.exe" and similar patterns reach every folder. A
+            // drive-only head such as "?:" does not reach a share; the warning assumes the
+            // application runs from a drive letter, as nearly every installed program does.
+            if (ApplicationMatchPattern.CoversAnyFolder(pattern))
+                return true;
+            // "C:\**" or "?:\*\**" reaches every program on a drive, or in a folder, so it also
+            // catches a named application there.
+            if (BreadthOf(pattern) != EntryBreadth.Narrow)
+                return true;
+
+            return NamesAnApplication(last);
+        }
+
+        /// <summary>
+        /// Executable file names with nothing in common but ".exe". A file-name segment that
+        /// matches all of them ("*", "*.exe", "*.ex?", "*e") matches nearly every program.
+        /// </summary>
+        private static readonly string[] UnrelatedExecutableNames = { "zz.exe", "Program_Name-1 x.exe", "A.EXE" };
+
+        /// <summary>
+        /// True when a file-name segment singles out an application ("chrome*.exe", "?.exe"):
+        /// it does not match every one of a few unrelated executable names.
+        /// </summary>
+        private static bool NamesAnApplication(string segment)
+        {
+            return !UnrelatedExecutableNames.All(name => ApplicationMatchPattern.SegmentMatches(segment, name));
+        }
+
+        /// <summary>
+        /// Whether a path pattern and another path entry (a pattern, or a plain path matched as a
+        /// substring) can match the same executable path. This is a conservative estimate for a
+        /// warning: the literal folders before the first wildcard must be compatible, and so must
+        /// the last segments.
+        /// </summary>
+        private static bool PatternOverlapsPath(string pattern, string other, bool otherIsPattern)
+        {
+            // A pattern limited only by a file name ("**\chrome.exe") is compared with folder
+            // entries the same way as a name entry: whether they overlap depends on where the
+            // application is installed, so "C:\Games\**" and "**\chrome.exe" are not reported.
+            if (IsFileNameOnlyPattern(pattern))
+            {
+                var name = FileNameOf(pattern);
+                return otherIsPattern
+                    ? PatternOverlapsFileName(other, name)
+                    : PlainPathOverlapsFileName(other, name);
+            }
+            if (otherIsPattern && IsFileNameOnlyPattern(other))
+                return PatternOverlapsFileName(pattern, FileNameOf(other));
+
+            var patternSegments = ApplicationMatchPattern.SplitSegments(pattern);
+
+            if (!otherIsPattern)
+            {
+                // The engine matches a pattern against a path without its "\\?\" prefix, so a
+                // prefixed plain entry overlaps a pattern through a path reported with the prefix
+                // (a program started through a "\\?\" path), where both match.
+                other = ApplicationMatchPattern.WithoutLongPathPrefix(other);
+                var literalSegments = ApplicationMatchPattern.SplitSegments(other);
+
+                // A plain path is a substring match. An unanchored one can occur anywhere, so the
+                // pattern must accept some path containing it. One that starts with a drive or a
+                // share is found only at the start of a path. If it names an executable ("C:\Games\x.exe"),
+                // the pattern must accept that path or a longer executable path that starts with it:
+                // "C:\Tools\app.exec*" shares "C:\Tools\app.executor.exe" with "C:\Tools\app.exe".
+                // Only paths ending in ".exe" are considered, so "C:\Games\*.dll" does not overlap
+                // "C:\Games\x.exe" through "x.exe.dll". Otherwise the pattern must accept some path
+                // that begins with it: "C:\Users\john.doe" is a folder prefix of
+                // "C:\Users\john.doe\AppData\x.exe".
+                if (!IsAnchoredLiteralPath(other))
+                    return PatternAcceptsPathContaining(patternSegments, literalSegments);
+                if (literalSegments[literalSegments.Length - 1].EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    return PatternAcceptsExecutableStartingWith(pattern, other, literalSegments);
+                return PatternAcceptsPathStartingWith(patternSegments, literalSegments);
+            }
+
+            var otherSegments = ApplicationMatchPattern.SplitSegments(other);
+            return LiteralPrefixesCompatible(LiteralPrefix(patternSegments), LiteralPrefix(otherSegments)) &&
+                   PatternsMayShareAPath(patternSegments, otherSegments);
+        }
+
+        /// <summary>
+        /// Whether a path pattern matches the executable path <paramref name="literal"/>, or a
+        /// longer one ending in ".exe" that starts with it, as a plain path entry is found at the
+        /// start of every such path: one with a longer file name ("x.exe" + "*.exe") or one below a
+        /// folder whose name starts with the file name ("x.exe*" + "\**\*.exe").
+        /// </summary>
+        private static bool PatternAcceptsExecutableStartingWith(string pattern, string literal, string[] literalSegments)
+        {
+            if (ApplicationMatchPattern.IsMatch(pattern, literal))
+                return true;
+            var folders = string.Join("\\", literalSegments, 0, literalSegments.Length - 1);
+            var name = literalSegments[literalSegments.Length - 1];
+            return PatternOverlapsPath(pattern, folders + "\\" + name + "*.exe", true) ||
+                   PatternOverlapsPath(pattern, folders + "\\" + name + "*\\**\\*.exe", true);
+        }
+
+        /// <summary>
+        /// Whether a path pattern matches at least one path that starts with the literal
+        /// <paramref name="prefix"/>: every prefix segment but the last is a whole path segment,
+        /// and the last is the start of one (empty when the prefix ends with '\').
+        /// </summary>
+        private static bool PatternAcceptsPathStartingWith(string[] pattern, string[] prefix)
+        {
+            var memo = new bool?[pattern.Length + 1, prefix.Length];
+            return PrefixAlignsFrom(pattern, 0, prefix, 0, memo);
+        }
+
+        private static bool PrefixAlignsFrom(string[] pattern, int i, string[] prefix, int j, bool?[,] memo)
+        {
+            var cached = memo[i, j];
+            if (cached.HasValue)
+                return cached.Value;
+
+            bool result;
+            if (i == pattern.Length)
+            {
+                result = false; // the path still has the prefix's segments left
+            }
+            else if (j == prefix.Length - 1)
+            {
+                // The last prefix segment can be extended, and later path segments can satisfy
+                // whatever pattern remains.
+                result = pattern[i] == ApplicationMatchPattern.Globstar ||
+                         SegmentMatchesStartOf(pattern[i], prefix[j]);
+            }
+            else if (pattern[i] == ApplicationMatchPattern.Globstar)
+            {
+                result = PrefixAlignsFrom(pattern, i + 1, prefix, j, memo) ||
+                         PrefixAlignsFrom(pattern, i, prefix, j + 1, memo);
+            }
+            else
+            {
+                result = ApplicationMatchPattern.SegmentMatches(pattern[i], prefix[j]) &&
+                         PrefixAlignsFrom(pattern, i + 1, prefix, j + 1, memo);
+            }
+
+            memo[i, j] = result;
+            return result;
+        }
+
+        /// <summary>
+        /// Whether a path pattern matches at least one path that contains the literal
+        /// <paramref name="literal"/> (split at '\'): its first segment ends a path segment, its last
+        /// starts one, and those between are whole segments. "\Steam\" is in no path that
+        /// "C:\Games\*.exe" matches.
+        /// </summary>
+        private static bool PatternAcceptsPathContaining(string[] pattern, string[] literal)
+        {
+            if (literal.Length < 2)
+                return true; // not a path-form substring; nothing to align
+            var memo = new bool?[pattern.Length + 1, literal.Length + 1];
+            return ContainsFrom(pattern, 0, literal, 0, memo);
+        }
+
+        /// <param name="j">0 while the literal has not started; otherwise the index of the
+        /// literal segment that must start the next path segment.</param>
+        private static bool ContainsFrom(string[] pattern, int i, string[] literal, int j, bool?[,] memo)
+        {
+            var cached = memo[i, j];
+            if (cached.HasValue)
+                return cached.Value;
+
+            bool result;
+            if (i == pattern.Length)
+            {
+                result = false; // the literal has not ended within the path
+            }
+            else if (j == 0)
+            {
+                // Either this pattern segment comes before the literal, or the literal starts at
+                // the end of the path segment it matches ("**" can also go on absorbing segments).
+                var isGlobstar = pattern[i] == ApplicationMatchPattern.Globstar;
+                result = ContainsFrom(pattern, i + 1, literal, 0, memo) ||
+                         (isGlobstar
+                             ? ContainsFrom(pattern, i, literal, 1, memo) || ContainsFrom(pattern, i + 1, literal, 1, memo)
+                             : SegmentMatchesEndOf(pattern[i], literal[0]) && ContainsFrom(pattern, i + 1, literal, 1, memo));
+            }
+            else if (pattern[i] == ApplicationMatchPattern.Globstar)
+            {
+                // "**" may absorb the rest of the literal, or end before the next literal segment.
+                result = j == literal.Length - 1 ||
+                         ContainsFrom(pattern, i + 1, literal, j, memo) ||
+                         ContainsFrom(pattern, i, literal, j + 1, memo);
+            }
+            else if (j == literal.Length - 1)
+            {
+                result = SegmentMatchesStartOf(pattern[i], literal[j]);
+            }
+            else
+            {
+                result = ApplicationMatchPattern.SegmentMatches(pattern[i], literal[j]) &&
+                         ContainsFrom(pattern, i + 1, literal, j + 1, memo);
+            }
+
+            memo[i, j] = result;
+            return result;
+        }
+
+        /// <summary>
+        /// Whether a pattern segment matches some segment that ends with <paramref name="text"/>.
+        /// </summary>
+        private static bool SegmentMatchesEndOf(string pattern, string text)
+        {
+            var reversedPattern = new string(pattern.Reverse().ToArray());
+            var reversedText = new string(text.Reverse().ToArray());
+            return SegmentMatchesStartOf(reversedPattern, reversedText);
+        }
+
+        /// <summary>
+        /// Whether a pattern segment matches some segment that starts with <paramref name="text"/>.
+        /// </summary>
+        private static bool SegmentMatchesStartOf(string pattern, string text)
+        {
+            var memo = new bool?[pattern.Length + 1, text.Length + 1];
+            return SegmentStartFrom(pattern, 0, text, 0, memo);
+        }
+
+        private static bool SegmentStartFrom(string pattern, int p, string text, int t, bool?[,] memo)
+        {
+            var cached = memo[p, t];
+            if (cached.HasValue)
+                return cached.Value;
+
+            bool result;
+            if (t == text.Length)
+                result = true; // the rest of the pattern can be satisfied by the rest of the segment
+            else if (p == pattern.Length)
+                result = false;
+            else if (pattern[p] == '*')
+                result = SegmentStartFrom(pattern, p + 1, text, t, memo) || SegmentStartFrom(pattern, p, text, t + 1, memo);
+            else
+                result = (pattern[p] == '?' || char.ToUpperInvariant(pattern[p]) == char.ToUpperInvariant(text[t])) &&
+                         SegmentStartFrom(pattern, p + 1, text, t + 1, memo);
+
+            memo[p, t] = result;
+            return result;
+        }
+
+        /// <summary>
+        /// Whether two path patterns can match one common executable path. Consecutive segment
+        /// alignment treats "**" as zero or more folders, which removes false overlap reports
+        /// such as "C:\A\B\**" against "C:\A\*.exe". A final "**" matches one or more segments,
+        /// as in the engine, so it is read as "**\*": "C:\Games\*\**" (programs in subfolders)
+        /// does not share a path with "C:\Games\*.exe" (programs directly in C:\Games).
+        /// </summary>
+        private static bool PatternsMayShareAPath(string[] left, string[] right)
+        {
+            left = WithFinalGlobstarExpanded(left);
+            right = WithFinalGlobstarExpanded(right);
+            var memo = new bool?[left.Length + 1, right.Length + 1];
+            return SegmentsMayAlign(left, 0, right, 0, memo);
+        }
+
+        private static bool SegmentsMayAlign(string[] left, int i, string[] right, int j, bool?[,] memo)
+        {
+            var cached = memo[i, j];
+            if (cached.HasValue)
+                return cached.Value;
+
+            bool result;
+            if (i == left.Length)
+            {
+                result = RemainingIsOnlyGlobstars(right, j);
+            }
+            else if (j == right.Length)
+            {
+                result = RemainingIsOnlyGlobstars(left, i);
+            }
+            else if (left[i] == ApplicationMatchPattern.Globstar)
+            {
+                result = SegmentsMayAlign(left, i + 1, right, j, memo) ||
+                         SegmentsMayAlign(left, i, right, j + 1, memo);
+            }
+            else if (right[j] == ApplicationMatchPattern.Globstar)
+            {
+                result = SegmentsMayAlign(left, i, right, j + 1, memo) ||
+                         SegmentsMayAlign(left, i + 1, right, j, memo);
+            }
+            else if (!SegmentsCompatible(left[i], right[j]))
+            {
+                result = false;
+            }
+            else
+            {
+                result = SegmentsMayAlign(left, i + 1, right, j + 1, memo);
+            }
+
+            memo[i, j] = result;
+            return result;
+        }
+
+        private static string[] WithFinalGlobstarExpanded(string[] segments)
+        {
+            if (segments.Length == 0 || segments[segments.Length - 1] != ApplicationMatchPattern.Globstar)
+                return segments;
+            var expanded = new string[segments.Length + 1];
+            Array.Copy(segments, expanded, segments.Length);
+            expanded[segments.Length] = "*";
+            return expanded;
+        }
+
+        private static bool RemainingIsOnlyGlobstars(string[] segments, int index)
+        {
+            for (; index < segments.Length; index++)
+            {
+                if (segments[index] != ApplicationMatchPattern.Globstar)
+                    return false;
+            }
+
+            return true;
+        }
+
+        private static bool SegmentsCompatible(string left, string right)
+        {
+            if (ApplicationMatchPattern.HasWildcard(left) && ApplicationMatchPattern.HasWildcard(right))
+                return WildcardSegmentsMayIntersect(left, right);
+            if (ApplicationMatchPattern.HasWildcard(left))
+                return ApplicationMatchPattern.SegmentMatches(left, right);
+            if (ApplicationMatchPattern.HasWildcard(right))
+                return ApplicationMatchPattern.SegmentMatches(right, left);
+            return string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Whether two wildcard segments might match a common file or folder name. Only the
+        /// literal text before the first wildcard and after the last one is compared, so
+        /// "*.exe" and "*.dll" are disjoint while "a*" and "*b" may intersect.
+        /// </summary>
+        private static bool WildcardSegmentsMayIntersect(string left, string right)
+        {
+            var leftHead = left.Substring(0, left.IndexOfAny(new[] { '*', '?' }));
+            var rightHead = right.Substring(0, right.IndexOfAny(new[] { '*', '?' }));
+            if (!leftHead.StartsWith(rightHead, StringComparison.OrdinalIgnoreCase) &&
+                !rightHead.StartsWith(leftHead, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var leftTail = left.Substring(left.LastIndexOfAny(new[] { '*', '?' }) + 1);
+            var rightTail = right.Substring(right.LastIndexOfAny(new[] { '*', '?' }) + 1);
+            return leftTail.EndsWith(rightTail, StringComparison.OrdinalIgnoreCase) ||
+                   rightTail.EndsWith(leftTail, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// True when a path pattern can stand in any folder and is limited only by a file name
+        /// that names an application, such as "**\chrome.exe" or "?:\\**\\chrome*.exe".
+        /// "**\\*" and "**\\*.exe" are not: they match nearly every program.
+        /// </summary>
+        private static bool IsFileNameOnlyPattern(string pattern)
+        {
+            if (!ApplicationMatchPattern.IsPathPattern(pattern) ||
+                !ApplicationMatchPattern.CoversAnyFolder(pattern))
+                return false;
+            var name = FileNameOf(pattern);
+            return name.Length > 0 && NamesAnApplication(name);
+        }
+
+        private static string FileNameOf(string pattern)
+        {
+            var segments = ApplicationMatchPattern.SplitSegments(ApplicationMatchPattern.Normalize(pattern));
+            return segments.Length == 0 ? string.Empty : segments[segments.Length - 1];
+        }
+
+        /// <summary>
+        /// Whether a path pattern overlaps a file-name segment, which may contain wildcards
+        /// ("chrome*.exe"). A folder-limited pattern is not reported unless it is broad or its
+        /// own file-name segment is compatible, matching the policy for name entries.
+        /// </summary>
+        private static bool PatternOverlapsFileName(string pattern, string fileName)
+        {
+            if (IsFileNameOnlyPattern(pattern))
+                return SegmentsCompatible(FileNameOf(pattern), fileName);
+
+            var segments = ApplicationMatchPattern.SplitSegments(ApplicationMatchPattern.Normalize(pattern));
+            var last = segments[segments.Length - 1];
+            if (!SegmentsCompatible(last, fileName))
+                return false;
+            if (ApplicationMatchPattern.CoversAnyFolder(pattern))
+                return true;
+            if (BreadthOf(pattern) != EntryBreadth.Narrow)
+                return true;
+            return NamesAnApplication(last);
+        }
+
+        /// <summary>
+        /// The same rule as a file-name entry against a plain path, plus drive-wide substrings
+        /// such as "C:\" (an empty tail would otherwise hide the overlap). A plain path is a
+        /// substring, so its tail is only the start of a file name ("C:\Apps\chrome" shares
+        /// C:\Apps\chrome.exe with "**\chrome*.exe"). A wildcard file-name segment is tested
+        /// with <see cref="SegmentMatchesStartOf"/>; a literal one also overlaps when it starts
+        /// with the tail ("**\chrome.exe" against "C:\Apps\chro").
+        /// </summary>
+        private static bool PlainPathOverlapsFileName(string path, string fileName)
+        {
+            if (BreadthOf(path) != EntryBreadth.Narrow)
+                return true;
+            var pathTail = GetPathTail(path);
+            if (string.IsNullOrEmpty(pathTail))
+                return false;
+            return ApplicationMatchPattern.HasWildcard(fileName)
+                ? SegmentMatchesStartOf(fileName, pathTail)
+                : NameMatchesOverlap(pathTail, fileName) ||
+                  fileName.StartsWith(pathTail, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool IsAnchoredLiteralPath(string value)
+        {
+            return value.StartsWith("\\\\", StringComparison.Ordinal) ||
+                   (value.Length >= 3 && char.IsLetter(value[0]) && value[1] == ':' && value[2] == '\\');
+        }
+
+        /// <summary>The leading segments of an entry that contain no wildcard.</summary>
+        private static IList<string> LiteralPrefix(string[] segments)
+        {
+            var prefix = new List<string>();
+            foreach (var segment in segments)
+            {
+                if (ApplicationMatchPattern.HasWildcard(segment))
+                    break;
+                prefix.Add(segment);
+            }
+            return prefix;
+        }
+
+        /// <summary>Whether two lists of leading literal segments can describe the same path.</summary>
+        private static bool LiteralPrefixesCompatible(IList<string> left, IList<string> right)
+        {
+            var common = Math.Min(left.Count, right.Count);
+            for (var index = 0; index < common; index++)
+            {
+                if (!string.Equals(left[index], right[index], StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            return true;
         }
 
         private static bool NameMatchesOverlap(string left, string right)
@@ -795,6 +1657,11 @@ namespace ProxiFyre.Configuration
         private static ValidationIssue Warning(string code, string message, string path, int? ruleIndex = null)
         {
             return new ValidationIssue(ValidationSeverity.Warning, code, message, path, ruleIndex);
+        }
+
+        private static ValidationIssue Info(string code, string message, string path, int? ruleIndex = null)
+        {
+            return new ValidationIssue(ValidationSeverity.Info, code, message, path, ruleIndex);
         }
 
         private sealed class ApplicationMatch

@@ -495,6 +495,76 @@ namespace
         EXPECT_FALSE(u->excluded);
     }
 
+    TEST_F(OwnerRoutingPolicyTest, PathPatternMatchesTheWholeExecutablePath)
+    {
+        os().images[3950] = { L"game.exe", L"C:\\Games\\Sub\\game.exe" };
+        os().images[3951] = { L"game.exe", L"C:\\GamesOld\\game.exe" };
+        os().images[3952] = service(L"Games");
+        add_everywhere(3950, 1000);
+        add_everywhere(3951, 2000);
+        add_everywhere(3952, 3000);
+        lookup_v4 l4;
+
+        routing_config config;
+        config.proxies.push_back({});
+        // Associated as socks_local_router does: normalized ('/' becomes '\\') and upper-cased.
+        ASSERT_TRUE(proxy::associate_process_name_pattern(config.proxy_to_names, 0, 1, L"c:/games/**"));
+        EXPECT_EQ(config.proxy_to_names.begin()->second, L"C:\\GAMES\\**");
+
+        expect_route(config.route<tcp, ipv4>(tcp4(l4, 1000)), proxy_port_action::proxy, 40001);
+        // A directory pattern stops at the segment boundary, and a service owner has no path.
+        expect_route(config.route<tcp, ipv4>(tcp4(l4, 2000)), proxy_port_action::none);
+        expect_route(config.route<tcp, ipv4>(tcp4(l4, 3000)), proxy_port_action::none);
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, ForwardSlashesInPathEntriesAreNormalized)
+    {
+        // Before entries were normalized, a path entry written with '/' never matched.
+        os().images[3960] = { L"tool.exe", L"C:\\Tools\\tool.exe" };
+        add_everywhere(3960, 1000);
+        lookup_v4 l4;
+
+        routing_config config;
+        config.proxies.push_back({});
+        ASSERT_TRUE(proxy::associate_process_name_pattern(config.proxy_to_names, 0, 1, L"C:/Tools/"));
+        expect_route(config.route<tcp, ipv4>(tcp4(l4, 1000)), proxy_port_action::proxy, 40001);
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, NonAsciiPathEntriesMatchInvariantUppercase)
+    {
+        os().images[3980] = { L"game.exe", L"C:\\Игры\\x.exe" };
+        add_everywhere(3980, 1000);
+        lookup_v4 l4;
+
+        routing_config config;
+        config.proxies.push_back({});
+        ASSERT_TRUE(proxy::associate_process_name_pattern(config.proxy_to_names, 0, 1, L"c:/игры/**"));
+        expect_route(config.route<tcp, ipv4>(tcp4(l4, 1000)), proxy_port_action::proxy, 40001);
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, ExclusionPatternMatchesTheWholeExecutablePath)
+    {
+        os().images[3970] = { L"game.exe", L"C:\\Games\\game.exe" };
+        os().images[3971] = { L"game.exe", L"D:\\Copy\\C:\\Games\\game.exe" };
+        add_everywhere(3970, 1000);
+        add_everywhere(3971, 2000);
+        lookup_v4 l4;
+
+        routing_config config;
+        config.proxies.push_back({});
+        config.proxy_to_names.emplace(0, L"");
+        // Stored as socks_local_router::exclude_process_name stores it.
+        config.excluded.push_back(iphelper::network_process::to_upper(proxy::normalize_app_match_entry(L"c:/games/*.exe")));
+
+        const auto excluded = tcp4(l4, 1000);
+        expect_route(config.route<tcp, ipv4>(excluded), proxy_port_action::none);
+        EXPECT_TRUE(excluded->excluded);
+
+        const auto other = tcp4(l4, 2000);
+        expect_route(config.route<tcp, ipv4>(other), proxy_port_action::proxy, 40001);
+        EXPECT_FALSE(other->excluded) << "a pattern exclusion is anchored, unlike a substring exclusion";
+    }
+
     TEST_F(OwnerRoutingPolicyTest, RefreshedCaptureStartsWithFreshRoutingState)
     {
         os().images[3900] = image(L"OTHER.EXE");
@@ -672,5 +742,9 @@ namespace
         ASSERT_EQ(proxy_to_names.size(), 1u);
         EXPECT_EQ(proxy_to_names.begin()->first, 0u);
         EXPECT_EQ(proxy_to_names.begin()->second, L"APP.EXE") << "the pattern is upper-cased, as the router matches it";
+
+        ASSERT_TRUE(proxy::associate_process_name_pattern(proxy_to_names, 0, 1, L"c:/apps/**"));
+        EXPECT_EQ(std::next(proxy_to_names.begin())->second, L"C:\\APPS\\**")
+            << "'/' is normalized to '\\' for every entry";
     }
 }

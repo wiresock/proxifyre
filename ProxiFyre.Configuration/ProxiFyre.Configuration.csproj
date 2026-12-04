@@ -68,6 +68,7 @@
     <Reference Include="System.Core" />
   </ItemGroup>
   <ItemGroup>
+    <Compile Include="ApplicationMatchPattern.cs" />
     <Compile Include="ConfigurationFileStore.cs" />
     <Compile Include="ConfigurationNormalizer.cs" />
     <Compile Include="ConfigurationSerializer.cs" />

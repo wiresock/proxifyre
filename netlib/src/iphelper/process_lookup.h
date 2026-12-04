@@ -2,6 +2,7 @@
 
 #include "owner_module_resolver.h"
 #include "owner_memo.h"
+#include "../tools/invariant_case.h"
 
 namespace iphelper
 {
@@ -118,17 +119,15 @@ namespace iphelper
         }
 
         /**
-         * @brief Converts a string to uppercase.
+         * @brief Converts a string to invariant Unicode uppercase.
          *
-         * @param str Input string to convert
-         * @return Uppercase version of the input string
-         *
-         * @note Uses std::ranges::transform with ::towupper for Unicode-aware conversion
+         * Used for process names and executable paths so matching is case-insensitive
+         * for non-ASCII letters too (for example "C:\\Игры\\**" and "c:\\игры\\x.exe").
+         * The conversion runs once when the identity is built, not on the packet path.
+         * See tools::strings::to_upper_invariant().
          */
         static std::wstring to_upper(const std::wstring& str) {
-            std::wstring upper_case;
-            std::ranges::transform(str, std::back_inserter(upper_case), ::towupper);
-            return upper_case;
+            return tools::strings::to_upper_invariant(str);
         }
 
         /// Service names need no device path; a DOS drive path with no conversion is partial.

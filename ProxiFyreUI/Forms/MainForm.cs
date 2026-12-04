@@ -247,8 +247,10 @@ namespace ProxiFyreUI.Forms
                 enabledCell.Value = enabled;
             enabledCell.ToolTipText = enabled && isDnsProxy ? ProxyRuleEditorForm.DisabledDnsProxyMessage : string.Empty;
 
+            // Info messages are shown in the rule editor and do not mark the row. Warnings,
+            // including a legacy '/' now read as '\', do mark the row.
             var messages = validation.Issues
-                .Where(issue => issue.ProxyRuleIndex == index)
+                .Where(issue => issue.ProxyRuleIndex == index && issue.Severity != ValidationSeverity.Info)
                 .Select(issue => issue.Message)
                 .ToList();
             if (rule != null && !rule.Enabled && hasLaterRules && rule.AppNames != null &&
@@ -902,7 +904,7 @@ namespace ProxiFyreUI.Forms
                 return;
             var configuration = _workspace.Configuration;
             using (var dialog = new InputDialog("Add exclusion",
-                "Enter a process name or path substring. Exclusion matching is deliberately permissive:"))
+                "Enter a name or path substring (matched permissively) or a pattern (C:\\Games\\**):"))
             {
                 if (ShowConfigurationDialog(dialog) == DialogResult.OK)
                     AddExclusions(configuration, new[] { dialog.Value });
@@ -917,7 +919,10 @@ namespace ProxiFyreUI.Forms
             var added = false;
             foreach (var value in values.Where(value => !string.IsNullOrWhiteSpace(value)))
             {
-                if (exclusions.Any(existing => string.Equals(existing, value, StringComparison.OrdinalIgnoreCase)))
+                // As in the rule editor: "C:/Tools/" duplicates "C:\Tools\", and "C:\Games\**\**" is "C:\Games\**".
+                var canonical = ApplicationMatchPattern.CanonicalizePattern(value);
+                if (exclusions.Any(existing => string.Equals(
+                        ApplicationMatchPattern.CanonicalizePattern(existing), canonical, StringComparison.OrdinalIgnoreCase)))
                     continue;
                 exclusions.Add(value);
                 added = true;

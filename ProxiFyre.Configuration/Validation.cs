@@ -7,8 +7,9 @@ namespace ProxiFyre.Configuration
 {
     public enum ValidationSeverity
     {
-        Warning,
-        Error
+        Warning = 0,
+        Error = 1,
+        Info = 2 // added last so the existing values and default(ValidationSeverity) are unchanged
     }
 
     public sealed class ValidationIssue
@@ -67,8 +68,12 @@ namespace ProxiFyre.Configuration
 
         public bool HasWarnings => _issues.Any(issue => issue.Severity == ValidationSeverity.Warning);
 
+        public bool HasInfo => _issues.Any(issue => issue.Severity == ValidationSeverity.Info);
+
         public IEnumerable<ValidationIssue> Errors => _issues.Where(issue => issue.Severity == ValidationSeverity.Error);
 
         public IEnumerable<ValidationIssue> Warnings => _issues.Where(issue => issue.Severity == ValidationSeverity.Warning);
+
+        public IEnumerable<ValidationIssue> Infos => _issues.Where(issue => issue.Severity == ValidationSeverity.Info);
     }
 }

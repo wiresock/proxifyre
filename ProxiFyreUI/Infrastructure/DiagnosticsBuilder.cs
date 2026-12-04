@@ -66,7 +66,8 @@ namespace ProxiFyreUI.Infrastructure
             {
                 builder.AppendLine("Configuration validation: " +
                     (context.Validation.HasErrors ? "Invalid" : "Valid") +
-                    $" ({context.Validation.Errors.Count()} error(s), {context.Validation.Warnings.Count()} warning(s))");
+                    $" ({context.Validation.Errors.Count()} error(s), {context.Validation.Warnings.Count()} warning(s), " +
+                    $"{context.Validation.Infos.Count()} information message(s))");
                 foreach (var issue in context.Validation.Issues)
                     builder.AppendLine($"  {issue.Severity} [{issue.Code}] " + Redact(issue.Message, secrets));
             }
