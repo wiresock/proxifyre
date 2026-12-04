@@ -660,6 +660,51 @@ namespace ProxiFyre.Tests
             HasIssue(_validator.Validate(configuration), "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
         }
 
+        [TestCase(@"C:\Apps\chrome", @"**\chrome*.exe")]
+        [TestCase(@"**\chrome*.exe", @"C:\Apps\chrome")]
+        [TestCase(@"C:\Apps\chrome", @"**\chrome.exe")]
+        [TestCase(@"**\chrome.exe", @"C:\Apps\chrome")]
+        [TestCase(@"C:\Apps\Chrome", @"**\chrome*.exe")]
+        [TestCase(@"**\chrome*.EXE", @"c:\apps\CHROME")]
+        [TestCase(@"C:\Apps\chrome", @"**\chrom?.exe")]
+        [TestCase(@"**\chrom?.exe", @"C:\Apps\chrome")]
+        [TestCase(@"C:\Apps\chro", @"**\chrome*.exe")]
+        [TestCase(@"**\chrome*.exe", @"C:\Apps\chro")]
+        [TestCase(@"C:\Apps\chro", @"**\chrome.exe")]
+        [TestCase(@"**\chrome.exe", @"C:\Apps\chro")]
+        public void PlainPathFileNameStemsShadowCompatibleFileNamePatterns(string earlier, string later)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { earlier };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { later };
+            configuration.Proxies.Add(second);
+
+            HasIssue(_validator.Validate(configuration), "APP_MATCH_SHADOWED", ValidationSeverity.Warning);
+        }
+
+        [TestCase(@"C:\Apps\firefox", @"**\chrome*.exe")]
+        [TestCase(@"**\chrome*.exe", @"C:\Apps\firefox")]
+        [TestCase(@"C:\Apps\", @"**\chrome*.exe")]
+        [TestCase(@"**\chrome*.exe", @"C:\Apps\")]
+        [TestCase(@"C:\Apps\chrome", @"**\ch???.exe")]
+        [TestCase(@"**\ch???.exe", @"C:\Apps\chrome")]
+        [TestCase(@"C:\Apps\firefox", @"**\chrome.exe")]
+        [TestCase(@"**\chrome.exe", @"C:\Apps\firefox")]
+        [TestCase(@"C:\Apps\chrome", @"**\chromium.exe")]
+        [TestCase(@"**\chromium.exe", @"C:\Apps\chrome")]
+        public void UnrelatedPlainPathTailsDoNotShadowFileNamePatterns(string earlier, string later)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { earlier };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { later };
+            configuration.Proxies.Add(second);
+
+            NoIssueWithPrefix(_validator.Validate(configuration), "APP_MATCH_SHADOWED");
+        }
+
+
         [Test]
         public void OverlapWarningsAreSymmetricForAPatternCorpus()
         {
@@ -669,7 +714,9 @@ namespace ProxiFyre.Tests
                 @"C:\Games\**", @"C:\", "chrome", "chrome.exe", @"C:\Games\chrome.exe",
                 @"C:\Tools\chrome_proxy.exe", @"**\*.exe", @"?:\**",
                 @"D:\Tools\12\*.exe", @"C:\Program Files\Vendor11\", @"C:\**",
-                @"**\firefox.exe", @"C:\Games\*.exe", @"\Steam\", @"**\steam.exe"
+                @"**\firefox.exe", @"C:\Games\*.exe", @"\Steam\", @"**\steam.exe",
+                @"C:\Apps\chrome", @"C:\Apps\firefox", @"C:\Apps\chro", @"C:\Apps\",
+                @"**\chromium.exe"
             };
 
             var mismatches = new System.Collections.Generic.List<string>();

@@ -1336,8 +1336,11 @@ namespace ProxiFyre.Configuration
 
         /// <summary>
         /// The same rule as a file-name entry against a plain path, plus drive-wide substrings
-        /// such as "C:\" (an empty tail would otherwise hide the overlap), and wildcard
-        /// file-name segments compared with <see cref="SegmentsCompatible"/>.
+        /// such as "C:\" (an empty tail would otherwise hide the overlap). A plain path is a
+        /// substring, so its tail is only the start of a file name ("C:\Apps\chrome" shares
+        /// C:\Apps\chrome.exe with "**\chrome*.exe"). A wildcard file-name segment is tested
+        /// with <see cref="SegmentMatchesStartOf"/>; a literal one also overlaps when it starts
+        /// with the tail ("**\chrome.exe" against "C:\Apps\chro").
         /// </summary>
         private static bool PlainPathOverlapsFileName(string path, string fileName)
         {
@@ -1347,8 +1350,9 @@ namespace ProxiFyre.Configuration
             if (string.IsNullOrEmpty(pathTail))
                 return false;
             return ApplicationMatchPattern.HasWildcard(fileName)
-                ? SegmentsCompatible(pathTail, fileName)
-                : NameMatchesOverlap(pathTail, fileName);
+                ? SegmentMatchesStartOf(fileName, pathTail)
+                : NameMatchesOverlap(pathTail, fileName) ||
+                  fileName.StartsWith(pathTail, StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool IsAnchoredLiteralPath(string value)
