@@ -263,9 +263,16 @@ namespace
         EXPECT_TRUE(proxy::match_path_pattern(fold(L"C:\\Straße\\Stra?e.exe"), fold(L"c:\\straße\\straße.exe")));
         EXPECT_FALSE(proxy::match_path_pattern(fold(L"C:\\Strasse\\**"), fold(L"C:\\Straße\\x.exe")));
         EXPECT_EQ(fold(L"\u01DD"), std::wstring(L"\u018E"));
-        // The generated table covers the whole BMP, like .NET ToUpperInvariant.
-        EXPECT_EQ(fold(L"\u0253\u0561\u1EA1\u03F2\uFF41\u1F80\u017F"),
-            std::wstring(L"\u0181\u0531\u1EA0\u03F9\uFF21\u1F88S"));
+        // Letters beyond Latin-1 fold the same way on Windows (LCMapStringEx) and in the fallback.
+        EXPECT_EQ(fold(L"\u0253\u0561\u1EA1\u03F2\uFF41\u1F80"),
+            std::wstring(L"\u0181\u0531\u1EA0\u03F9\uFF21\u1F88"));
+        // The generated fallback table covers the whole BMP with the Unicode simple mapping, so
+        // it maps long s (U+017F) to 'S'. Windows invariant casing, which the engine and the
+        // .NET Framework validator use there, leaves it unchanged.
+        EXPECT_EQ(tools::strings::detail::simple_upper(L'\u017F'), L'S');
+#ifdef _WIN32
+        EXPECT_EQ(fold(L"\u017F"), std::wstring(L"\u017F"));
+#endif
         EXPECT_EQ(fold(L"\u0131"), std::wstring(L"\u0131")) << ".NET leaves dotless i unchanged";
         // Invariant casing, not Turkish: "i" becomes "I", and dotted capital I stays as it is.
         EXPECT_EQ(fold(L"i"), std::wstring(L"I"));
