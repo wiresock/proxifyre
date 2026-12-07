@@ -71,6 +71,7 @@ namespace ProxiFyre.Configuration
             }
 
             ValidateCatchAllOrdering(configuration.Proxies, issues);
+            ValidateIncludeChildrenExclusions(configuration.Proxies, configuration.Excludes, issues);
             ValidateApplicationOverlap(configuration.Proxies, issues);
             ValidateProxyIds(configuration.Proxies, configuration.Dns, issues);
             ValidateDns(configuration.Dns, configuration.Proxies, issues);
@@ -354,7 +355,7 @@ namespace ProxiFyre.Configuration
             var path = prefix + ".includeChildren";
             if (!IsEnabled(rule))
             {
-                issues.Add(Info(
+                issues.Add(Warning(
                     "INCLUDE_CHILDREN_RULE_DISABLED",
                     "includeChildren has no effect while the rule is disabled.",
                     path,
@@ -389,6 +390,49 @@ namespace ProxiFyre.Configuration
                     "instead.",
                     path,
                     ruleIndex));
+            }
+        }
+
+        /// <summary>
+        /// An exclusion also ends child-process inheritance: the engine walks a process's ancestors
+        /// from the nearest one, and an ancestor that matches an exclusion stops the walk, so
+        /// nothing further up is inherited. Excluding a shell or launcher that includeChildren
+        /// applications start their helpers through (cmd, powershell, ...) therefore cuts those
+        /// helpers off from the application's proxy. Only file-name entries are checked, against the
+        /// names in BroadIncludeChildrenRoots, because the path of an ancestor is not known here.
+        /// </summary>
+        private static void ValidateIncludeChildrenExclusions(IList<ProxyRule> rules, IList<string> excludes,
+            ICollection<ValidationIssue> issues)
+        {
+            if (rules == null || excludes == null ||
+                !rules.Any(rule => rule != null && rule.IncludeChildren && IsEnabled(rule) &&
+                                   (rule.AppNames ?? new List<string>()).Any(entry => !string.IsNullOrWhiteSpace(entry))))
+            {
+                return;
+            }
+
+            for (var index = 0; index < excludes.Count; index++)
+            {
+                var entry = excludes[index];
+                if (string.IsNullOrWhiteSpace(entry))
+                    continue;
+                entry = entry.Trim();
+                if (entry.IndexOfAny(new[] { '\\', '/', '*', '?' }) >= 0)
+                    continue;
+
+                var shell = BroadIncludeChildrenRoots
+                    .Where(root => (root + ".exe").IndexOf(entry, StringComparison.OrdinalIgnoreCase) >= 0)
+                    .OrderBy(root => root, StringComparer.OrdinalIgnoreCase)
+                    .FirstOrDefault();
+                if (shell == null)
+                    continue;
+
+                issues.Add(Warning(
+                    "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN",
+                    "The exclusion '" + Abbreviate(entry, 64) + "' matches " + shell + ".exe. A process that matches an exclusion " +
+                    "also stops child-process inheritance: programs started through it do not inherit the proxy of an " +
+                    "includeChildren application further up. Exclude the specific programs instead.",
+                    "excludes[" + index + "]"));
             }
         }
 

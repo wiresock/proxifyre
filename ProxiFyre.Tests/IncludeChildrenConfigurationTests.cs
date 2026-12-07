@@ -182,7 +182,7 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
-        public void FlagOnADisabledRuleIsReportedAsInformation()
+        public void FlagOnADisabledRuleIsReportedAsAWarning()
         {
             var configuration = TestModels.ValidConfiguration();
             var second = TestModels.ValidRule();
@@ -192,7 +192,7 @@ namespace ProxiFyre.Tests
             configuration.Proxies.Add(second);
 
             var issue = IssuesWithCode(configuration, "INCLUDE_CHILDREN_RULE_DISABLED").Single();
-            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Info));
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Warning));
             Assert.That(issue.Path, Is.EqualTo("proxies[1].includeChildren"));
             Assert.That(issue.ProxyRuleIndex, Is.EqualTo(1));
 
@@ -260,5 +260,59 @@ namespace ProxiFyre.Tests
             configuration.Proxies[0].AppNames = new List<string> { "explorer", "cmd" };
             Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_BROAD_ROOT"), Is.Empty);
         }
-    }
+    
+        [TestCase("cmd")]
+        [TestCase("CMD.EXE")]
+        [TestCase("powershell")]
+        [TestCase("shell")]
+        [TestCase("host")]
+        [TestCase("exe")]
+        public void ExcludingAShellBreaksTheChainAndIsWarned(string exclusion)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Proxies[0].IncludeChildren = true;
+            configuration.Excludes = new List<string> { "unrelated", exclusion };
+
+            var issue = IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN").First();
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            Assert.That(issue.Path, Is.EqualTo("excludes[1]"));
+            Assert.That(issue.ProxyRuleIndex, Is.Null);
+            StringAssert.Contains("inherit", issue.Message);
+            Assert.That(_validator.Validate(configuration).IsValid, Is.True, "a warning, not an error");
+        }
+
+        [Test]
+        public void ExclusionsOfOtherProgramsAndPathEntriesAreNotWarned()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Proxies[0].IncludeChildren = true;
+            configuration.Excludes = new List<string> { "chrome", "", @"C:\Windows\System32\", "C:/Tools/**", "*cmd*" };
+
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN"), Is.Empty);
+        }
+
+        [Test]
+        public void ExcludingAShellIsNotWarnedWithoutAnActiveIncludeChildrenRule()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Excludes = new List<string> { "cmd" };
+
+            // No rule includes children.
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN"), Is.Empty);
+
+            // The rule that does is disabled, or has only the catch-all.
+            configuration.Proxies[0].IncludeChildren = true;
+            configuration.Proxies[0].Enabled = false;
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN"), Is.Empty);
+            configuration.Proxies[0].Enabled = true;
+            configuration.Proxies[0].AppNames = new List<string> { "" };
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN"), Is.Empty);
+
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN").Count(), Is.EqualTo(1));
+        }
+}
 }
