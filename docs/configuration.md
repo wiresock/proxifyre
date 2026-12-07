@@ -73,6 +73,7 @@ Process ownership lookup is best effort for a standard user. ProxiFyre can route
 | `id` | Optional stable identifier used to reference this rule's proxy, for example from `dns.proxyId`. 1–64 letters, digits, `-`, `_`, or `.`; unique, case-insensitive. Unlike the rule position it survives reordering. An empty or whitespace id means no id. An invalid or duplicate id is an error only when `dns.proxyId` in `Proxy` mode refers to it; otherwise it is reported as a warning, has no effect, and is removed when the GUI saves the configuration. Two exceptions: every rule with an id that `dns.proxyId` names keeps it, and of rules sharing any other valid id, the first keeps it. |
 | `enabled` | When `false`, the engine skips the rule at startup and leaves it in the file so it can be turned back on later. Omitted, `null`, or `true` means the rule is active. The strings `"true"` and `"false"` are also accepted and saved as booleans; any other value, such as a number or `"yes"`, or two keys that differ only in case (`enabled` and `Enabled`), is ignored with an `ENABLED_FLAG_IGNORED` warning, so the rule stays enabled as it was before this property existed; the GUI drops the ignored value when it saves. Existing configurations without this property are unchanged. When upgrading to 2.8.0, a `false` value that an earlier version ignored takes effect; if that rule is the DNS proxy in `Proxy` mode, the service does not start until the rule is enabled. ProxiFyre 2.7.0 and earlier do not recognize `enabled` and run every rule, including disabled ones; before going back to such a version, delete the disabled rules or at least move a disabled catch-all rule last, because it would otherwise shadow every later rule. |
 | `appNames` | Application names, path substrings, or path patterns such as `C:\Games\**` matched by this rule. An explicit empty string is the catch-all. See [Application matching and rule order](#application-matching-and-rule-order). |
+| `includeChildren` | When `true`, processes started by an application this rule matches, and their descendants at any depth, use this rule's proxy too, even when their executables are elsewhere. Omitted, `null`, or `false` means only the matched applications themselves. Accepted values and ignored values follow `enabled`; an ignored value leaves the option off with an `INCLUDE_CHILDREN_IGNORED` warning. See [Child processes](#child-processes). |
 | `socks5ProxyEndpoint` | SOCKS5 hostname or IPv4 address plus port, for example `proxy.example.com:1080`. |
 | `username`, `password` | Optional SOCKS5 authentication. Configure both or neither. |
 | `socks5Transport` | `TCP` for normal SOCKS5 or `TLS` for SOCKS5-over-TLS. Default: `TCP`. |
@@ -137,6 +138,37 @@ Behavior changes in 2.9.0:
 - Names, path substrings, and exclusions of every kind are now compared with invariant Unicode uppercase, not only path patterns. In 2.8.0 the engine used the C runtime `towupper` without calling `setlocale`. In that setup non-ASCII letters such as Cyrillic or `ä` were, as far as we can tell, compared case-sensitively; that earlier behavior has not been verified on Windows. An existing entry such as `игра` or `Ärger` can now match a process whose name or path differs only in case.
 - Path entries containing `*` or `?` are now patterns. Previously they were substrings, which almost never occur in a path, so such entries almost never matched. The `?` of a leading `\\?\` prefix does not count: an entry such as `\\?\UNC\server\share\` is still a substring and matches as before. Only the whole prefix counts, though. An entry with only part of one, such as `?\UNC\` or `\\?` with no trailing `\`, used to be a substring that could match a process started through a long path. It is now a pattern that never matches, and the validator's `*_PATTERN_NOT_ANCHORED` warning explains how to write it with the whole `\\?\` prefix.
 - ProxiFyre 2.8.0 and earlier treat patterns as never matching and do not match entries written with `/`. Before going back to such a version, replace patterns with plain path substrings, for example `C:\Games\` instead of `C:\Games\**`, and `/` with `\`.
+
+## Child processes
+
+Some applications do their network work in helper processes they start themselves, for example a command-line tool that runs `node.exe`, `git.exe`, or a shell from its own folder or from the system. Set `"includeChildren": true` on the application's rule (in the GUI, **Also route child processes started by these applications**) to route those helpers through the same proxy:
+
+```json
+{
+  "appNames": ["codex"],
+  "includeChildren": true,
+  "socks5ProxyEndpoint": "127.0.0.1:1080"
+}
+```
+
+How a connection's process is matched:
+
+1. [Exclusions](#exclusions) are checked first, against the process itself. An excluded process is never proxied, also not as a child. Exclusions are not inherited: an excluded process does not stop its own children from inheriting a rule from an ancestor further up.
+2. Rules that match the process itself are tried in order, exactly as without this option. A child that a rule matches directly uses that rule, not its parent's.
+3. Otherwise the process's ancestors are tried, nearest first (parent, then grandparent, and so on). The first ancestor that a rule with `includeChildren` matches decides; among several such rules the earlier one wins.
+4. Otherwise the catch-all rule (`""`), if any.
+
+Inheritance follows the actual process tree, not executable names: a `node.exe` started by the matched application is proxied, while another `node.exe` started from Explorer is not. A process stays a descendant after its parent exits (for up to 10 minutes after that exit, which covers launchers that start a tool and exit immediately). Only processes started as children are covered. Windows services, scheduled tasks, COM or WMI servers, and processes started through a broker such as `explorer.exe` or `RuntimeBroker.exe` are not children of the application in the Windows process tree, even when the application asked for them.
+
+The option has no cost and changes nothing unless at least one enabled rule sets it. Then the service follows process starts with an Event Tracing for Windows (ETW) session named `ProxiFyreProcessTree`, which is stopped when the service stops or restarts. The session requires the elevated service on Windows 8.1 or later. If it cannot be started (for example on Windows 7, in the unelevated console mode, or when the system has no free trace sessions), the log says so with a warning, child processes are not included, and every other rule keeps working. If Windows reports lost events, a child may be missed and go to the catch-all or directly; the log reports how many.
+
+Notes:
+
+- Because inheritance applies before the catch-all, a catch-all rule always acts last for processes that could inherit a rule, even if it is not the last rule. Put the catch-all last anyway (`CATCH_ALL_NOT_LAST`).
+- `includeChildren` on a rule that only contains the catch-all has no effect (`INCLUDE_CHILDREN_NO_EFFECT`), and neither does it on a disabled rule (`INCLUDE_CHILDREN_RULE_DISABLED`).
+- Setting it on a shell or a system process, such as `explorer`, `cmd`, `powershell`, `pwsh`, `WindowsTerminal`, or `svchost`, routes most programs the user runs. The validator warns (`INCLUDE_CHILDREN_BROAD_ROOT`); match the application instead.
+- A connection decided directly before ProxiFyre learned of its process's start keeps that decision. This can happen only for a process that connects within a fraction of a second of starting and whose parent has already exited.
+- ProxiFyre 2.9.0 and earlier ignore `includeChildren` and keep it in the file; with them, child processes are routed by their own names as before.
 
 ## Exclusions
 

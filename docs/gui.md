@@ -46,6 +46,8 @@ Routing rules are evaluated from top to bottom, and the first match wins. Use **
 
 Application entries without a slash match an executable name. Entries containing a slash or backslash match against the full path, as a substring, or, when they also contain `*` or `?`, as a pattern that must match the whole path; `/` and `\` are equivalent (see [path patterns](configuration.md#path-patterns)). **Add folder...** picks a folder and adds `<folder>\**`, which matches every program in that folder and its subfolders. Choosing a drive root (`C:\`) asks for confirmation, because the entry becomes `C:\**` and matches every program on that drive. **Add manually** keeps the entry as typed. Exclusions are separate from routing entries, take priority over catch-all routing, and deliberately use permissive process-name or path-substring matching. An exclusion that contains `*` or `?` is a path pattern and must match the whole executable path, the same way as in `appNames`. Exclude the carrier process of another VPN or tunnel when necessary to avoid recursive routing.
 
+**Also route child processes started by these applications** in the rule editor sets `includeChildren`: processes that the rule's applications start, and their descendants, use the same proxy unless a rule matches them directly or they are excluded. The rule list shows such a rule's applications with "(+ child processes)". See [child processes](configuration.md#child-processes) for the requirements and limits.
+
 Each newly edited rule requires:
 
 - a hostname or IPv4 upstream plus a port from 1 through 65535;
