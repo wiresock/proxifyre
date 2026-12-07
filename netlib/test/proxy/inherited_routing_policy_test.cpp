@@ -2,7 +2,7 @@
 // test match_app_entry() (app_match_pattern.h).
 //
 // Order: a direct match on the owner, then the nearest ancestor matched by a rule with
-// includeChildren, then the catch-all. Inheritance follows process instances (the ancestors the
+// includeChildren (an excluded ancestor breaks the chain there), then the catch-all. Inheritance follows process instances (the ancestors the
 // caller supplies), never names alone. owner_routing_policy_test.cpp covers the router-facing
 // select_proxy_port() overload with exclusions and limited mode on Windows.
 //
@@ -22,6 +22,7 @@ namespace
 {
     using proxy::inheritance_ancestor;
     using proxy::match_app_entry;
+    using proxy::match_exclusion_entry;
     using proxy::rule_match;
     using proxy::rule_match_kind;
     using proxy::select_rule_with_inheritance;
@@ -50,10 +51,11 @@ namespace
     };
 
     decision decide(const names_t& names, const std::vector<bool>& include_children, const std::wstring& name,
-        const std::wstring& path, const std::vector<inheritance_ancestor>& chain)
+        const std::wstring& path, const std::vector<inheritance_ancestor>& chain,
+        const std::vector<std::wstring>& excluded = {})
     {
         decision d;
-        d.match = select_rule_with_inheritance(names, include_children, name, path,
+        d.match = select_rule_with_inheritance(names, include_children, excluded, name, path,
             [&](std::vector<inheritance_ancestor>& out)
             {
                 ++d.ancestor_calls;
@@ -268,4 +270,171 @@ TEST(InheritedRoutingPolicyTest, WithoutInheritanceTheOrderEqualsTheFirstMatchLo
             EXPECT_EQ(d.ancestor_calls, 0);
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Exclusions break the inheritance chain.
+
+TEST(InheritedRoutingPolicyTest, AnExcludedAncestorBreaksTheChain)
+{
+    // node <- cmd <- pwsh <- codex <- explorer. pwsh is excluded: codex, further up, is not
+    // inherited from, and without a catch-all the owner is not proxied.
+    const auto names = rules({ { 0, L"CODEX" } });
+    const auto d = decide(names, { true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain, { L"PWSH" });
+
+    EXPECT_EQ(d.match.kind, rule_match_kind::none);
+    EXPECT_TRUE(d.match.chain_broken);
+    EXPECT_EQ(d.match.ancestor_index, 1u) << "the excluded ancestor";
+    EXPECT_EQ(d.ancestor_calls, 1);
+}
+
+TEST(InheritedRoutingPolicyTest, AnExcludedAncestorFallsThroughToTheCatchAll)
+{
+    const auto names = rules({ { 0, L"CODEX" }, { 1, L"" } });
+    const auto d = decide(names, { true, false }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain, { L"PWSH" });
+
+    EXPECT_EQ(d.match.kind, rule_match_kind::catch_all);
+    EXPECT_EQ(d.match.proxy_id, 1u);
+    EXPECT_TRUE(d.match.chain_broken);
+}
+
+TEST(InheritedRoutingPolicyTest, AMatchNearerThanTheExcludedAncestorStillInherits)
+{
+    // The chain is walked nearest first: pwsh matches a rule before codex's excluded ancestor
+    // is reached (explorer is the excluded one, above codex).
+    const auto names = rules({ { 0, L"CODEX" }, { 1, L"PWSH" } });
+    auto d = decide(names, { true, true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain, { L"EXPLORER" });
+    EXPECT_EQ(d.match.kind, rule_match_kind::inherited);
+    EXPECT_EQ(d.match.proxy_id, 1u);
+    EXPECT_FALSE(d.match.chain_broken);
+
+    // An exclusion above the matching ancestor does not matter either.
+    d = decide(rules({ { 0, L"CODEX" } }), { true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain, { L"EXPLORER" });
+    EXPECT_EQ(d.match.kind, rule_match_kind::inherited);
+    EXPECT_EQ(d.match.ancestor_index, 2u);
+    EXPECT_FALSE(d.match.chain_broken);
+}
+
+TEST(InheritedRoutingPolicyTest, AnExcludedAncestorDoesNotInheritItself)
+{
+    // codex is both matched by an includeChildren rule and excluded: the exclusion wins (as for
+    // a socket owner), so it neither inherits nor lets anything above it inherit.
+    const auto names = rules({ { 0, L"CODEX" } });
+    const auto d = decide(names, { true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain, { L"CODEX" });
+
+    EXPECT_EQ(d.match.kind, rule_match_kind::none);
+    EXPECT_TRUE(d.match.chain_broken);
+    EXPECT_EQ(d.match.ancestor_index, 2u);
+}
+
+TEST(InheritedRoutingPolicyTest, AnExclusionOfTheNearestAncestorBreaksBeforeAnything)
+{
+    const auto names = rules({ { 0, L"CMD" }, { 1, L"CODEX" } });
+    const auto d = decide(names, { true, true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain,
+        { L"C:\\WINDOWS\\SYSTEM32\\CMD.EXE" });
+
+    EXPECT_EQ(d.match.kind, rule_match_kind::none);
+    EXPECT_TRUE(d.match.chain_broken);
+    EXPECT_EQ(d.match.ancestor_index, 0u);
+}
+
+TEST(InheritedRoutingPolicyTest, AnExclusionOfAProcessInOtherChainsOnlyAffectsItsOwnChain)
+{
+    // The exclusion names PWSH; a chain without pwsh inherits as usual.
+    const auto names = rules({ { 0, L"CODEX" } });
+    const std::vector<inheritance_ancestor> chain{
+        ancestor(400, L"CMD.EXE", L"C:\\WINDOWS\\SYSTEM32\\CMD.EXE"),
+        ancestor(200, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE"),
+    };
+    const auto d = decide(names, { true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", chain, { L"PWSH" });
+    EXPECT_EQ(d.match.kind, rule_match_kind::inherited);
+    EXPECT_FALSE(d.match.chain_broken);
+}
+
+TEST(InheritedRoutingPolicyTest, ExclusionPatternsAndUnknownAncestorPaths)
+{
+    const auto names = rules({ { 0, L"CODEX" } });
+    // A path pattern excludes an ancestor by its whole path.
+    auto d = decide(names, { true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain, { L"C:\\WINDOWS\\SYSTEM32\\**" });
+    EXPECT_TRUE(d.match.chain_broken);
+    EXPECT_EQ(d.match.kind, rule_match_kind::none);
+
+    // An ancestor whose path is unknown can only be excluded by a name entry; a path entry cannot
+    // break the chain there.
+    const std::vector<inheritance_ancestor> no_path{ ancestor(300, L"PWSH.EXE"), ancestor(200, L"CODEX.EXE") };
+    d = decide(names, { true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", no_path, { L"C:\\PROGRAM FILES\\POWERSHELL\\" });
+    EXPECT_FALSE(d.match.chain_broken);
+    EXPECT_EQ(d.match.kind, rule_match_kind::inherited);
+    d = decide(names, { true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", no_path, { L"PWSH" });
+    EXPECT_TRUE(d.match.chain_broken);
+    EXPECT_EQ(d.match.kind, rule_match_kind::none);
+}
+
+TEST(InheritedRoutingPolicyTest, WithoutAnExclusionNothingIsBroken)
+{
+    const auto names = rules({ { 0, L"CODEX" } });
+    const auto d = decide(names, { true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain, { L"UNRELATED", L"" });
+    EXPECT_EQ(d.match.kind, rule_match_kind::inherited);
+    EXPECT_FALSE(d.match.chain_broken);
+}
+
+TEST(InheritedRoutingPolicyTest, ADirectMatchNeverConsultsTheChain)
+{
+    // The owner's own exclusion is handled before (owner_eligible_for_match); a direct match
+    // never walks the ancestors, so an excluded ancestor is irrelevant to it.
+    const auto names = rules({ { 0, L"NODE" }, { 1, L"CODEX" } });
+    const auto d = decide(names, { false, true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain, { L"PWSH" });
+    EXPECT_EQ(d.match.kind, rule_match_kind::direct);
+    EXPECT_EQ(d.ancestor_calls, 0);
+    EXPECT_FALSE(d.match.chain_broken);
+}
+
+// ---------------------------------------------------------------------------------------------
+// match_exclusion_entry(): the test the router applied inline before it was extracted.
+
+namespace
+{
+    /// The expression owner_eligible_for_match() used before match_exclusion_entry() existed
+    /// (2.9.0), kept verbatim as the reference.
+    bool legacy_exclusion_test(const std::wstring& excluded_entry, const std::wstring& name, const std::wstring& path)
+    {
+        return !excluded_entry.empty() &&
+            (proxy::is_path_match_pattern(excluded_entry)
+                ? proxy::match_path_pattern(excluded_entry, path)
+                : (excluded_entry.find_first_of(L"\\/") != std::wstring::npos)
+                    ? (path.find(excluded_entry) != std::wstring::npos)
+                    : (name.find(excluded_entry) != std::wstring::npos));
+    }
+}
+
+TEST(MatchExclusionEntryTest, EqualsTheInlineTestOfEarlierReleasesForEveryCombination)
+{
+    const std::vector<std::wstring> entries{ L"", L"CHROME", L"CHROME.EXE", L"EXE", L"C:\\TOOLS\\", L"C:/TOOLS/",
+        L"\\TOOLS\\", L"C:\\TOOLS\\**", L"C:\\*\\CHROME.EXE", L"**\\CHROME*.EXE", L"C:\\TOOLS\\CHROME?.EXE",
+        L"\\\\?\\UNC\\SERVER\\", L"CODEX", L"*", L"?", L"C:\\" };
+    const std::vector<std::pair<std::wstring, std::wstring>> processes{
+        { L"CHROME.EXE", L"C:\\TOOLS\\CHROME.EXE" }, { L"CHROME_PROXY.EXE", L"C:\\TOOLS\\SUB\\CHROME_PROXY.EXE" },
+        { L"CHROME.EXE", L"" }, { L"SVCHOST", L"" }, { L"NODE.EXE", L"\\\\SERVER\\SHARE\\NODE.EXE" },
+        { L"CODEX.EXE", L"C:\\USERS\\U\\CODEX.EXE" }, { L"A", L"C:\\A" }, { L"", L"" } };
+    int compared = 0;
+    for (const auto& entry : entries)
+    {
+        for (const auto& [name, path] : processes)
+        {
+            SCOPED_TRACE(::testing::Message() << "entry=" << std::string(entry.begin(), entry.end())
+                << " name=" << std::string(name.begin(), name.end()));
+            EXPECT_EQ(match_exclusion_entry(entry, name, path), legacy_exclusion_test(entry, name, path));
+            ++compared;
+        }
+    }
+    EXPECT_EQ(compared, 16 * 8);
+}
+
+TEST(MatchExclusionEntryTest, NameEntriesAreSubstringsAndPathEntriesNeedAPath)
+{
+    EXPECT_TRUE(match_exclusion_entry(L"CHROME", L"CHROME_PROXY.EXE", L"C:\\X\\CHROME_PROXY.EXE"));
+    EXPECT_FALSE(match_exclusion_entry(L"", L"CHROME.EXE", L"C:\\CHROME.EXE")) << "an empty entry excludes nothing";
+    EXPECT_TRUE(match_exclusion_entry(L"C:\\X\\", L"A.EXE", L"C:\\X\\A.EXE"));
+    EXPECT_FALSE(match_exclusion_entry(L"C:\\X\\", L"A.EXE", L"")) << "unknown path";
+    EXPECT_TRUE(match_exclusion_entry(L"C:\\X\\**", L"A.EXE", L"C:\\X\\SUB\\A.EXE"));
 }

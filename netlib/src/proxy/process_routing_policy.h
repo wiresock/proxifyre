@@ -135,13 +135,7 @@ namespace proxy
         // anchored (where being precise is the safe direction). An empty entry is ignored so it
         // cannot match every process.
         for (const auto& excluded_entry : rules.excluded_list) {
-            if (!excluded_entry.empty() &&
-                (is_path_match_pattern(excluded_entry)
-                    ? match_path_pattern(excluded_entry, process.path_name)
-                    : (excluded_entry.find_first_of(L"\\/") != std::wstring::npos)
-                        ? (process.path_name.find(excluded_entry) != std::wstring::npos)
-                        : (process.name.find(excluded_entry) != std::wstring::npos))
-                ) {
+            if (match_exclusion_entry(excluded_entry, process.name, process.path_name)) {
                 process.excluded = true;
                 return false; // Excluded
             }
@@ -248,11 +242,14 @@ namespace proxy
      *        called only when no rule matches the owner directly.
      * @param on_inherited (const rule_match&, const inheritance_ancestor&) -> void; called when
      *        an inherited rule was selected, for diagnostics.
+     * @param on_chain_broken (const rule_match&, const inheritance_ancestor&) -> void; called
+     *        when an excluded ancestor stopped the walk (the ancestor is the excluded one), for
+     *        diagnostics. The decision then continues with the catch-all, if any.
      */
-    template <class TargetOf, class AncestorsOf, class OnInherited>
+    template <class TargetOf, class AncestorsOf, class OnInherited, class OnChainBroken>
     [[nodiscard]] proxy_port_result select_proxy_port(const owner_match_rules& rules,
         iphelper::network_process& process, TargetOf&& target_of, AncestorsOf&& ancestors_of,
-        OnInherited&& on_inherited)
+        OnInherited&& on_inherited, OnChainBroken&& on_chain_broken)
     {
         if (rules.include_children == nullptr)
             return select_proxy_port(rules, process, std::forward<TargetOf>(target_of));
@@ -263,9 +260,12 @@ namespace proxy
 
         std::vector<inheritance_ancestor> ancestors;
         const rule_match match = select_rule_with_inheritance(rules.proxy_to_names, *rules.include_children,
-            process.name, process.path_name,
+            rules.excluded_list, process.name, process.path_name,
             [&](std::vector<inheritance_ancestor>& out) { ancestors_of(std::as_const(process), out); },
             ancestors);
+
+        if (match.chain_broken && match.ancestor_index < ancestors.size())
+            on_chain_broken(match, ancestors[match.ancestor_index]);
 
         if (match.kind == rule_match_kind::none)
             return {};

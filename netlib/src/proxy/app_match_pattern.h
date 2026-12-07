@@ -362,4 +362,32 @@ namespace proxy
             && name.substr(0, entry.size()) == entry
             && name[entry.size()] == L'.';
     }
+
+    /**
+     * @brief Whether one upper-cased exclusion entry matches a process with the given upper-cased
+     *        file name and full path.
+     *
+     * Exclusions are permissive on purpose (see owner_eligible_for_match() in
+     * process_routing_policy.h): a path pattern must match the whole path, any other entry with a
+     * separator matches as a substring of the path, and a name entry matches as a substring of the
+     * file name ("CHROME" also excludes "CHROME_PROXY.EXE"). An empty entry never matches. A
+     * process whose path is unknown (empty) can only be excluded by a name entry.
+     *
+     * The socket owner and, for child-process inheritance, each ancestor are tested with this
+     * same function, so an exclusion means the same thing in both places.
+     */
+    [[nodiscard]] constexpr bool match_exclusion_entry(const std::wstring_view entry, const std::wstring_view name,
+        const std::wstring_view path) noexcept
+    {
+        if (entry.empty())
+            return false;
+
+        if (is_path_match_pattern(entry))
+            return match_path_pattern(entry, path);
+
+        if (entry.find_first_of(L"\\/") != std::wstring_view::npos)
+            return path.find(entry) != std::wstring_view::npos;
+
+        return name.find(entry) != std::wstring_view::npos;
+    }
 }

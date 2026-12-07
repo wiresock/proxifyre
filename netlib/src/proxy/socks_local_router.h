@@ -2341,6 +2341,14 @@ namespace proxy
                     [this, &process](const rule_match& match, const inheritance_ancestor& ancestor)
                     {
                         log_inherited_match(*process, match, ancestor);
+                    },
+                    [this, &process](const rule_match&, const inheritance_ancestor& ancestor)
+                    {
+                        NETLIB_LOG(log_level::debug,
+                            "{} (PID {}): inheritance stops at the excluded ancestor {} (PID {}); decided as a "
+                            "process with no inheriting ancestor (catch-all, if any)",
+                            tools::strings::to_string(process->name), process->id,
+                            tools::strings::to_string(ancestor.name), ancestor.pid);
                     });
             }
             catch (const std::exception& e)

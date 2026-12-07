@@ -12,13 +12,18 @@
 //   1. DIRECT: the first rule, in configuration order, with a non-catch-all entry that matches
 //      the owner itself. This is the 2.9.0 matching, so an explicit rule for a helper always
 //      wins over the rule of its parent.
-//   2. INHERITED: the owner's ancestors are visited nearest first; for each ancestor the rules
-//      with includeChildren are tried in configuration order, non-catch-all entries only. The
+//   2. INHERITED: the owner's ancestors are visited nearest first. Each ancestor is first tested
+//      against the exclusion list (the same test as for the owner, match_exclusion_entry()); an
+//      excluded ancestor BREAKS THE CHAIN: the walk stops there and nothing further up is
+//      inherited, and the excluded ancestor itself does not inherit either. Otherwise the rules
+//      with includeChildren are tried in configuration order, non-catch-all entries only; the
 //      first match wins, so the nearest matched ancestor decides.
-//   3. CATCH-ALL: the first rule with the "" entry.
+//   3. CATCH-ALL: the first rule with the "" entry. It also applies after a broken chain: the
+//      owner itself is not excluded, so it is an ordinary unmatched process, and breaking the
+//      chain only removes inheritance. Without a catch-all rule the owner is not proxied.
 //   4. Otherwise the owner is not proxied.
-// Exclusions are not inherited: an excluded owner stays direct (step 0), but an excluded
-// ancestor does not stop its children from inheriting a rule of an ancestor further up.
+// An exclusion that matches the owner itself still wins first (step 0, owner_eligible_for_match()).
+// The catch-all always acts last while inheritance is active, even when it is not the last rule.
 //
 // When no rule uses includeChildren the router does not call this code at all; it keeps the
 // 2.9.0 first-match loop (select_proxy_port() without ancestors), in which a catch-all decides
@@ -64,6 +69,9 @@ namespace proxy
         /// (0 = parent) and the entry that matched it.
         std::size_t ancestor_index{};
         const std::wstring* entry{ nullptr };
+        /// An excluded ancestor stopped the walk before any rule inherited (kind is then
+        /// catch_all or none); ancestor_index is that ancestor.
+        bool chain_broken{ false };
     };
 
     /// Whether proxy @p proxy_id has includeChildren set.
@@ -92,6 +100,8 @@ namespace proxy
      * @brief Selects the rule for an eligible owner in the order described at the top of this
      *        header.
      *
+     * @param excluded_list The upper-cased exclusion entries; an ancestor matching one breaks the
+     *        inheritance chain.
      * @param name The owner's upper-cased file name.
      * @param path The owner's upper-cased full path.
      * @param ancestors_of (std::vector<inheritance_ancestor>&) -> void; fills the owner's
@@ -104,6 +114,7 @@ namespace proxy
     [[nodiscard]] rule_match select_rule_with_inheritance(
         const std::multimap<std::size_t, std::wstring>& proxy_to_names,
         const std::vector<bool>& include_children,
+        const std::vector<std::wstring>& excluded_list,
         const std::wstring_view name,
         const std::wstring_view path,
         AncestorsOf&& ancestors_of,
@@ -112,21 +123,35 @@ namespace proxy
         for (const auto& [proxy_id, entry] : proxy_to_names)
         {
             if (match_app_entry(entry, name, path))
-                return { rule_match_kind::direct, proxy_id, 0, &entry };
+                return { rule_match_kind::direct, proxy_id, 0, &entry, false };
         }
 
+        bool chain_broken = false;
+        std::size_t broken_at = 0;
         if (any_rule_includes_children(proxy_to_names, include_children))
         {
             ancestors_of(ancestors);
             for (std::size_t index = 0; index < ancestors.size(); ++index)
             {
                 const auto& ancestor = ancestors[index];
+                for (const auto& excluded_entry : excluded_list)
+                {
+                    if (match_exclusion_entry(excluded_entry, ancestor.name, ancestor.path))
+                    {
+                        chain_broken = true;
+                        broken_at = index;
+                        break;
+                    }
+                }
+                if (chain_broken)
+                    break;
+
                 for (const auto& [proxy_id, entry] : proxy_to_names)
                 {
                     if (proxy_includes_children(include_children, proxy_id) &&
                         match_app_entry(entry, ancestor.name, ancestor.path))
                     {
-                        return { rule_match_kind::inherited, proxy_id, index, &entry };
+                        return { rule_match_kind::inherited, proxy_id, index, &entry, false };
                     }
                 }
             }
@@ -135,9 +160,9 @@ namespace proxy
         for (const auto& [proxy_id, entry] : proxy_to_names)
         {
             if (entry.empty())
-                return { rule_match_kind::catch_all, proxy_id, 0, &entry };
+                return { rule_match_kind::catch_all, proxy_id, broken_at, &entry, chain_broken };
         }
 
-        return {};
+        return { rule_match_kind::none, 0, broken_at, nullptr, chain_broken };
     }
 }

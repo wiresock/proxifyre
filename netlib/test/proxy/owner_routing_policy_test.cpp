@@ -758,6 +758,7 @@ namespace
         std::vector<proxy::inheritance_ancestor> ancestry;
         mutable int ancestry_queries{ 0 };
         mutable std::vector<std::wstring> inherited_from;
+        mutable std::vector<std::wstring> chain_broken_at;
 
         [[nodiscard]] proxy::owner_match_rules inheriting_rules(const bool active) const
         {
@@ -784,6 +785,10 @@ namespace
                     [this](const proxy::rule_match&, const proxy::inheritance_ancestor& a)
                     {
                         inherited_from.push_back(a.name);
+                    },
+                    [this](const proxy::rule_match&, const proxy::inheritance_ancestor& a)
+                    {
+                        chain_broken_at.push_back(a.name);
                     });
             });
         }
@@ -944,5 +949,76 @@ namespace
         expect_route(config.route_inheriting<udp, ipv4>(udp4(l4, 1000)), proxy_port_action::none);
         expect_route(config.route_inheriting<tcp, ipv6>(tcp6(l6, 1000)), proxy_port_action::block);
         expect_route(config.route_inheriting<tcp, ipv4>(tcp4(l4, 1000)), proxy_port_action::proxy, 40001);
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, AnExcludedAncestorBreaksTheChainButNotTheOwner)
+    {
+        os().images[4600] = image(L"NODE.EXE");
+        add_everywhere(4600, 1000);
+        lookup_v4 l4;
+        lookup_v6 l6;
+
+        inheritance_config config;
+        config.proxies.push_back({});
+        config.proxy_to_names.emplace(0, L"CODEX.EXE");
+        config.excluded.push_back(L"PWSH");
+        config.include_children = { true };
+        config.ancestry = { { 4599, L"CMD.EXE", L"C:\\WINDOWS\\SYSTEM32\\CMD.EXE" },
+            { 4598, L"PWSH.EXE", L"C:\\PROGRAM FILES\\POWERSHELL\\7\\PWSH.EXE" },
+            { 4597, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE" } };
+
+        // No catch-all: the owner is not proxied, and it is not marked excluded itself.
+        const auto owner = tcp4(l4, 1000);
+        expect_route(config.route_inheriting<tcp, ipv4>(owner), proxy_port_action::none);
+        EXPECT_FALSE(owner->excluded) << "only the ancestor is excluded";
+        EXPECT_TRUE(owner->bypass_tcp);
+        EXPECT_EQ(config.chain_broken_at, (std::vector<std::wstring>{ L"PWSH.EXE" }));
+        EXPECT_TRUE(config.inherited_from.empty());
+        expect_route(config.route_inheriting<tcp, ipv6>(tcp6(l6, 1000)), proxy_port_action::none);
+
+        // Without the exclusion the same chain inherits.
+        config.excluded.clear();
+        expect_route(config.route_inheriting<tcp, ipv4>(tcp4(l4, 1001)), proxy_port_action::proxy, 40001);
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, AnExcludedAncestorFallsThroughToTheCatchAll)
+    {
+        os().images[4700] = image(L"NODE.EXE");
+        add_everywhere(4700, 1000);
+        lookup_v4 l4;
+
+        inheritance_config config;
+        config.proxies.push_back({});
+        config.proxies.push_back({ .tcp4_port = 42001 });
+        config.proxy_to_names.emplace(0, L"CODEX.EXE");
+        config.proxy_to_names.emplace(1, L"");
+        config.excluded.push_back(L"PWSH");
+        config.include_children = { true, false };
+        config.ancestry = { { 4698, L"PWSH.EXE", L"C:\\PWSH.EXE" }, { 4697, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE" } };
+
+        expect_route(config.route_inheriting<tcp, ipv4>(tcp4(l4, 1000)), proxy_port_action::proxy, 42001);
+        EXPECT_EQ(config.chain_broken_at, (std::vector<std::wstring>{ L"PWSH.EXE" }));
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, TheOwnersOwnExclusionStillWinsBeforeAnyChain)
+    {
+        // Parity: a process excluded as an owner and the same process excluded as an ancestor
+        // use the same exclusion test.
+        os().images[4800] = image(L"PWSH.EXE");
+        add_everywhere(4800, 1000);
+        lookup_v4 l4;
+
+        inheritance_config config;
+        config.proxies.push_back({});
+        config.proxy_to_names.emplace(0, L"CODEX.EXE");
+        config.excluded = { L"C:\\PROGRAM FILES\\POWERSHELL\\", L"PWSH" };
+        config.include_children = { true };
+        config.ancestry = { { 4797, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE" } };
+
+        const auto owner = tcp4(l4, 1000);
+        expect_route(config.route_inheriting<tcp, ipv4>(owner), proxy_port_action::none);
+        EXPECT_TRUE(owner->excluded);
+        EXPECT_EQ(config.ancestry_queries, 0) << "an excluded owner never walks its chain";
+        EXPECT_TRUE(config.chain_broken_at.empty());
     }
 }
