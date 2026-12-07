@@ -200,6 +200,7 @@ TEST(OwnerRowCache, AnExcludedOwnerIsCachedAsNone)
 TEST(OwnerRowCache, WithoutInheritanceTheCacheIsNeitherReadNorWritten)
 {
     // The 2.9.0 first-match loop: same results as the plain overload, no ancestry, no cache.
+    iphelper::reset_row_decision_carry();
     std::mt19937 rng(4242);
     const std::vector<std::wstring> pool = { L"", L"CODEX", L"NODE", L"\\TOOLS\\", L"C:\\APPS\\**", L"GIT" };
     const std::vector<std::wstring> names = { L"CODEX.EXE", L"NODE.EXE", L"GIT.EXE", L"X.EXE" };
@@ -230,6 +231,7 @@ TEST(OwnerRowCache, WithoutInheritanceTheCacheIsNeitherReadNorWritten)
         ASSERT_EQ(a.selected_rule.load(), 0u);
         ASSERT_EQ(a.excluded.load(), b.excluded.load());
     }
+    EXPECT_FALSE(iphelper::any_row_decision_stored()) << "the OFF path must not arm the table carry";
 }
 
 TEST(OwnerRowCarry, TheDecisionFollowsTheSameConnectionIntoTheNextCapture)
@@ -294,4 +296,88 @@ TEST(OwnerRowCarry, ACarriedDecisionFromAnOlderEpochIsDecidedAgain)
     f.parent_known = false;
     EXPECT_EQ(f.route(*fresh[1]).port, 1001) << "the epoch differs: the carried value is ignored";
     EXPECT_EQ(f.walks, 2);
+}
+
+TEST(OwnerRowCache, TheSixteenBitEpochAndRuleCodeAreStoredInFull)
+{
+    // Mutation E4 (the code mask reduced to 8 bits) would refuse to cache proxy index 300
+    // (300 >= 0xFF - 2) and would store epoch 0x1234 as 0x34.
+    std::multimap<std::size_t, std::wstring> names{ { 300, L"CODEX" } };
+    std::vector<std::wstring> excludes;
+    std::vector<bool> include_children(301, false);
+    include_children[300] = true;
+    const owner_match_rules rules{ names, excludes, false, 9999, &include_children, 0x1234u };
+
+    network_process owner;
+    owner.id = 5;
+    owner.name = L"NODE.EXE";
+    owner.path_name = L"C:\\N\\NODE.EXE";
+
+    int walks = 0;
+    const auto walk = [&](const network_process&, std::vector<inheritance_ancestor>& out)
+    {
+        ++walks;
+        out.push_back({ 1, L"CODEX.EXE", L"C:\\C\\CODEX.EXE" });
+    };
+    const auto first = select_proxy_port(rules, owner, target, walk, ignore, ignore);
+    const auto second = select_proxy_port(rules, owner, target, walk, ignore, ignore);
+
+    EXPECT_EQ(first.port, 1300);
+    EXPECT_EQ(second.port, 1300);
+    EXPECT_EQ(walks, 1);
+    EXPECT_EQ(owner.selected_rule.load(), (0x1234u << selected_rule_epoch_shift) |
+        (300u + network_process::rule_proxy_base));
+    EXPECT_EQ(owner.selected_rule.load() & selected_rule_code_mask, 302u);
+    EXPECT_EQ(owner.selected_rule.load() >> selected_rule_epoch_shift, 0x1234u);
+}
+
+TEST(OwnerRowCarry, TheCarryIsSkippedUntilADecisionHasBeenStored)
+{
+    iphelper::reset_row_decision_carry();
+
+    table_t previous;
+    previous[1] = make_owner(5, 100);
+    previous[1]->selected_rule.store(network_process::rule_proxy_base, std::memory_order_relaxed);
+
+    table_t fresh;
+    fresh[1] = make_owner(5, 100);
+
+    EXPECT_FALSE(iphelper::any_row_decision_stored());
+    EXPECT_EQ(iphelper::apply_row_decision_carry(fresh, previous), 0u)
+        << "no walk and no copy when inheritance has stored no decision";
+    EXPECT_EQ(fresh[1]->selected_rule.load(), 0u);
+    EXPECT_EQ(iphelper::row_decisions_carried.load(), 0u);
+
+    // The same tables, after a decision has been stored, are carried.
+    iphelper::note_row_decision_stored();
+    EXPECT_EQ(iphelper::apply_row_decision_carry(fresh, previous), 1u);
+    EXPECT_EQ(fresh[1]->selected_rule.load(), network_process::rule_proxy_base);
+    EXPECT_EQ(iphelper::row_decisions_carried.load(), 1u);
+
+    iphelper::reset_row_decision_carry();
+    EXPECT_FALSE(iphelper::any_row_decision_stored());
+    EXPECT_EQ(iphelper::row_decisions_carried.load(), 0u);
+}
+
+TEST(OwnerRowCache, AnInheritedSelectionArmsTheCarryAndTheOffPathDoesNot)
+{
+    iphelper::reset_row_decision_carry();
+    fixture f;
+    network_process owner;
+    owner.id = 5;
+    owner.name = L"NODE.EXE";
+    owner.path_name = L"C:\\N\\NODE.EXE";
+    EXPECT_EQ(f.route(owner).port, 1000);
+    EXPECT_TRUE(iphelper::any_row_decision_stored());
+
+    iphelper::reset_row_decision_carry();
+    network_process plain;
+    plain.id = 6;
+    plain.name = L"NODE.EXE";
+    plain.path_name = L"C:\\N\\NODE.EXE";
+    std::multimap<std::size_t, std::wstring> names{ { 0, L"NODE" } };
+    std::vector<std::wstring> excludes;
+    const owner_match_rules off{ names, excludes, false, 9999, nullptr };
+    (void)select_proxy_port(off, plain, target);
+    EXPECT_FALSE(iphelper::any_row_decision_stored()) << "a direct 2.9.0 selection does not arm the carry";
 }

@@ -6,6 +6,8 @@
 
 namespace proxy
 {
+    struct socks_local_router_test_access;
+
     /**
      * @class socks_local_router
      * @brief Implements a local router for handling SOCKS proxy traffic.
@@ -33,6 +35,10 @@ namespace proxy
 
         // Allows the base class 'network_config_info' to access the private CRTP callback.
         friend network_config_info;
+
+        /// Declared only so the native tests can observe decision_epoch_ and call
+        /// start_process_tree_tracking(). Production code never defines or uses it.
+        friend struct socks_local_router_test_access;
 
         /**
          * @brief Type alias for the SOCKS5 TCP proxy server specialized for IPv4.
@@ -2423,6 +2429,7 @@ namespace proxy
             }
 
             inheritance_active_.store(false, std::memory_order_release);
+            iphelper::reset_row_decision_carry();
             if (!needed)
                 return;
 
@@ -2438,6 +2445,8 @@ namespace proxy
         {
             inheritance_active_.store(false, std::memory_order_release);
             process_tree_tracker_.stop();
+            // Further captures are the 2.9.0 O(1) swap; the stop summary already reported the count.
+            iphelper::reset_row_decision_carry();
         }
 
         /**

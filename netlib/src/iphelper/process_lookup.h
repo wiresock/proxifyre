@@ -953,6 +953,29 @@ namespace iphelper
             return static_cast<std::int64_t>(row.liCreateTimestamp.QuadPart);
         }
 
+        /// Publishes @p fresh in place of @p published. The carry runs only when an inherited
+        /// decision has been stored, under a shared lock; the writer lock only swaps.
+        template <class Table, class Mutex>
+        void publish_table(Table& fresh, Table& published, Mutex& mutex, const char* table)
+        {
+            std::size_t carried = 0;
+            if (any_row_decision_stored())
+            {
+                std::shared_lock lock(mutex);
+                carried = apply_row_decision_carry(fresh, published);
+            }
+            {
+                std::unique_lock lock(mutex);
+                published.swap(fresh);
+            }
+            if (carried != 0)
+            {
+                NETLIB_LOG(log_level::debug,
+                    "Process lookup: carried {} routing decisions from the previous {} table ({} in this run)",
+                    carried, table, row_decisions_carried.load(std::memory_order_relaxed));
+            }
+        }
+
         /// <summary>
         /// Returns true if the 16-byte IPv6 address is the unspecified address (::).
         /// </summary>
@@ -1140,17 +1163,13 @@ namespace iphelper
                     }
                 }
 
-                // Publish with a non-throwing swap under the reader lock. tcp_to_app then holds the
-                // replaced table, which is destroyed (with the owners only it still references)
-                // when it leaves this scope, after the lock has been released.
-                // Rows that are still the same connection keep the routing decision made on the
-                // replaced table's object (carried under the same lock that swaps, so a decision
-                // stored on a replaced object after the swap is the only one that can be missed).
-                {
-                    std::unique_lock lock(tcp_to_app_mutex_);
-                    carry_row_decisions(tcp_to_app, tcp_to_app_);
-                    tcp_to_app_.swap(tcp_to_app);
-                }
+                // Publish with a non-throwing swap under the writer lock. tcp_to_app then holds
+                // the replaced table, which is destroyed after the lock has been released.
+                // Inherited decisions are copied first under a shared lock (packet-path readers
+                // are not blocked) and only when a decision has been stored; otherwise this is
+                // the 2.9.0 O(1) swap. A packet that looks up during the carry can still store
+                // on the object the swap then replaces (documented in docs/configuration.md).
+                publish_table(tcp_to_app, tcp_to_app_, tcp_to_app_mutex_, "TCP");
             }
             catch (...) {
                 return false;
@@ -1233,13 +1252,8 @@ namespace iphelper
                     }
                 }
 
-                // Publish and retire as in initialize_tcp_table: the replaced table is destroyed
-                // after the lock has been released.
-                {
-                    std::unique_lock lock(udp_to_app_mutex_);
-                    carry_row_decisions(udp_to_app, udp_to_app_);
-                    udp_to_app_.swap(udp_to_app);
-                }
+                // Publish and retire as in initialize_tcp_table.
+                publish_table(udp_to_app, udp_to_app_, udp_to_app_mutex_, "UDP");
             }
             catch (...) {
                 return false;

@@ -2,6 +2,7 @@
 
 #include "app_match_pattern.h"
 #include "inherited_routing_policy.h"
+#include "../iphelper/owner_row_carry.h"
 
 namespace proxy
 {
@@ -291,6 +292,7 @@ namespace proxy
         if (rules.proxy_to_names.empty() || !owner_eligible_for_match(process, rules))
         {
             process.selected_rule.store(epoch | network_process::rule_none, std::memory_order_release);
+            iphelper::note_row_decision_stored();
             return {};
         }
 
@@ -302,11 +304,17 @@ namespace proxy
 
         // A proxy index too large for the code is simply not cached.
         if (match.kind == rule_match_kind::none)
+        {
             process.selected_rule.store(epoch | network_process::rule_none, std::memory_order_release);
+            iphelper::note_row_decision_stored();
+        }
         else if (match.proxy_id < selected_rule_code_mask - network_process::rule_proxy_base)
+        {
             process.selected_rule.store(
                 epoch | (static_cast<std::uint32_t>(match.proxy_id) + network_process::rule_proxy_base),
                 std::memory_order_release);
+            iphelper::note_row_decision_stored();
+        }
 
         if (match.chain_broken && match.ancestor_index < ancestors.size())
             on_chain_broken(match, ancestors[match.ancestor_index]);
