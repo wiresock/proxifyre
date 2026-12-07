@@ -387,6 +387,14 @@ namespace proxy
         std::vector<bool> proxy_include_children_;
 
         /**
+         * @brief Incremented, under lock_, by every change of the rules, the exclusions, or the
+         *        includeChildren flags. A routing decision cached on a connection under an older
+         *        epoch is ignored (owner_match_rules::decision_epoch), so a runtime change applies
+         *        to connections that were decided before it.
+         */
+        std::uint32_t decision_epoch_{ 0 };
+
+        /**
          * @brief Shared mutex to protect concurrent access to shared resources.
          */
         std::shared_mutex lock_;
@@ -1922,6 +1930,7 @@ namespace proxy
                         "associate_process_name_to_proxy: proxy index is out of range!");
                     return false; // Return false since the proxy_id is out of range
                 }
+                ++decision_epoch_;
             }
             catch (const std::exception& e) {
                 NETLIB_LOG(log_level::error, "Exception associating process name to proxy: {}", e.what());
@@ -1958,6 +1967,7 @@ namespace proxy
                 if (proxy_include_children_.size() <= proxy_id)
                     proxy_include_children_.resize(proxy_id + 1, false);
                 proxy_include_children_[proxy_id] = include_children;
+                ++decision_epoch_;
             }
             catch (const std::exception& e)
             {
@@ -1983,6 +1993,7 @@ namespace proxy
                 // Append the excluded entry
                 // Normalized like application patterns ('/' becomes '\\') and upper-cased.
                 excluded_list_.push_back(to_upper(normalize_app_match_entry(excluded_entry)));
+                ++decision_epoch_;
             }
             catch (const std::exception& e) {
                 NETLIB_LOG(log_level::error, "Exception excluding process name: {}", e.what());
@@ -2259,7 +2270,8 @@ namespace proxy
                 // Not process_tree_tracker_.running(): after an unexpected session loss the tracker
                 // still answers from what it learned, so decisions do not flip and the catch-all
                 // keeps its place after the inheriting rules.
-                inheritance_active_.load(std::memory_order_acquire) ? &proxy_include_children_ : nullptr };
+                inheritance_active_.load(std::memory_order_acquire) ? &proxy_include_children_ : nullptr,
+                decision_epoch_ };
         }
 
         /**
@@ -2404,7 +2416,9 @@ namespace proxy
         {
             bool needed;
             {
-                std::shared_lock lock(lock_);
+                // A new run decides afresh: decisions cached by an earlier run are ignored.
+                std::unique_lock lock(lock_);
+                ++decision_epoch_;
                 needed = any_rule_includes_children(proxy_to_names_, proxy_include_children_);
             }
 

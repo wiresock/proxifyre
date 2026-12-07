@@ -54,6 +54,7 @@ fi
   "$here/../proxy/dns_udp_multiplexer_test.cpp" \
   "$here/../proxy/app_match_pattern_test.cpp" \
   "$here/../proxy/inherited_routing_policy_test.cpp" \
+  "$here/../proxy/owner_row_cache_test.cpp" \
   "$here/../iphelper/process_tree_test.cpp" \
   "$here/dns_packet_redirect_test.cpp" \
   "$checksums" \

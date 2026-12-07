@@ -245,6 +245,7 @@
   <ItemGroup>
     <ClInclude Include="..\netlib\src\iphelper\network_adapter_info.h" />
     <ClInclude Include="..\netlib\src\iphelper\owner_memo.h" />
+    <ClInclude Include="..\netlib\src\iphelper\owner_row_carry.h" />
     <ClInclude Include="..\netlib\src\iphelper\owner_module_resolver.h" />
     <ClInclude Include="..\netlib\src\iphelper\process_lookup.h" />
     <ClInclude Include="..\netlib\src\iphelper\process_tree.h" />

@@ -884,6 +884,49 @@ namespace
         EXPECT_EQ(plain->selected_rule.load(), iphelper::network_process::rule_unset);
     }
 
+    TEST_F(OwnerRoutingPolicyTest, AnInheritedDecisionSurvivesTheNextTableCapture)
+    {
+        os().images[4160] = image(L"NODE.EXE");
+        os().images[4161] = image(L"OTHER.EXE");
+        add_everywhere(4160, 1000);
+        lookup_v4 l4;
+
+        inheritance_config config;
+        config.proxies.push_back({});
+        config.proxies.push_back({ .tcp4_port = 41001 });
+        config.proxy_to_names.emplace(0, L"BROWSER.EXE");
+        config.proxy_to_names.emplace(1, L"CODEX.EXE");
+        config.include_children = { false, true };
+        config.ancestry = { { 4159, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE" } };
+
+        const auto before = tcp4(l4, 1000);
+        expect_route(config.route_inheriting<tcp, ipv4>(before), proxy_port_action::proxy, 41001);
+        ASSERT_EQ(config.ancestry_queries, 1);
+
+        // Every capture publishes a new owner object for the row. The connection stays decided,
+        // although the process tree no longer reports the ancestor.
+        config.ancestry.clear();
+        ASSERT_TRUE(l4.actualize(true, true));
+        const auto after = tcp4(l4, 1000);
+        ASSERT_TRUE(after);
+        EXPECT_NE(after.get(), before.get()) << "the capture published a new owner object";
+        EXPECT_NE(after->selected_rule.load(), iphelper::network_process::rule_unset);
+        expect_route(config.route_inheriting<tcp, ipv4>(after), proxy_port_action::proxy, 41001);
+        EXPECT_EQ(config.ancestry_queries, 1) << "the decision was carried over, not made again";
+
+        // A row whose owner changed between captures (the PID was reused for the same key) is
+        // decided afresh.
+        for (auto& row : os().tcp4)
+            row.dwOwningPid = 4161;
+        ASSERT_TRUE(l4.actualize(true, true));
+        const auto reused = tcp4(l4, 1000);
+        ASSERT_TRUE(reused);
+        EXPECT_EQ(reused->id, 4161u);
+        EXPECT_EQ(reused->selected_rule.load(), iphelper::network_process::rule_unset);
+        expect_route(config.route_inheriting<tcp, ipv4>(reused), proxy_port_action::none);
+        EXPECT_EQ(config.ancestry_queries, 2);
+    }
+
     TEST_F(OwnerRoutingPolicyTest, AnAncestorWithoutIncludeChildrenIsNotInherited)
     {
         os().images[4200] = image(L"NODE.EXE");

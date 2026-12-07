@@ -65,7 +65,17 @@ namespace proxy
         /// includeChildren per proxy index while child-process inheritance is active, or null:
         /// then select_proxy_port() with ancestors behaves exactly like the one without.
         const std::vector<bool>* include_children{ nullptr };
+        /// Changes whenever the rules, exclusions, or includeChildren flags change while the
+        /// router runs. A rule cached on an owner object under another epoch is ignored, so a
+        /// runtime change applies to every connection decided before it (see network_process::selected_rule).
+        std::uint32_t decision_epoch{ 0 };
     };
+
+    /// The layout of network_process::selected_rule: the low 16 bits are the rule code
+    /// (network_process::rule_unset, rule_none, or rule_proxy_base + proxy index), the high 16
+    /// bits the owner_match_rules::decision_epoch it was decided under.
+    inline constexpr std::uint32_t selected_rule_code_mask = 0xFFFFu;
+    inline constexpr std::uint32_t selected_rule_epoch_shift = 16;
 
     /// What one configured proxy offers to the transport and address family being routed.
     struct proxy_route_target
@@ -237,8 +247,9 @@ namespace proxy
      * select_proxy_port() above, unchanged. Otherwise the owner's eligibility (limited mode, the
      * current process, exclusions) is checked once, then select_rule_with_inheritance() picks the
      * rule and the selected proxy decides as in the first-match loop. The selected rule is
-     * stored in process.selected_rule, so each row is decided once (see network_process); the
-     * per-packet work after that is route_to_target() for the transport and family. The path
+     * stored in process.selected_rule, so each connection is decided once (see network_process
+     * and owner_row_carry.h); the per-packet work after that is route_to_target() for the
+     * transport and family. The path
      * without inheritance does not use or set the cache: it is the 2.9.0 first-match loop, whose
      * cost and behavior are unchanged.
      *
@@ -260,21 +271,26 @@ namespace proxy
 
         using iphelper::network_process;
 
-        // The rule is selected once per row: later packets of the connection, of either
-        // transport and family, reuse it, so the ancestry is not walked again and the decision
-        // cannot change mid-stream when the process tree changes.
+        // The rule is selected once per connection: later packets, of either transport and
+        // family, reuse it, so the ancestry is not walked again, and the decision cannot change
+        // mid-stream when the process tree changes. The owner object is replaced by every table
+        // capture; process_lookup carries the decision over to the new object while the row is
+        // still the same connection (owner_row_carry.h).
+        const std::uint32_t epoch = (rules.decision_epoch & selected_rule_code_mask) << selected_rule_epoch_shift;
         if (const auto cached = process.selected_rule.load(std::memory_order_acquire);
-            cached != network_process::rule_unset)
+            (cached & selected_rule_code_mask) != network_process::rule_unset &&
+            (cached & ~selected_rule_code_mask) == epoch)
         {
-            if (cached == network_process::rule_none)
+            const auto code = cached & selected_rule_code_mask;
+            if (code == network_process::rule_none)
                 return {};
-            return route_to_target(target_of(static_cast<std::size_t>(cached - network_process::rule_proxy_base)));
+            return route_to_target(target_of(static_cast<std::size_t>(code - network_process::rule_proxy_base)));
         }
 
         // The first-match loop evaluates nothing, not even exclusions, without any entry.
         if (rules.proxy_to_names.empty() || !owner_eligible_for_match(process, rules))
         {
-            process.selected_rule.store(network_process::rule_none, std::memory_order_release);
+            process.selected_rule.store(epoch | network_process::rule_none, std::memory_order_release);
             return {};
         }
 
@@ -284,10 +300,13 @@ namespace proxy
             [&](std::vector<inheritance_ancestor>& out) { ancestors_of(std::as_const(process), out); },
             ancestors);
 
-        process.selected_rule.store(match.kind == rule_match_kind::none
-                ? network_process::rule_none
-                : static_cast<std::uint32_t>(match.proxy_id) + network_process::rule_proxy_base,
-            std::memory_order_release);
+        // A proxy index too large for the code is simply not cached.
+        if (match.kind == rule_match_kind::none)
+            process.selected_rule.store(epoch | network_process::rule_none, std::memory_order_release);
+        else if (match.proxy_id < selected_rule_code_mask - network_process::rule_proxy_base)
+            process.selected_rule.store(
+                epoch | (static_cast<std::uint32_t>(match.proxy_id) + network_process::rule_proxy_base),
+                std::memory_order_release);
 
         if (match.chain_broken && match.ancestor_index < ancestors.size())
             on_chain_broken(match, ancestors[match.ancestor_index]);
