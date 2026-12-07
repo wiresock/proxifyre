@@ -1,6 +1,7 @@
 #pragma once
 
 #include "app_match_pattern.h"
+#include "inherited_routing_policy.h"
 
 namespace proxy
 {
@@ -61,6 +62,9 @@ namespace proxy
         const std::vector<std::wstring>& excluded_list;             ///< upper-cased exclusion entries
         bool bypass_unresolved_processes;                           ///< limited/unelevated mode
         unsigned long current_process_id;                           ///< never matched
+        /// includeChildren per proxy index while child-process inheritance is active, or null:
+        /// then select_proxy_port() with ancestors behaves exactly like the one without.
+        const std::vector<bool>* include_children{ nullptr };
     };
 
     /// What one configured proxy offers to the transport and address family being routed.
@@ -97,6 +101,56 @@ namespace proxy
     }
 
     /**
+     * @brief Whether an owner may match any application entry at all: it is not an unresolved
+     *        owner in limited mode, not the current process, and not excluded.
+     *
+     * This is the part of match_owner_to_app() that does not depend on the entry, so the
+     * child-process inheritance decision (select_proxy_port() with ancestors) applies exactly the
+     * same exclusion and limited-mode rules once per owner.
+     *
+     * @param process The owner to check; its excluded flag is set when an exclusion matches.
+     * @param rules The router's exclusion list, limited-mode flag, and current process ID.
+     */
+    [[nodiscard]] inline bool owner_eligible_for_match(iphelper::network_process& process,
+        const owner_match_rules& rules)
+    {
+        // In explicitly enabled limited/unelevated mode, process attribution is
+        // best-effort. Never let an unresolved synthetic owner match either a named
+        // application or the empty catch-all pattern; its traffic must remain direct.
+        // The flag defaults to false, preserving the existing elevated/service behavior.
+        if (should_bypass_unresolved_process(rules.bypass_unresolved_processes, process.resolved))
+            return false;
+
+        // Exclude the current process by process ID (not cached since it's a quick check)
+        if (process.id == rules.current_process_id)
+            return false;
+
+        // Check exclusion list. Excludes use SUBSTRING matching for BOTH name and path forms,
+        // except path patterns, which match the whole path (wildcards never occur in a real path,
+        // so a substring search for one could never succeed).
+        // An exclusion is a safety / bypass rule ("keep this app OUT of the proxy"), so it must
+        // be permissive -- matching more processes rather than fewer -- to avoid accidentally
+        // routing traffic the user meant to keep direct (a real risk when combined with a ""
+        // catch-all proxy). This preserves the pre-v2.3.0 behavior; appName matching stays
+        // anchored (where being precise is the safe direction). An empty entry is ignored so it
+        // cannot match every process.
+        for (const auto& excluded_entry : rules.excluded_list) {
+            if (!excluded_entry.empty() &&
+                (is_path_match_pattern(excluded_entry)
+                    ? match_path_pattern(excluded_entry, process.path_name)
+                    : (excluded_entry.find_first_of(L"\\/") != std::wstring::npos)
+                        ? (process.path_name.find(excluded_entry) != std::wstring::npos)
+                        : (process.name.find(excluded_entry) != std::wstring::npos))
+                ) {
+                process.excluded = true;
+                return false; // Excluded
+            }
+        }
+
+        return true;
+    }
+
+    /**
      * @brief Matches an application name pattern against the process details with exclusion support.
      *
      * Matching semantics:
@@ -114,6 +168,8 @@ namespace proxy
      * Comparisons are effectively case-insensitive because inputs are already upper-cased by the
      * caller, and entries were normalized when configured ('/' is stored as '\\'). The current
      * process (by PID) never matches, and in limited mode neither does an unresolved owner.
+     * The checks other than the entry itself are owner_eligible_for_match(); the entry test is
+     * match_app_entry() (app_match_pattern.h).
      *
      * @param app The upper-cased application name or pattern.
      * @param process The owner to check; its excluded flag is set when an exclusion matches.
@@ -123,70 +179,38 @@ namespace proxy
     [[nodiscard]] inline bool match_owner_to_app(const std::wstring& app, iphelper::network_process& process,
         const owner_match_rules& rules)
     {
-        // In explicitly enabled limited/unelevated mode, process attribution is
-        // best-effort. Never let an unresolved synthetic owner match either a named
-        // application or the empty catch-all pattern; its traffic must remain direct.
-        // The flag defaults to false, preserving the existing elevated/service behavior.
-        if (should_bypass_unresolved_process(rules.bypass_unresolved_processes, process.resolved))
+        if (!owner_eligible_for_match(process, rules))
             return false;
-
-        // Exclude the current process by process ID (not cached since it's a quick check)
-        if (process.id == rules.current_process_id)
-            return false;
-
-        // Matches a configured executable name (one without a path separator) against the
-        // process's bare name. Anchored to the whole filename -- an exact match, or the
-        // entry as the filename stem immediately followed by an extension -- so a short
-        // pattern can't match an unrelated process (e.g. "NOTE" matching "EVILNOTE.EXE").
-        // Inputs are already uppercased by the caller. Path-form entries (containing a
-        // separator) still use substring matching against the full path.
-        const auto name_matches = [](const std::wstring& name, const std::wstring& entry)
-        {
-            if (entry.empty())
-                return false;
-            if (name == entry)
-                return true;
-            return name.size() > entry.size()
-                && name.compare(0, entry.size(), entry) == 0
-                && name[entry.size()] == L'.';
-        };
-
-        // Check exclusion list. Excludes use SUBSTRING matching for BOTH name and path forms,
-        // except path patterns, which match the whole path (wildcards never occur in a real path,
-        // so a substring search for one could never succeed).
-        // An exclusion is a safety / bypass rule ("keep this app OUT of the proxy"), so it must
-        // be permissive -- matching more processes rather than fewer -- to avoid accidentally
-        // routing traffic the user meant to keep direct (a real risk when combined with a ""
-        // catch-all proxy). This preserves the pre-v2.3.0 behavior; appName matching above stays
-        // anchored (where being precise is the safe direction). An empty entry is ignored so it
-        // cannot match every process.
-        for (const auto& excluded_entry : rules.excluded_list) {
-            if (!excluded_entry.empty() &&
-                (is_path_match_pattern(excluded_entry)
-                    ? match_path_pattern(excluded_entry, process.path_name)
-                    : (excluded_entry.find_first_of(L"\\/") != std::wstring::npos)
-                        ? (process.path_name.find(excluded_entry) != std::wstring::npos)
-                        : (process.name.find(excluded_entry) != std::wstring::npos))
-                ) {
-                process.excluded = true;
-                return false; // Excluded
-            }
-        }
 
         // An empty app pattern is the catch-all: match ANY process not excluded above. This
         // restores the long-standing behavior (before matching was anchored) where a substring
         // find("") matched every process, letting an appNames entry of "" act as a default /
         // fallback proxy for all remaining traffic. Non-empty names keep the anchored matching
-        // above (so a short pattern still can't match an unrelated process).
+        // (so a short pattern still can't match an unrelated process).
         if (app.empty())
             return true;
 
-        if (is_path_match_pattern(app))
-            return match_path_pattern(app, process.path_name);
+        return match_app_entry(app, process.name, process.path_name);
+    }
 
-        return (app.find(L'\\') != std::wstring::npos || app.find(L'/') != std::wstring::npos)
-                ? (process.path_name.find(app) != std::wstring::npos)
-                : name_matches(process.name, app);
+    /**
+     * @brief The routing outcome for the proxy a rule selected, given what that proxy offers.
+     *
+     * @return none when the proxy does not carry the transport; block when it cannot carry the
+     *         family or has no listener; otherwise proxy with the listener port.
+     */
+    [[nodiscard]] inline proxy_port_result route_to_target(const proxy_route_target& target) noexcept
+    {
+        if (!target.transport_supported)
+            return {};
+
+        if (!target.family_supported)
+            return { proxy_port_action::block, 0 };
+
+        if (target.listener_port)
+            return { proxy_port_action::proxy, target.listener_port.value() };
+
+        return { proxy_port_action::block, 0 };
     }
 
     /**
@@ -205,23 +229,51 @@ namespace proxy
         for (const auto& [proxy_id, process_pattern] : rules.proxy_to_names)
         {
             if (match_owner_to_app(process_pattern, process, rules))
-            {
-                const proxy_route_target target = target_of(proxy_id);
-
-                if (!target.transport_supported)
-                    return {};
-
-                if (!target.family_supported)
-                    return { proxy_port_action::block, 0 };
-
-                if (target.listener_port)
-                    return { proxy_port_action::proxy, target.listener_port.value() };
-
-                return { proxy_port_action::block, 0 };
-            }
+                return route_to_target(target_of(proxy_id));
         }
 
         return {};
+    }
+
+    /**
+     * @brief Selects the proxy for an owner with child-process inheritance (see
+     *        inherited_routing_policy.h for the decision order).
+     *
+     * Without an active inheritance configuration (rules.include_children is null) this is the
+     * select_proxy_port() above, unchanged. Otherwise the owner's eligibility (limited mode, the
+     * current process, exclusions) is checked once, then select_rule_with_inheritance() picks the
+     * rule and the selected proxy decides as in the first-match loop.
+     *
+     * @param ancestors_of (const network_process&, std::vector<inheritance_ancestor>&) -> void;
+     *        called only when no rule matches the owner directly.
+     * @param on_inherited (const rule_match&, const inheritance_ancestor&) -> void; called when
+     *        an inherited rule was selected, for diagnostics.
+     */
+    template <class TargetOf, class AncestorsOf, class OnInherited>
+    [[nodiscard]] proxy_port_result select_proxy_port(const owner_match_rules& rules,
+        iphelper::network_process& process, TargetOf&& target_of, AncestorsOf&& ancestors_of,
+        OnInherited&& on_inherited)
+    {
+        if (rules.include_children == nullptr)
+            return select_proxy_port(rules, process, std::forward<TargetOf>(target_of));
+
+        // The first-match loop evaluates nothing, not even exclusions, without any entry.
+        if (rules.proxy_to_names.empty() || !owner_eligible_for_match(process, rules))
+            return {};
+
+        std::vector<inheritance_ancestor> ancestors;
+        const rule_match match = select_rule_with_inheritance(rules.proxy_to_names, *rules.include_children,
+            process.name, process.path_name,
+            [&](std::vector<inheritance_ancestor>& out) { ancestors_of(std::as_const(process), out); },
+            ancestors);
+
+        if (match.kind == rule_match_kind::none)
+            return {};
+
+        if (match.kind == rule_match_kind::inherited && match.ancestor_index < ancestors.size())
+            on_inherited(match, ancestors[match.ancestor_index]);
+
+        return route_to_target(target_of(match.proxy_id));
     }
 
     /**

@@ -329,4 +329,37 @@ namespace proxy
         }
         return app_match_detail::match_unprefixed(pattern, path);
     }
+
+    /**
+     * @brief Matches one configured, normalized, upper-cased "appNames" entry against an
+     *        upper-cased executable file name and full path, without exclusions or the catch-all.
+     *
+     * This is the entry test of match_owner_to_app() (process_routing_policy.h), which applies
+     * the exclusion list, limited mode, and the catch-all around it. The ancestor matching of
+     * child-process inheritance (inherited_routing_policy.h) uses the same test, so an entry
+     * means the same thing for a socket owner and for its ancestors:
+     *   - an empty entry never matches here (the catch-all is handled by the callers);
+     *   - a path pattern matches the whole path (match_path_pattern());
+     *   - another entry containing '\' matches as a substring of the path;
+     *   - a name entry matches the file name exactly, or as the stem followed by '.', so "NOTE"
+     *     matches "NOTE.EXE" but not "EVILNOTE.EXE".
+     */
+    [[nodiscard]] constexpr bool match_app_entry(const std::wstring_view entry, const std::wstring_view name,
+        const std::wstring_view path) noexcept
+    {
+        if (entry.empty())
+            return false;
+
+        if (is_path_match_pattern(entry))
+            return match_path_pattern(entry, path);
+
+        if (entry.find_first_of(L"\\/") != std::wstring_view::npos)
+            return path.find(entry) != std::wstring_view::npos;
+
+        if (name == entry)
+            return true;
+        return name.size() > entry.size()
+            && name.substr(0, entry.size()) == entry
+            && name[entry.size()] == L'.';
+    }
 }
