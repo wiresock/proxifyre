@@ -38,6 +38,7 @@ namespace ProxiFyreUI.Forms
             _hasLaterRules = later.Count > 0;
             _hasEnabledLaterRules = later.Any(laterRule => laterRule != null && laterRule.Enabled);
             InitializeComponent();
+            applicationsListBox.DoubleClick += ApplicationsListBox_DoubleClick;
             _initializing = true;
             LoadRule(rule ?? CreateDefaultRule());
             _initializing = false;
@@ -344,6 +345,56 @@ namespace ProxiFyreUI.Forms
             {
                 if (dialog.ShowDialog(this) == DialogResult.OK)
                     AddApplications(new[] { dialog.Value });
+            }
+        }
+
+        private void ApplicationsListBox_DoubleClick(object sender, EventArgs e)
+        {
+            if (applicationsListBox.SelectedIndices.Count != 1)
+                return;
+
+            var index = applicationsListBox.SelectedIndices[0];
+            var currentValue = applicationsListBox.Items[index]?.ToString() ?? string.Empty;
+            if (currentValue.Length == 0)
+                return;
+
+            using (var dialog = new InputDialog(
+                "Edit application match",
+                "Enter an executable name, path substring, or pattern (C:\\Games\\**). Kept as typed:",
+                currentValue))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+
+                var updated = dialog.Value;
+                if (string.IsNullOrWhiteSpace(updated) || string.Equals(updated, currentValue, StringComparison.Ordinal))
+                    return;
+
+                var normalized = ApplicationMatchPattern.CanonicalizePattern(updated);
+                var existingIndex = -1;
+                for (var i = 0; i < applicationsListBox.Items.Count; i++)
+                {
+                    if (string.Equals(
+                        ApplicationMatchPattern.CanonicalizePattern(applicationsListBox.Items[i]?.ToString()),
+                        normalized,
+                        StringComparison.OrdinalIgnoreCase))
+                    {
+                        existingIndex = i;
+                        break;
+                    }
+                }
+
+                if (existingIndex >= 0 && existingIndex != index)
+                {
+                    applicationsListBox.ClearSelected();
+                    applicationsListBox.SelectedIndex = existingIndex;
+                    return;
+                }
+
+                applicationsListBox.Items[index] = updated;
+                applicationsListBox.ClearSelected();
+                applicationsListBox.SelectedIndex = index;
+                ValidateInput();
             }
         }
 

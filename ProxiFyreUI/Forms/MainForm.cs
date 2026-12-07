@@ -72,6 +72,7 @@ namespace ProxiFyreUI.Forms
             _settings = _settingsStore.Load();
 
             InitializeComponent();
+            exclusionsListBox.DoubleClick += ExclusionsListBox_DoubleClick;
             _workspace.DirtyStateChanged += Workspace_DirtyStateChanged;
             _logTailer.LinesRead += LogTailer_LinesRead;
             _logTailer.StatusChanged += LogTailer_StatusChanged;
@@ -949,6 +950,50 @@ namespace ProxiFyreUI.Forms
             configuration.Excludes.RemoveAt(index);
             MarkConfigurationChanged();
             RefreshExclusionsList(Math.Min(index, configuration.Excludes.Count - 1));
+        }
+
+        private void ExclusionsListBox_DoubleClick(object sender, EventArgs e)
+        {
+            if (ConfigurationMutationBlocked)
+                return;
+
+            var index = exclusionsListBox.SelectedIndex;
+            var exclusions = _workspace.Configuration?.Excludes;
+            if (index < 0 || exclusions == null || index >= exclusions.Count)
+                return;
+
+            var configuration = _workspace.Configuration;
+            var currentValue = exclusions[index] ?? string.Empty;
+
+            using (var dialog = new InputDialog(
+                "Edit exclusion",
+                "Enter a name or path substring (matched permissively) or a pattern (C:\\Games\\**):",
+                currentValue))
+            {
+                if (ShowConfigurationDialog(dialog) != DialogResult.OK)
+                    return;
+
+                if (!CanCommitDialogMutation(configuration))
+                    return;
+
+                var updated = dialog.Value;
+                if (string.IsNullOrWhiteSpace(updated) || string.Equals(updated, currentValue, StringComparison.Ordinal))
+                    return;
+
+                var canonical = ApplicationMatchPattern.CanonicalizePattern(updated);
+                var existingIndex = exclusions.FindIndex(existing => string.Equals(
+                    ApplicationMatchPattern.CanonicalizePattern(existing), canonical, StringComparison.OrdinalIgnoreCase));
+
+                if (existingIndex >= 0 && existingIndex != index)
+                {
+                    exclusionsListBox.SelectedIndex = existingIndex;
+                    return;
+                }
+
+                exclusions[index] = updated;
+                MarkConfigurationChanged();
+                RefreshExclusionsList(index);
+            }
         }
 
         private void ExclusionsListBox_KeyDown(object sender, KeyEventArgs e)
