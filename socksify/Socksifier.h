@@ -352,6 +352,15 @@ namespace Socksifier
         bool ExcludeProcessName(String^ excludedEntry);
 
         /// <summary>
+        /// Sets whether descendants of the processes matched by a proxy's application names are
+        /// routed through that proxy too (the rule's includeChildren). Must be called before Start().
+        /// </summary>
+        /// <param name="proxy">The proxy handle.</param>
+        /// <param name="includeChildren">True to route descendants at any depth.</param>
+        /// <returns>True if the setting was applied, otherwise false.</returns>
+        bool SetIncludeChildren(IntPtr proxy, bool includeChildren);
+
+        /// <summary>
         /// Configures global DNS routing. Must be called before Start().
         /// </summary>
         /// <param name="mode">Direct or Proxy.</param>

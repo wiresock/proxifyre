@@ -1,0 +1,828 @@
+#pragma once
+
+// Process-tree tracking for child-process inheritance ("includeChildren" rules).
+//
+// process_tree_tracker keeps a process_tree (process_tree.h) up to date while at least one
+// enabled rule uses includeChildren. socks_local_router starts it in start() only in that case,
+// and stops it in stop(), so a configuration without includeChildren runs no session, no thread,
+// and no snapshot, exactly as before.
+//
+// Sources:
+//   1. A real-time ETW session (fixed name process_tree_tracker::session_name) on
+//      Microsoft-Windows-Kernel-Process {22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716}, keyword
+//      WINEVENT_KEYWORD_PROCESS (0x10), events 1 (ProcessStart) and 2 (ProcessStop). Events are
+//      decoded with TDH by property name, so no field offset is assumed. ProcessStart's NT image
+//      path is converted to the Win32 form with the drive-letter device map.
+//   2. A seed taken after the session is running: a Toolhelp32 process snapshot (process and
+//      parent IDs) with each process's creation time (GetProcessTimes) and full image path
+//      (QueryFullProcessImageNameW).
+//   3. A synchronous query when the router asks for a process that is not in the tree yet (its
+//      first connection can arrive before its ProcessStart event is delivered): creation time,
+//      image path, and parent ID (NtQueryInformationProcess, ProcessBasicInformation) of the live
+//      process, for the process itself and for missing ancestors that are still alive.
+//
+// Failure handling: if the session cannot be started (no administrator rights, the system-wide
+// session limit, a Windows version that does not keep EVENT_TRACE_INDEPENDENT_SESSION_MODE), or
+// stops unexpectedly, the tracker is not running and the router routes every owner exactly as
+// without includeChildren. The reason is logged as a warning.
+
+#include <evntrace.h>
+#include <evntcons.h>
+#include <tdh.h>
+#include <tlhelp32.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <iterator>
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <shared_mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include "process_tree.h"
+#include "../tools/invariant_case.h"
+#include "../tools/strings.h"
+
+#pragma comment(lib, "tdh.lib")
+
+namespace iphelper
+{
+    class process_tree_tracker final : public netlib::log::logger<process_tree_tracker>
+    {
+        using log_level = netlib::log::log_level;
+
+    public:
+        /// Fixed session name: a session left behind by a crashed engine is stopped at start.
+        static constexpr const wchar_t* session_name = L"ProxiFyreProcessTree";
+
+        struct counters
+        {
+            std::uint64_t starts{};
+            std::uint64_t stops{};
+            std::uint64_t parse_failures{};
+            std::uint64_t sync_queries{};
+            std::uint64_t sync_failures{};
+            unsigned long events_lost{};
+            unsigned long realtime_buffers_lost{};
+        };
+
+        explicit process_tree_tracker(const log_level level = log_level::error,
+            std::shared_ptr<std::ostream> stream = nullptr)
+            : logger(level, std::move(stream))
+        {
+        }
+
+        ~process_tree_tracker()
+        {
+            try
+            {
+                stop();
+            }
+            catch (...)
+            {
+                // A destructor must not throw; stop() logs its own failures.
+            }
+        }
+
+        process_tree_tracker(const process_tree_tracker&) = delete;
+        process_tree_tracker& operator=(const process_tree_tracker&) = delete;
+        process_tree_tracker(process_tree_tracker&&) = delete;
+        process_tree_tracker& operator=(process_tree_tracker&&) = delete;
+
+        /// Whether the tree is being maintained; when false the router does not use inheritance.
+        [[nodiscard]] bool running() const noexcept { return running_.load(std::memory_order_acquire); }
+
+        /**
+         * @brief Starts the ETW session, the consumer, the seed, and housekeeping.
+         *
+         * Not thread-safe with stop(); the router calls both under its lifecycle mutex.
+         * @return true when tracking runs. On false a warning naming the cause was logged.
+         */
+        bool start()
+        {
+            if (running())
+                return true;
+            stop();
+
+            stopping_.store(false);
+            reset_counters();
+            {
+                std::unique_lock lock(tree_mutex_);
+                tree_.clear();
+            }
+            {
+                std::scoped_lock lock(negative_mutex_);
+                failed_queries_.clear();
+            }
+
+            // A session left behind by an engine that did not stop cleanly would make StartTrace
+            // fail with ERROR_ALREADY_EXISTS; the name is fixed so it can be found and stopped.
+            {
+                auto props = make_properties();
+                const auto status = ControlTraceW(0, session_name, props.get(), EVENT_TRACE_CONTROL_STOP);
+                if (status == ERROR_SUCCESS || status == ERROR_MORE_DATA)
+                    NETLIB_LOG(log_level::info, "Process tree: stopped a stale ETW session {} left by an earlier run",
+                        tools::strings::to_string(session_name));
+            }
+
+            if (!start_session())
+                return false;
+
+            if (!enable_provider())
+            {
+                stop_session();
+                return false;
+            }
+
+            refresh_device_map();
+
+            if (!start_consumer())
+            {
+                stop_session();
+                return false;
+            }
+
+            seed();
+
+            running_.store(true, std::memory_order_release);
+            housekeeping_thread_ = std::thread(&process_tree_tracker::housekeeping_proc, this);
+
+            std::size_t nodes;
+            {
+                std::shared_lock lock(tree_mutex_);
+                nodes = tree_.size();
+            }
+            NETLIB_LOG(log_level::info,
+                "Process tree tracking for includeChildren rules is running (ETW session {}, Kernel-Process "
+                "ProcessStart/ProcessStop{}); {} processes seeded from a snapshot",
+                tools::strings::to_string(session_name), event_id_filter_ ? "" : ", without the event-ID filter",
+                nodes);
+            return true;
+        }
+
+        /// Stops tracking and logs the session's counters. Safe to call repeatedly.
+        void stop()
+        {
+            const bool was_running = running_.exchange(false, std::memory_order_acq_rel);
+            stopping_.store(true);
+            {
+                std::scoped_lock lock(housekeeping_mutex_);
+                housekeeping_stop_ = true;
+            }
+            housekeeping_cv_.notify_all();
+            if (housekeeping_thread_.joinable())
+                housekeeping_thread_.join();
+            {
+                std::scoped_lock lock(housekeeping_mutex_);
+                housekeeping_stop_ = false;
+            }
+
+            if (was_running)
+                query_session_counters();
+            const auto c = get_counters();
+
+            stop_session();
+            if (consumer_handle_ != invalid_processtrace_handle())
+            {
+                CloseTrace(consumer_handle_);
+                consumer_handle_ = invalid_processtrace_handle();
+            }
+            if (consumer_thread_.joinable())
+                consumer_thread_.join();
+
+            if (was_running)
+            {
+                NETLIB_LOG(log_level::info,
+                    "Process tree tracking stopped: {} process starts, {} stops, {} undecodable events, {} synchronous "
+                    "queries ({} failed), {} ETW events lost, {} real-time buffers lost",
+                    c.starts, c.stops, c.parse_failures, c.sync_queries, c.sync_failures, c.events_lost,
+                    c.realtime_buffers_lost);
+            }
+        }
+
+        /**
+         * @brief The validated ancestors of the live (or most recent) process with ID @p pid.
+         *
+         * Missing nodes, the process itself or an ancestor that is still alive, are queried
+         * synchronously and recorded before the walk is repeated, at most max_sync_queries times.
+         */
+        [[nodiscard]] process_ancestry ancestors_of(const std::uint32_t pid)
+        {
+            process_ancestry ancestry;
+            for (std::size_t attempt = 0;; ++attempt)
+            {
+                {
+                    std::shared_lock lock(tree_mutex_);
+                    ancestry = tree_.ancestors_of(pid);
+                }
+
+                std::uint32_t missing = 0;
+                std::uint64_t child_create_time = 0;
+                if (ancestry.stop == ancestry_stop::owner_unknown)
+                    missing = pid;
+                else if (ancestry.stop == ancestry_stop::parent_unknown)
+                {
+                    missing = ancestry.missing_parent_pid;
+                    child_create_time = ancestry.missing_parent_child_create_time;
+                }
+
+                if (missing == 0 || attempt >= max_sync_queries || !running())
+                    return ancestry;
+                if (!query_and_record(missing, child_create_time))
+                    return ancestry;
+            }
+        }
+
+        [[nodiscard]] counters get_counters() const noexcept
+        {
+            counters c;
+            c.starts = starts_.load(std::memory_order_relaxed);
+            c.stops = stops_.load(std::memory_order_relaxed);
+            c.parse_failures = parse_failures_.load(std::memory_order_relaxed);
+            c.sync_queries = sync_queries_.load(std::memory_order_relaxed);
+            c.sync_failures = sync_failures_.load(std::memory_order_relaxed);
+            c.events_lost = events_lost_.load(std::memory_order_relaxed);
+            c.realtime_buffers_lost = realtime_buffers_lost_.load(std::memory_order_relaxed);
+            return c;
+        }
+
+    private:
+        // {22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716}: Microsoft-Windows-Kernel-Process
+        static constexpr GUID kernel_process_provider =
+            { 0x22FB2CD6, 0x0E7B, 0x422B, { 0xA0, 0xC7, 0x2F, 0xAD, 0x1F, 0xD0, 0xE7, 0x16 } };
+        static constexpr ULONGLONG keyword_process = 0x10;           // WINEVENT_KEYWORD_PROCESS
+        static constexpr USHORT event_process_start = 1;
+        static constexpr USHORT event_process_stop = 2;
+        static constexpr ULONG independent_session_mode = 0x08000000; // EVENT_TRACE_INDEPENDENT_SESSION_MODE
+        static constexpr ULONG use_ms_flush_timer = 0x00000010;       // EVENT_TRACE_USE_MS_FLUSH_TIMER
+        static constexpr ULONG filter_type_event_id = 0x80000200;     // EVENT_FILTER_TYPE_EVENT_ID
+        static constexpr ULONG flush_timer_ms = 50;
+        static constexpr std::size_t max_sync_queries = 8;
+        static constexpr std::chrono::seconds negative_cache_ttl{ 2 };
+        static constexpr std::size_t negative_cache_limit = 4096;
+        static constexpr std::chrono::seconds housekeeping_interval{ 30 };
+        static constexpr std::chrono::seconds device_map_refresh_interval{ 10 };
+
+        struct properties_deleter
+        {
+            void operator()(EVENT_TRACE_PROPERTIES* p) const noexcept { ::operator delete(p); }
+        };
+        using properties_ptr = std::unique_ptr<EVENT_TRACE_PROPERTIES, properties_deleter>;
+
+        static properties_ptr make_properties()
+        {
+            constexpr std::size_t name_chars = 1024;
+            const std::size_t size = sizeof(EVENT_TRACE_PROPERTIES) + 2 * name_chars * sizeof(wchar_t);
+            auto* raw = static_cast<EVENT_TRACE_PROPERTIES*>(::operator new(size));
+            std::memset(raw, 0, size);
+            raw->Wnode.BufferSize = static_cast<ULONG>(size);
+            raw->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+            raw->LogFileNameOffset = static_cast<ULONG>(sizeof(EVENT_TRACE_PROPERTIES) + name_chars * sizeof(wchar_t));
+            return properties_ptr(raw);
+        }
+
+        static TRACEHANDLE invalid_processtrace_handle() noexcept
+        {
+            return static_cast<TRACEHANDLE>(reinterpret_cast<ULONG_PTR>(INVALID_HANDLE_VALUE));
+        }
+
+        static std::string status_text(const ULONG status)
+        {
+            switch (status)
+            {
+            case ERROR_ACCESS_DENIED:
+                return "access denied: ETW sessions need administrator rights (or membership in Performance Log Users)";
+            case ERROR_NO_SYSTEM_RESOURCES:
+                return "the system-wide limit of ETW sessions is reached";
+            case ERROR_ALREADY_EXISTS:
+                return "a session with this name is still running and could not be stopped";
+            default:
+                return "error " + std::to_string(status);
+            }
+        }
+
+        void warn_disabled(const std::string& reason)
+        {
+            NETLIB_LOG(log_level::warning,
+                "Child-process inheritance (includeChildren) is DISABLED: {}. Processes are still matched by their own "
+                "name and path, and all other rules work; only children and helpers of includeChildren rules are not "
+                "routed through their parent's proxy.",
+                reason);
+        }
+
+        bool start_session()
+        {
+            // Prefer a 50 ms flush timer, so a child's ProcessStart normally arrives before its
+            // first connection; if Windows does not keep the millisecond flag, FlushTimer would be
+            // read as seconds, so the session is restarted with a 1 s timer.
+            for (const bool ms_timer : { true, false })
+            {
+                auto props = make_properties();
+                props->Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+                props->Wnode.ClientContext = 1; // QPC timestamps
+                props->BufferSize = 16;         // KB; process events are small and infrequent
+                props->MinimumBuffers = 4;
+                props->MaximumBuffers = 32;
+                props->FlushTimer = ms_timer ? flush_timer_ms : 1;
+                props->LogFileMode = EVENT_TRACE_REAL_TIME_MODE | independent_session_mode |
+                    (ms_timer ? use_ms_flush_timer : 0);
+
+                TRACEHANDLE handle = 0;
+                const ULONG status = StartTraceW(&handle, session_name, props.get());
+                if (status != ERROR_SUCCESS)
+                {
+                    warn_disabled("the ETW session " + tools::strings::to_string(session_name) +
+                        " could not be started (" + status_text(status) + ")");
+                    return false;
+                }
+                session_handle_ = handle;
+
+                // Windows 7 accepts the request but silently clears INDEPENDENT_SESSION_MODE, so
+                // the mode is read back. Without it, a failed write to this session would also
+                // make the provider's event fail in every other session it is enabled in (for
+                // example a security product's), so the session is not used.
+                auto query = make_properties();
+                const ULONG query_status =
+                    ControlTraceW(session_handle_, nullptr, query.get(), EVENT_TRACE_CONTROL_QUERY);
+                if (query_status != ERROR_SUCCESS)
+                {
+                    stop_session();
+                    warn_disabled("the ETW session could not be queried (" + status_text(query_status) + ")");
+                    return false;
+                }
+                if ((query->LogFileMode & independent_session_mode) == 0)
+                {
+                    stop_session();
+                    warn_disabled("this Windows version does not keep independent ETW sessions "
+                        "(EVENT_TRACE_INDEPENDENT_SESSION_MODE; Windows 8.1 or later is required)");
+                    return false;
+                }
+                if (!ms_timer || (query->LogFileMode & use_ms_flush_timer) != 0)
+                    return true;
+
+                stop_session();
+                NETLIB_LOG(log_level::info,
+                    "Process tree: the millisecond ETW flush timer is not available; using a 1 second timer");
+            }
+            return false;
+        }
+
+        bool enable_provider()
+        {
+            // EVENT_FILTER_EVENT_ID: BOOLEAN FilterIn; UCHAR Reserved; USHORT Count; USHORT Events[Count]
+            std::uint8_t filter[4 + 2 * sizeof(USHORT)]{};
+            filter[0] = TRUE;
+            const USHORT count = 2;
+            const USHORT ids[2] = { event_process_start, event_process_stop };
+            std::memcpy(&filter[2], &count, sizeof(count));
+            std::memcpy(&filter[4], ids, sizeof(ids));
+
+            EVENT_FILTER_DESCRIPTOR descriptor{};
+            descriptor.Ptr = reinterpret_cast<ULONGLONG>(filter);
+            descriptor.Size = sizeof(filter);
+            descriptor.Type = filter_type_event_id;
+
+            ENABLE_TRACE_PARAMETERS parameters{};
+            parameters.Version = ENABLE_TRACE_PARAMETERS_VERSION_2;
+            parameters.EnableFilterDesc = &descriptor;
+            parameters.FilterDescCount = 1;
+
+            ULONG status = EnableTraceEx2(session_handle_, &kernel_process_provider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                TRACE_LEVEL_INFORMATION, keyword_process, 0, 0, &parameters);
+            event_id_filter_ = status == ERROR_SUCCESS;
+            if (status != ERROR_SUCCESS)
+            {
+                // The keyword alone also delivers the provider's other process events (a few per
+                // process); they are ignored by ID.
+                ENABLE_TRACE_PARAMETERS plain{};
+                plain.Version = ENABLE_TRACE_PARAMETERS_VERSION_2;
+                status = EnableTraceEx2(session_handle_, &kernel_process_provider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
+                    TRACE_LEVEL_INFORMATION, keyword_process, 0, 0, &plain);
+            }
+            if (status != ERROR_SUCCESS)
+            {
+                warn_disabled("the Kernel-Process ETW provider could not be enabled (" + status_text(status) + ")");
+                return false;
+            }
+            return true;
+        }
+
+        bool start_consumer()
+        {
+            EVENT_TRACE_LOGFILEW logfile{};
+            logfile.LoggerName = const_cast<LPWSTR>(session_name);
+            logfile.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD;
+            logfile.EventRecordCallback = &process_tree_tracker::event_record_callback;
+            logfile.Context = this;
+
+            consumer_handle_ = OpenTraceW(&logfile);
+            if (consumer_handle_ == invalid_processtrace_handle())
+            {
+                warn_disabled("the ETW session could not be opened for reading (" + status_text(GetLastError()) + ")");
+                return false;
+            }
+
+            consumer_thread_ = std::thread([this, handle = consumer_handle_]
+            {
+                TRACEHANDLE h = handle;
+                const ULONG status = ProcessTrace(&h, 1, nullptr, nullptr);
+                if (!stopping_.load())
+                {
+                    running_.store(false, std::memory_order_release);
+                    warn_disabled("the ETW session stopped unexpectedly (ProcessTrace returned " +
+                        std::to_string(status) + "; was it stopped by another tool?)");
+                }
+            });
+            return true;
+        }
+
+        void stop_session() noexcept
+        {
+            if (session_handle_ == 0)
+                return;
+            auto props = make_properties();
+            const ULONG status = ControlTraceW(session_handle_, nullptr, props.get(), EVENT_TRACE_CONTROL_STOP);
+            session_handle_ = 0;
+            if (status != ERROR_SUCCESS && status != ERROR_MORE_DATA && status != ERROR_WMI_INSTANCE_NOT_FOUND)
+            {
+                NETLIB_LOG(log_level::warning,
+                    "Process tree: stopping the ETW session {} returned {}; the next start stops it by name",
+                    tools::strings::to_string(session_name), status);
+            }
+        }
+
+        void query_session_counters()
+        {
+            if (session_handle_ == 0)
+                return;
+            auto props = make_properties();
+            if (ControlTraceW(session_handle_, nullptr, props.get(), EVENT_TRACE_CONTROL_QUERY) != ERROR_SUCCESS)
+                return;
+            const unsigned long lost = props->EventsLost;
+            const unsigned long buffers = props->RealTimeBuffersLost;
+            const unsigned long previous_lost = events_lost_.exchange(lost, std::memory_order_relaxed);
+            const unsigned long previous_buffers = realtime_buffers_lost_.exchange(buffers, std::memory_order_relaxed);
+            if (lost > previous_lost || buffers > previous_buffers)
+            {
+                NETLIB_LOG(log_level::warning,
+                    "Process tree: ETW reports {} lost events and {} lost real-time buffers so far; children whose "
+                    "start was lost and whose parents already exited go direct",
+                    lost, buffers);
+            }
+        }
+
+        // -------------------------------------------------------------------------------------
+        // Event decoding (TDH by property name, so no layout of any event version is assumed)
+        // -------------------------------------------------------------------------------------
+
+        static bool read_property(const PEVENT_RECORD record, const wchar_t* name, void* out, const ULONG out_size)
+        {
+            PROPERTY_DATA_DESCRIPTOR descriptor{};
+            descriptor.PropertyName = reinterpret_cast<ULONGLONG>(name);
+            descriptor.ArrayIndex = ULONG_MAX;
+            ULONG size = 0;
+            if (TdhGetPropertySize(record, 0, nullptr, 1, &descriptor, &size) != ERROR_SUCCESS || size != out_size)
+                return false;
+            return TdhGetProperty(record, 0, nullptr, 1, &descriptor, size, static_cast<PBYTE>(out)) == ERROR_SUCCESS;
+        }
+
+        static bool read_string_property(const PEVENT_RECORD record, const wchar_t* name, std::wstring& out)
+        {
+            PROPERTY_DATA_DESCRIPTOR descriptor{};
+            descriptor.PropertyName = reinterpret_cast<ULONGLONG>(name);
+            descriptor.ArrayIndex = ULONG_MAX;
+            ULONG size = 0;
+            if (TdhGetPropertySize(record, 0, nullptr, 1, &descriptor, &size) != ERROR_SUCCESS || size == 0 ||
+                size > 65536)
+                return false;
+            std::vector<wchar_t> text(size / sizeof(wchar_t) + 1, L'\0');
+            if (TdhGetProperty(record, 0, nullptr, 1, &descriptor, size, reinterpret_cast<PBYTE>(text.data())) !=
+                ERROR_SUCCESS)
+                return false;
+            out.assign(text.data());
+            return true;
+        }
+
+        static std::uint64_t filetime_ticks(const FILETIME& ft) noexcept
+        {
+            return (static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+        }
+
+        static void WINAPI event_record_callback(const PEVENT_RECORD record)
+        {
+            auto* self = static_cast<process_tree_tracker*>(record->UserContext);
+            if (self == nullptr || !IsEqualGUID(record->EventHeader.ProviderId, kernel_process_provider))
+                return;
+            try
+            {
+                switch (record->EventHeader.EventDescriptor.Id)
+                {
+                case event_process_start:
+                    self->on_process_start(record);
+                    break;
+                case event_process_stop:
+                    self->on_process_stop(record);
+                    break;
+                default:
+                    break;
+                }
+            }
+            catch (...)
+            {
+                // std::bad_alloc while recording: the event is dropped like a lost one.
+                self->parse_failures_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+
+        void on_process_start(const PEVENT_RECORD record)
+        {
+            starts_.fetch_add(1, std::memory_order_relaxed);
+            ULONG pid = 0;
+            ULONG parent = 0;
+            FILETIME created{};
+            if (!read_property(record, L"ProcessID", &pid, sizeof(pid)) ||
+                !read_property(record, L"ParentProcessID", &parent, sizeof(parent)) ||
+                !read_property(record, L"CreateTime", &created, sizeof(created)))
+            {
+                parse_failures_.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+
+            process_start_record start{ pid, filetime_ticks(created), parent, {}, {} };
+            std::wstring image;
+            if (read_string_property(record, L"ImageName", image))
+            {
+                image = tools::strings::to_upper_invariant(std::move(image));
+                start.path = to_win32_path(image);
+                start.name = std::wstring(file_name_of(image));
+            }
+
+            std::unique_lock lock(tree_mutex_);
+            tree_.record_start(start, process_tree::clock::now());
+        }
+
+        void on_process_stop(const PEVENT_RECORD record)
+        {
+            stops_.fetch_add(1, std::memory_order_relaxed);
+            ULONG pid = 0;
+            if (!read_property(record, L"ProcessID", &pid, sizeof(pid)))
+            {
+                parse_failures_.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+            FILETIME created{};
+            FILETIME exited{};
+            const std::uint64_t create_time =
+                read_property(record, L"CreateTime", &created, sizeof(created)) ? filetime_ticks(created) : 0;
+            const std::uint64_t exit_time =
+                read_property(record, L"ExitTime", &exited, sizeof(exited)) ? filetime_ticks(exited) : 0;
+
+            std::unique_lock lock(tree_mutex_);
+            tree_.record_exit(pid, create_time, exit_time, process_tree::clock::now());
+        }
+
+        // -------------------------------------------------------------------------------------
+        // NT device paths
+        // -------------------------------------------------------------------------------------
+
+        void refresh_device_map()
+        {
+            std::vector<device_drive_mapping> devices;
+            wchar_t target[1024];
+            for (wchar_t letter = L'A'; letter <= L'Z'; ++letter)
+            {
+                const wchar_t drive[3] = { letter, L':', L'\0' };
+                if (QueryDosDeviceW(drive, target, static_cast<DWORD>(std::size(target))) == 0)
+                    continue;
+                std::wstring device(target); // the first string of the MULTI_SZ result
+                // A SUBST drive maps to "\??\C:\folder"; keep the real drive's name for its files.
+                if (device.empty() || device.starts_with(L"\\??\\"))
+                    continue;
+                devices.push_back({ tools::strings::to_upper_invariant(std::move(device)), std::wstring(drive) });
+            }
+            std::unique_lock lock(device_map_mutex_);
+            devices_ = std::move(devices);
+            device_map_refreshed_ = std::chrono::steady_clock::now();
+        }
+
+        std::wstring to_win32_path(const std::wstring& nt_path)
+        {
+            {
+                std::shared_lock lock(device_map_mutex_);
+                if (auto path = nt_path_to_win32(nt_path, devices_); !path.empty())
+                    return path;
+                if (std::chrono::steady_clock::now() - device_map_refreshed_ < device_map_refresh_interval)
+                    return {};
+            }
+            // A volume mounted after the map was built (for example a USB drive).
+            refresh_device_map();
+            std::shared_lock lock(device_map_mutex_);
+            return nt_path_to_win32(nt_path, devices_);
+        }
+
+        // -------------------------------------------------------------------------------------
+        // Snapshot seed and synchronous queries
+        // -------------------------------------------------------------------------------------
+
+        /// Creation time and Win32 image path of a live process; false when it cannot be opened.
+        static bool query_process(const DWORD pid, std::uint64_t& create_time, std::wstring& path)
+        {
+            const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (process == nullptr)
+                return false;
+            FILETIME created{}, exited{}, kernel{}, user{};
+            const bool times = GetProcessTimes(process, &created, &exited, &kernel, &user) != FALSE;
+            std::wstring image(1024, L'\0');
+            DWORD size = static_cast<DWORD>(image.size());
+            if (QueryFullProcessImageNameW(process, 0, image.data(), &size))
+                image.resize(size);
+            else
+                image.clear();
+            CloseHandle(process);
+            if (!times)
+                return false;
+            create_time = filetime_ticks(created);
+            path = tools::strings::to_upper_invariant(std::move(image));
+            return true;
+        }
+
+        /// The parent process ID of a live process (ProcessBasicInformation), or 0.
+        static DWORD query_parent_pid(const DWORD pid)
+        {
+            // Layout of PROCESS_BASIC_INFORMATION spelled out locally: the Windows SDK names the parent field
+            // Reserved3 while other headers name it InheritedFromUniqueProcessId.
+            struct basic_information
+            {
+                LONG exit_status;
+                PVOID peb_base_address;
+                ULONG_PTR affinity_mask;
+                LONG base_priority;
+                ULONG_PTR unique_process_id;
+                ULONG_PTR inherited_from_unique_process_id;
+            };
+            using nt_query_information_process_t = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+            constexpr ULONG process_basic_information = 0; // ProcessBasicInformation
+            static const auto query = []() -> nt_query_information_process_t
+            {
+                const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+                return ntdll == nullptr ? nullptr : reinterpret_cast<nt_query_information_process_t>(
+                    reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryInformationProcess")));
+            }();
+            if (query == nullptr)
+                return 0;
+
+            for (const DWORD access : { static_cast<DWORD>(PROCESS_QUERY_LIMITED_INFORMATION),
+                     static_cast<DWORD>(PROCESS_QUERY_INFORMATION) })
+            {
+                const HANDLE process = OpenProcess(access, FALSE, pid);
+                if (process == nullptr)
+                    continue;
+                basic_information info{};
+                ULONG returned = 0;
+                const LONG status = query(process, process_basic_information, &info, sizeof(info), &returned);
+                CloseHandle(process);
+                if (status >= 0) // NT_SUCCESS
+                    return static_cast<DWORD>(info.inherited_from_unique_process_id);
+            }
+            return 0;
+        }
+
+        void seed()
+        {
+            const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snapshot == INVALID_HANDLE_VALUE)
+            {
+                NETLIB_LOG(log_level::warning,
+                    "Process tree: the process snapshot failed ({}); processes started before ProxiFyre are learned "
+                    "when they first connect",
+                    GetLastError());
+                return;
+            }
+
+            std::vector<process_start_record> records;
+            PROCESSENTRY32W entry{};
+            entry.dwSize = sizeof(entry);
+            for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry))
+            {
+                process_start_record record{ entry.th32ProcessID, 0, entry.th32ParentProcessID,
+                    tools::strings::to_upper_invariant(entry.szExeFile), {} };
+                // A process that cannot be opened keeps creation time 0: it is never accepted as a
+                // parent, so a reused ID cannot be mistaken for it.
+                if (entry.th32ProcessID != 0 && entry.th32ProcessID != 4)
+                    query_process(entry.th32ProcessID, record.create_time, record.path);
+                records.push_back(std::move(record));
+            }
+            CloseHandle(snapshot);
+
+            const auto now = process_tree::clock::now();
+            std::unique_lock lock(tree_mutex_);
+            for (const auto& record : records)
+                tree_.record_start(record, now);
+        }
+
+        /// Queries a live process that is missing from the tree and records it.
+        bool query_and_record(const std::uint32_t pid, const std::uint64_t child_create_time)
+        {
+            if (pid == 0 || pid == 4)
+                return false;
+
+            const auto now = std::chrono::steady_clock::now();
+            {
+                std::scoped_lock lock(negative_mutex_);
+                if (const auto it = failed_queries_.find(pid); it != failed_queries_.end())
+                {
+                    if (now - it->second < negative_cache_ttl)
+                        return false;
+                    failed_queries_.erase(it);
+                }
+            }
+
+            sync_queries_.fetch_add(1, std::memory_order_relaxed);
+            process_start_record record{ pid, 0, 0, {}, {} };
+            if (!query_process(pid, record.create_time, record.path) || record.path.empty())
+            {
+                sync_failures_.fetch_add(1, std::memory_order_relaxed);
+                std::scoped_lock lock(negative_mutex_);
+                if (failed_queries_.size() >= negative_cache_limit)
+                    failed_queries_.clear();
+                failed_queries_[pid] = now;
+                return false;
+            }
+            record.name = std::wstring(file_name_of(record.path));
+            record.parent_pid = query_parent_pid(pid);
+
+            {
+                std::unique_lock lock(tree_mutex_);
+                tree_.record_start(record, process_tree::clock::now());
+            }
+
+            // The ID now belongs to a process created after the child: the real parent is gone.
+            // The new process is still recorded, but the walk cannot continue through it.
+            return child_create_time == 0 || record.create_time <= child_create_time;
+        }
+
+        void housekeeping_proc()
+        {
+            std::unique_lock lock(housekeeping_mutex_);
+            while (!housekeeping_stop_)
+            {
+                if (housekeeping_cv_.wait_for(lock, housekeeping_interval, [this] { return housekeeping_stop_; }))
+                    break;
+                lock.unlock();
+                {
+                    std::unique_lock tree_lock(tree_mutex_);
+                    tree_.expire(process_tree::clock::now());
+                }
+                query_session_counters();
+                lock.lock();
+            }
+        }
+
+        void reset_counters() noexcept
+        {
+            starts_.store(0);
+            stops_.store(0);
+            parse_failures_.store(0);
+            sync_queries_.store(0);
+            sync_failures_.store(0);
+            events_lost_.store(0);
+            realtime_buffers_lost_.store(0);
+        }
+
+        process_tree tree_;
+        mutable std::shared_mutex tree_mutex_;
+
+        std::vector<device_drive_mapping> devices_;
+        std::chrono::steady_clock::time_point device_map_refreshed_{};
+        std::shared_mutex device_map_mutex_;
+
+        std::unordered_map<std::uint32_t, std::chrono::steady_clock::time_point> failed_queries_;
+        std::mutex negative_mutex_;
+
+        TRACEHANDLE session_handle_{ 0 };
+        TRACEHANDLE consumer_handle_{ invalid_processtrace_handle() };
+        std::thread consumer_thread_;
+        bool event_id_filter_{ true };
+
+        std::thread housekeeping_thread_;
+        std::mutex housekeeping_mutex_;
+        std::condition_variable housekeeping_cv_;
+        bool housekeeping_stop_{ false };
+
+        std::atomic<bool> running_{ false };
+        std::atomic<bool> stopping_{ false };
+        std::atomic<std::uint64_t> starts_{ 0 };
+        std::atomic<std::uint64_t> stops_{ 0 };
+        std::atomic<std::uint64_t> parse_failures_{ 0 };
+        std::atomic<std::uint64_t> sync_queries_{ 0 };
+        std::atomic<std::uint64_t> sync_failures_{ 0 };
+        std::atomic<unsigned long> events_lost_{ 0 };
+        std::atomic<unsigned long> realtime_buffers_lost_{ 0 };
+    };
+}

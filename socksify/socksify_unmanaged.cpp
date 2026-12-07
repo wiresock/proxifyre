@@ -375,6 +375,19 @@ bool socksify_unmanaged::associate_process_name_to_proxy(const std::wstring& pro
 }
 
 /**
+ * @brief Sets the includeChildren flag of a proxy.
+ * @param proxy_id The handle of the proxy.
+ * @param include_children True to route descendants of matched processes through it.
+ * @return True if the flag was applied, false otherwise.
+ */
+bool socksify_unmanaged::set_include_children(const LONG_PTR proxy_id, const bool include_children) const
+{
+    if (proxy_id < 0)
+        return false;
+    return proxy_->set_proxy_include_children(static_cast<size_t>(proxy_id), include_children);
+}
+
+/**
  * @brief Associates a process name to the exclusion list.
  * @param process_name The process name to associate.
  * @return True if addition was successful, false otherwise.

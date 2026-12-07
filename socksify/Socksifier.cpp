@@ -389,6 +389,23 @@ bool Socksifier::Socksifier::AssociateProcessNameToProxy(String^ processName, In
 }
 
 /// <summary>
+/// Sets whether descendants of the processes a proxy's application names match use that proxy.
+/// </summary>
+/// <param name="proxy">The proxy handle.</param>
+/// <param name="includeChildren">True to route descendants at any depth.</param>
+/// <returns>True if the setting was applied, otherwise false.</returns>
+bool Socksifier::Socksifier::SetIncludeChildren(IntPtr proxy, bool includeChildren)
+{
+    if (!unmanaged_ptr_)
+        return false;
+#if _WIN64
+    return unmanaged_ptr_->set_include_children(proxy.ToInt64(), includeChildren);
+#else
+    return unmanaged_ptr_->set_include_children(proxy.ToInt32(), includeChildren);
+#endif //_WIN64
+}
+
+/// <summary>
 /// Excludes a process from being tunnelled by the gateway.
 /// </summary>
 /// <param name="excludedEntry">The process name to exclude.</param>

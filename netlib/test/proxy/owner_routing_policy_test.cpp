@@ -747,4 +747,202 @@ namespace
         EXPECT_EQ(std::next(proxy_to_names.begin())->second, L"C:\\APPS\\**")
             << "'/' is normalized to '\\' for every entry";
     }
+
+    // ------------------------------------------------------------------------------------
+    // Child-process inheritance (select_proxy_port() with ancestors). The ancestry comes from a
+    // scripted callback here; on Windows it is the ETW-backed process tree.
+
+    struct inheritance_config : routing_config
+    {
+        std::vector<bool> include_children;
+        std::vector<proxy::inheritance_ancestor> ancestry;
+        mutable int ancestry_queries{ 0 };
+        mutable std::vector<std::wstring> inherited_from;
+
+        [[nodiscard]] proxy::owner_match_rules inheriting_rules(const bool active) const
+        {
+            auto r = rules();
+            r.include_children = active ? &include_children : nullptr;
+            return r;
+        }
+
+        template <owner_transport Transport, owner_family Family>
+        [[nodiscard]] proxy_port_result route_inheriting(const process_ptr& owner, const bool active = true) const
+        {
+            EXPECT_TRUE(owner);
+            if (!owner)
+                return {};
+            return proxy::route_owner<Transport, Family>(*owner, [&]
+            {
+                return proxy::select_proxy_port(inheriting_rules(active), *owner,
+                    [this](const size_t id) { return target<Transport, Family>(id); },
+                    [this](const iphelper::network_process&, std::vector<proxy::inheritance_ancestor>& out)
+                    {
+                        ++ancestry_queries;
+                        out = ancestry;
+                    },
+                    [this](const proxy::rule_match&, const proxy::inheritance_ancestor& a)
+                    {
+                        inherited_from.push_back(a.name);
+                    });
+            });
+        }
+    };
+
+    TEST_F(OwnerRoutingPolicyTest, InheritanceInactiveIsTheFirstMatchLoop)
+    {
+        os().images[4000] = image(L"CHILD.EXE");
+        os().images[4001] = image(L"CODEX.EXE");
+        add_everywhere(4000, 1000);
+        add_everywhere(4001, 2000);
+        lookup_v4 l4;
+
+        inheritance_config config;
+        config.proxies.push_back({});
+        config.proxy_to_names.emplace(0, L"CODEX.EXE");
+        config.include_children = { true };
+        config.ancestry = { { 4001, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE" } };
+
+        expect_route(config.route_inheriting<tcp, ipv4>(tcp4(l4, 1000), false), proxy_port_action::none);
+        expect_route(config.route_inheriting<tcp, ipv4>(tcp4(l4, 2000), false), proxy_port_action::proxy, 40001);
+        EXPECT_EQ(config.ancestry_queries, 0) << "no ancestry without active inheritance";
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, ChildInheritsTheProxyOfItsAncestorsRule)
+    {
+        os().images[4100] = image(L"NODE.EXE");
+        add_everywhere(4100, 1000);
+        lookup_v4 l4;
+        lookup_v6 l6;
+
+        inheritance_config config;
+        config.proxies.push_back({});
+        config.proxies.push_back({ .tcp4_port = 41001, .udp4_port = 41002, .tcp6_port = 41003, .udp6_port = 41004 });
+        config.proxy_to_names.emplace(0, L"BROWSER.EXE");
+        config.proxy_to_names.emplace(1, L"CODEX.EXE");
+        config.include_children = { false, true };
+        config.ancestry = { { 4099, L"CMD.EXE", L"C:\\WINDOWS\\SYSTEM32\\CMD.EXE" },
+            { 4098, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE" } };
+
+        expect_route(config.route_inheriting<tcp, ipv4>(tcp4(l4, 1000)), proxy_port_action::proxy, 41001);
+        expect_route(config.route_inheriting<udp, ipv4>(udp4(l4, 1000)), proxy_port_action::proxy, 41002);
+        expect_route(config.route_inheriting<tcp, ipv6>(tcp6(l6, 1000)), proxy_port_action::proxy, 41003);
+        EXPECT_EQ(config.inherited_from, (std::vector<std::wstring>{ L"CODEX.EXE", L"CODEX.EXE", L"CODEX.EXE" }));
+
+        // The decision is cached per connection like a direct one.
+        const auto owner = tcp4(l4, 1001);
+        expect_route(config.route_inheriting<tcp, ipv4>(owner), proxy_port_action::proxy, 41001);
+        const int queries = config.ancestry_queries;
+        expect_route(config.route_inheriting<tcp, ipv4>(owner), proxy_port_action::proxy, 41001);
+        EXPECT_EQ(config.ancestry_queries, queries)
+            << "the IPv4 proxy port is cached on the connection like a direct decision";
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, AnAncestorWithoutIncludeChildrenIsNotInherited)
+    {
+        os().images[4200] = image(L"NODE.EXE");
+        add_everywhere(4200, 1000);
+        lookup_v4 l4;
+
+        inheritance_config config;
+        config.proxies.push_back({});
+        config.proxies.push_back({ .tcp4_port = 41001 });
+        config.proxy_to_names.emplace(0, L"CODEX.EXE");
+        config.proxy_to_names.emplace(1, L"PARENT.EXE");
+        config.include_children = { true, false };
+        config.ancestry = { { 4199, L"PARENT.EXE", L"C:\\PARENT.EXE" } };
+
+        const auto owner = tcp4(l4, 1000);
+        expect_route(config.route_inheriting<tcp, ipv4>(owner), proxy_port_action::none);
+        EXPECT_TRUE(owner->bypass_tcp) << "an unmatched owner bypasses as in 2.9.0";
+        EXPECT_TRUE(config.inherited_from.empty());
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, ExcludedOrOwnOwnersNeverInherit)
+    {
+        os().images[4300] = image(L"NODE.EXE");
+        os().images[own_process_id] = image(L"PROXIFYRE.EXE");
+        add_everywhere(4300, 1000);
+        add_everywhere(own_process_id, 2000);
+        lookup_v4 l4;
+
+        inheritance_config config;
+        config.proxies.push_back({});
+        config.proxy_to_names.emplace(0, L"CODEX.EXE");
+        config.excluded.push_back(L"NODE");
+        config.include_children = { true };
+        config.ancestry = { { 4299, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE" } };
+
+        const auto excluded = tcp4(l4, 1000);
+        expect_route(config.route_inheriting<tcp, ipv4>(excluded), proxy_port_action::none);
+        EXPECT_TRUE(excluded->excluded) << "the exclusion is applied before inheritance";
+
+        const auto own = tcp4(l4, 2000);
+        expect_route(config.route_inheriting<tcp, ipv4>(own), proxy_port_action::none);
+        EXPECT_FALSE(own->excluded);
+        EXPECT_EQ(config.ancestry_queries, 0) << "ineligible owners never query their ancestry";
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, UnresolvedOwnersInLimitedModeNeverInherit)
+    {
+        inheritance_config config;
+        config.proxies.push_back({});
+        config.proxy_to_names.emplace(0, L"CODEX.EXE");
+        config.include_children = { true };
+        config.bypass_unresolved = true;
+        config.ancestry = { { 4399, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE" } };
+
+        lookup_v4 l4;
+        const auto d = l4.lookup_process_for_tcp<true>(session4("10.0.0.1", 9, "10.9.9.9", 443));
+        ASSERT_TRUE(d);
+        EXPECT_FALSE(d->resolved);
+        expect_route(config.route_inheriting<tcp, ipv4>(d), proxy_port_action::none);
+        EXPECT_TRUE(d->bypass_tcp);
+        EXPECT_EQ(config.ancestry_queries, 0);
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, DirectMatchAndCatchAllAroundInheritance)
+    {
+        os().images[4400] = image(L"BROWSER.EXE");
+        os().images[4401] = image(L"NOTEPAD.EXE");
+        add_everywhere(4400, 1000);
+        add_everywhere(4401, 2000);
+        lookup_v4 l4;
+
+        inheritance_config config;
+        config.proxies.push_back({});
+        config.proxies.push_back({ .tcp4_port = 41001 });
+        config.proxies.push_back({ .tcp4_port = 42001 });
+        config.proxy_to_names.emplace(0, L"CODEX.EXE");
+        config.proxy_to_names.emplace(1, L"BROWSER.EXE");
+        config.proxy_to_names.emplace(2, L"");
+        config.include_children = { true, false, false };
+        config.ancestry = { { 4399, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE" } };
+
+        // A direct match beats an inheriting ancestor.
+        expect_route(config.route_inheriting<tcp, ipv4>(tcp4(l4, 1000)), proxy_port_action::proxy, 41001);
+        // Inheritance beats the catch-all.
+        expect_route(config.route_inheriting<tcp, ipv4>(tcp4(l4, 2000)), proxy_port_action::proxy, 40001);
+        // No inheriting ancestor: the catch-all.
+        config.ancestry.clear();
+        expect_route(config.route_inheriting<tcp, ipv4>(tcp4(l4, 2001)), proxy_port_action::proxy, 42001);
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, InheritedProxyWithoutTheTransportOrFamilyDecidesAsDirect)
+    {
+        os().images[4500] = image(L"NODE.EXE");
+        add_everywhere(4500, 1000);
+        lookup_v4 l4;
+        lookup_v6 l6;
+
+        inheritance_config config;
+        config.proxies.push_back({ .udp = false, .ipv6 = false });
+        config.proxy_to_names.emplace(0, L"CODEX.EXE");
+        config.include_children = { true };
+        config.ancestry = { { 4499, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE" } };
+
+        expect_route(config.route_inheriting<udp, ipv4>(udp4(l4, 1000)), proxy_port_action::none);
+        expect_route(config.route_inheriting<tcp, ipv6>(tcp6(l6, 1000)), proxy_port_action::block);
+        expect_route(config.route_inheriting<tcp, ipv4>(tcp4(l4, 1000)), proxy_port_action::proxy, 40001);
+    }
 }
