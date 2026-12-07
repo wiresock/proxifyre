@@ -1227,6 +1227,26 @@ namespace ProxiFyre.Tests
             laterDisabled.Enabled = true;
             HasIssue(_validator.Validate(catchAllFirst), "CATCH_ALL_NOT_LAST", ValidationSeverity.Warning);
 
+            // With an inheriting rule the warning explains both orders.
+            var catchAllFirstWithInheritance = TestModels.ValidConfiguration();
+            catchAllFirstWithInheritance.Proxies[0].AppNames = new List<string> { string.Empty };
+            var inheriting = TestModels.ValidRule();
+            inheriting.AppNames = new List<string> { "codex" };
+            inheriting.IncludeChildren = true;
+            catchAllFirstWithInheritance.Proxies.Add(inheriting);
+            var inheritanceIssue = _validator.Validate(catchAllFirstWithInheritance).Issues
+                .Single(issue => issue.Code == "CATCH_ALL_NOT_LAST");
+            Assert.That(inheritanceIssue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            StringAssert.Contains("includeChildren", inheritanceIssue.Message);
+            StringAssert.Contains("Move it last", inheritanceIssue.Message);
+            var plainIssue = _validator.Validate(catchAllFirst).Issues.Single(issue => issue.Code == "CATCH_ALL_NOT_LAST");
+            StringAssert.DoesNotContain("includeChildren", plainIssue.Message);
+            // A disabled inheriting rule does not count; the rule after the catch-all still does.
+            inheriting.Enabled = false;
+            catchAllFirstWithInheritance.Proxies.Add(TestModels.ValidRule());
+            StringAssert.DoesNotContain("includeChildren", _validator.Validate(catchAllFirstWithInheritance).Issues
+                .Single(issue => issue.Code == "CATCH_ALL_NOT_LAST").Message);
+
             var disabledCatchAll = TestModels.ValidConfiguration();
             disabledCatchAll.Proxies[0].AppNames = new List<string> { string.Empty };
             disabledCatchAll.Proxies[0].Enabled = false;

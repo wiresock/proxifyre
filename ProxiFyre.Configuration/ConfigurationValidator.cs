@@ -401,15 +401,22 @@ namespace ProxiFyre.Configuration
         /// helpers off from the application's proxy. Only file-name entries are checked, against the
         /// names in BroadIncludeChildrenRoots, because the path of an ancestor is not known here.
         /// </summary>
+        /// <summary>
+        /// Whether the engine applies child-process inheritance: an enabled rule has
+        /// includeChildren and at least one non-blank appNames entry.
+        /// </summary>
+        private static bool UsesInheritance(IList<ProxyRule> rules)
+        {
+            return rules != null &&
+                   rules.Any(rule => rule != null && rule.IncludeChildren && IsEnabled(rule) &&
+                                     (rule.AppNames ?? new List<string>()).Any(entry => !string.IsNullOrWhiteSpace(entry)));
+        }
+
         private static void ValidateIncludeChildrenExclusions(IList<ProxyRule> rules, IList<string> excludes,
             ICollection<ValidationIssue> issues)
         {
-            if (rules == null || excludes == null ||
-                !rules.Any(rule => rule != null && rule.IncludeChildren && IsEnabled(rule) &&
-                                   (rule.AppNames ?? new List<string>()).Any(entry => !string.IsNullOrWhiteSpace(entry))))
-            {
+            if (excludes == null || !UsesInheritance(rules))
                 return;
-            }
 
             for (var index = 0; index < excludes.Count; index++)
             {
@@ -946,6 +953,16 @@ namespace ProxiFyre.Configuration
                     enabledIndexes.Add(index);
             }
 
+            // While a rule inherits (an enabled includeChildren rule with a real entry), the engine
+            // applies the catch-all after every direct and inherited match, wherever it is; it
+            // returns to its position when process tracking is unavailable at runtime.
+            var inheritanceActive = UsesInheritance(rules);
+            var catchAllNotLastMessage = inheritanceActive
+                ? "This catch-all rule is not last. While a rule uses includeChildren it is applied after every " +
+                  "other rule, but if child-process tracking is unavailable at runtime (it needs administrator " +
+                  "rights) it shadows every rule after it because the first matching proxy wins. Move it last."
+                : "This catch-all rule shadows every rule after it because the first matching proxy wins. Move it last.";
+
             var catchAllRules = new List<int>();
             for (var position = 0; position < enabledIndexes.Count; position++)
             {
@@ -958,7 +975,7 @@ namespace ProxiFyre.Configuration
                     {
                         issues.Add(Warning(
                             "CATCH_ALL_NOT_LAST",
-                            "This catch-all rule shadows every rule after it because the first matching proxy wins. Move it last.",
+                            catchAllNotLastMessage,
                             RulePath(index) + ".appNames",
                             index));
                     }
