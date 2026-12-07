@@ -392,7 +392,7 @@ namespace proxy
          *        epoch is ignored (owner_match_rules::decision_epoch), so a runtime change applies
          *        to connections that were decided before it.
          */
-        std::uint32_t decision_epoch_{ 0 };
+        std::atomic<std::uint32_t> decision_epoch_{ 0 };
 
         /**
          * @brief Shared mutex to protect concurrent access to shared resources.
@@ -1930,7 +1930,7 @@ namespace proxy
                         "associate_process_name_to_proxy: proxy index is out of range!");
                     return false; // Return false since the proxy_id is out of range
                 }
-                ++decision_epoch_;
+                decision_epoch_.fetch_add(1, std::memory_order_acq_rel);
             }
             catch (const std::exception& e) {
                 NETLIB_LOG(log_level::error, "Exception associating process name to proxy: {}", e.what());
@@ -1967,7 +1967,7 @@ namespace proxy
                 if (proxy_include_children_.size() <= proxy_id)
                     proxy_include_children_.resize(proxy_id + 1, false);
                 proxy_include_children_[proxy_id] = include_children;
-                ++decision_epoch_;
+                decision_epoch_.fetch_add(1, std::memory_order_acq_rel);
             }
             catch (const std::exception& e)
             {
@@ -1993,7 +1993,7 @@ namespace proxy
                 // Append the excluded entry
                 // Normalized like application patterns ('/' becomes '\\') and upper-cased.
                 excluded_list_.push_back(to_upper(normalize_app_match_entry(excluded_entry)));
-                ++decision_epoch_;
+                decision_epoch_.fetch_add(1, std::memory_order_acq_rel);
             }
             catch (const std::exception& e) {
                 NETLIB_LOG(log_level::error, "Exception excluding process name: {}", e.what());
@@ -2271,7 +2271,18 @@ namespace proxy
                 // still answers from what it learned, so decisions do not flip and the catch-all
                 // keeps its place after the inheriting rules.
                 inheritance_active_.load(std::memory_order_acquire) ? &proxy_include_children_ : nullptr,
-                decision_epoch_ };
+                decision_epoch_.load(std::memory_order_acquire) };
+        }
+
+        /**
+         * @brief The decision epoch while child-process inheritance is active, else none (see
+         *        route_owner()). Reads two atomics; takes no lock.
+         */
+        std::optional<std::uint32_t> inheritance_epoch() const noexcept
+        {
+            if (!inheritance_active_.load(std::memory_order_acquire))
+                return std::nullopt;
+            return decision_epoch_.load(std::memory_order_acquire);
         }
 
         /**
@@ -2367,11 +2378,10 @@ namespace proxy
             }
             catch (const std::exception& e)
             {
-                // std::bad_alloc while walking the ancestry: decide without inheritance.
+                // std::bad_alloc while walking the ancestry: decide without ancestors. A rule that
+                // matches the process itself still wins over the catch-all, which stays last.
                 NETLIB_LOG(log_level::warning, "Child-process inheritance skipped for PID {}: {}", process->id, e.what());
-                auto without_inheritance = rules;
-                without_inheritance.include_children = nullptr;
-                return select_proxy_port(without_inheritance, *process, target_of);
+                return select_proxy_port_without_ancestors(rules, *process, target_of);
             }
         }
 
@@ -2418,7 +2428,7 @@ namespace proxy
             {
                 // A new run decides afresh: decisions cached by an earlier run are ignored.
                 std::unique_lock lock(lock_);
-                ++decision_epoch_;
+                decision_epoch_.fetch_add(1, std::memory_order_acq_rel);
                 needed = any_rule_includes_children(proxy_to_names_, proxy_include_children_);
             }
 
@@ -3398,7 +3408,8 @@ namespace proxy
 
             // Excluded or bypassing owners pass; a selection of none marks the owner as bypassing.
             const auto proxy_lookup = route_owner<owner_transport::udp, owner_family::ipv4>(*process,
-                [&] { return get_proxy_port<owner_transport::udp, owner_family::ipv4>(process); });
+                [&] { return get_proxy_port<owner_transport::udp, owner_family::ipv4>(process); },
+                [this] { return inheritance_epoch(); });
 
             if (proxy_lookup.action == proxy_port_action::proxy)
             {
@@ -3540,7 +3551,8 @@ namespace proxy
 
             // Excluded or bypassing owners pass; a selection of none marks the owner as bypassing.
             const auto proxy_lookup = route_owner<owner_transport::tcp, owner_family::ipv4>(*process,
-                [&] { return get_proxy_port<owner_transport::tcp, owner_family::ipv4>(process); });
+                [&] { return get_proxy_port<owner_transport::tcp, owner_family::ipv4>(process); },
+                [this] { return inheritance_epoch(); });
 
             if (proxy_lookup.action == proxy_port_action::proxy)
             {
@@ -3766,7 +3778,8 @@ namespace proxy
 
             // Excluded or bypassing owners pass; a selection of none marks the owner as bypassing.
             const auto proxy_lookup = route_owner<owner_transport::udp, owner_family::ipv6>(*process,
-                [&] { return get_proxy_port<owner_transport::udp, owner_family::ipv6>(process); });
+                [&] { return get_proxy_port<owner_transport::udp, owner_family::ipv6>(process); },
+                [this] { return inheritance_epoch(); });
 
             if (proxy_lookup.action == proxy_port_action::proxy)
             {
@@ -3885,7 +3898,8 @@ namespace proxy
 
             // Excluded or bypassing owners pass; a selection of none marks the owner as bypassing.
             const auto proxy_lookup = route_owner<owner_transport::tcp, owner_family::ipv6>(*process,
-                [&] { return get_proxy_port<owner_transport::tcp, owner_family::ipv6>(process); });
+                [&] { return get_proxy_port<owner_transport::tcp, owner_family::ipv6>(process); },
+                [this] { return inheritance_epoch(); });
 
             if (proxy_lookup.action == proxy_port_action::proxy)
             {

@@ -30,7 +30,10 @@
 // (also when its ancestry is already memoized) so a ProcessStop in flight or lost cannot let
 // a new holder of the ID walk as the old one; when it is exited or unknown (the ID may have
 // been reused, or the start was not seen yet) the live process is queried, so a new holder of
-// a PID is never walked as the dead previous holder. After the session was lost the owner is
+// a PID is never walked as the dead previous holder. If no process holds the ID, a generation
+// that exited within exited_owner_grace is the owner of its socket row (a short-lived helper
+// that connects and exits); a confirmation that fails for any other reason than a protected
+// process leaves the owner unknown (resolve_owner_generation()). After the session was lost the owner is
 // always identified with GetProcessTimes (one syscall per new connection, not per packet). The ancestry is then memoized per
 // (PID, creation time): every later connection of the same process gets the same answer
 // without walking the tree, and the answer does not change while the process lives. The memo is
@@ -365,6 +368,9 @@ namespace iphelper
         static constexpr ULONG filter_type_event_id = 0x80000200;     // EVENT_FILTER_TYPE_EVENT_ID
         static constexpr ULONG flush_timer_ms = 50;
         static constexpr std::size_t max_sync_queries = 8;
+        /// How long after its exit the newest generation of a PID is still taken as the owner of a
+        /// socket row when no process holds the ID (see resolve_owner_generation()).
+        static constexpr process_tree::clock::duration exited_owner_grace = std::chrono::seconds(60);
         static constexpr std::chrono::seconds negative_cache_ttl{ 2 };
         static constexpr std::size_t negative_cache_limit = 4096;
         static constexpr std::chrono::seconds housekeeping_interval{ 30 };
@@ -917,12 +923,18 @@ namespace iphelper
                 return false;
             FILETIME created{}, exited{}, kernel{}, user{};
             const bool times = GetProcessTimes(process, &created, &exited, &kernel, &user) != FALSE;
-            std::wstring image(1024, L'\0');
-            DWORD size = static_cast<DWORD>(image.size());
-            if (QueryFullProcessImageNameW(process, 0, image.data(), &size))
-                image.resize(size);
-            else
-                image.clear();
+            // A path longer than the first buffer (deep folders) must not make the process unidentifiable.
+            std::wstring image = read_growing_string([process](wchar_t* buffer, std::uint32_t& length) -> std::uint32_t
+                {
+                    DWORD size = length;
+                    if (QueryFullProcessImageNameW(process, 0, buffer, &size))
+                    {
+                        length = size;
+                        return 0;
+                    }
+                    const DWORD error = GetLastError();
+                    return error == 0 ? ERROR_GEN_FAILURE : error;
+                });
             CloseHandle(process);
             if (!times)
                 return false;
@@ -1052,8 +1064,11 @@ namespace iphelper
          * confirmed with one GetProcessTimes call (also on a memo hit) so a ProcessStop still
          * in flight, or lost, cannot make a new holder of the ID walk as the old one. The cost
          * is one syscall per new connection, not per packet: an open connection keeps the
-         * decision already stored on its row. An exited or unknown newest generation is queried
-         * and recorded. After the session was lost, exits are not seen, so the creation time
+         * decision already stored on its row. When the confirmation fails, resolve_owner_generation()
+         * decides: a process that exited a moment ago (no process holds the ID) is still the owner
+         * of its row, a protected process that cannot be opened keeps the tree's answer, and any
+         * other failure leaves the owner unknown instead of trusting a possibly reused ID. An
+         * unknown newest generation, or another holder, is queried and recorded. After the session was lost, exits are not seen, so the creation time
          * always comes from Windows (again one syscall per new connection); a short cache is not
          * trusted, so a reused PID cannot be walked as the previous holder.
          */
@@ -1064,22 +1079,35 @@ namespace iphelper
             if (!live_session)
                 return resolve_owner_unmonitored(pid);
 
+            auto state = process_tree::pid_state::unknown;
+            bool recent_exit = false;
             std::uint64_t tree_time = 0;
             {
                 std::shared_lock lock(tree_mutex_);
-                if (tree_.newest_state(pid) == process_tree::pid_state::live)
+                state = tree_.newest_state(pid);
+                if (state != process_tree::pid_state::unknown)
                 {
-                    if (const auto time = tree_.newest_create_time(pid); time && *time != 0)
+                    if (const auto time = tree_.newest_create_time(pid); time)
                         tree_time = *time;
+                    recent_exit = tree_.recently_exited_create_time(pid, process_tree::clock::now(),
+                        exited_owner_grace).has_value();
                 }
             }
             if (tree_time == 0)
                 return query_and_record(pid).value_or(0);
 
             std::uint64_t actual = 0;
-            if (query_create_time(pid, actual) != ERROR_SUCCESS || actual == tree_time)
-                return tree_time; // confirmed, or it cannot be checked: the tree's answer stands
-            // The ID belongs to a newer process than the tree's live node.
+            const DWORD error = query_create_time(pid, actual);
+            switch (resolve_owner_generation(state, recent_exit, error, actual == tree_time))
+            {
+            case owner_resolution::use_tree:
+                return tree_time;
+            case owner_resolution::unknown:
+                return 0;
+            case owner_resolution::query_new:
+                break;
+            }
+            // The ID belongs to a newer process than the tree's newest generation.
             return query_and_record(pid).value_or(0);
         }
 

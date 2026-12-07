@@ -72,11 +72,19 @@ namespace proxy
         std::uint32_t decision_epoch{ 0 };
     };
 
-    /// The layout of network_process::selected_rule: the low 16 bits are the rule code
-    /// (network_process::rule_unset, rule_none, or rule_proxy_base + proxy index), the high 16
-    /// bits the owner_match_rules::decision_epoch it was decided under.
-    inline constexpr std::uint32_t selected_rule_code_mask = 0xFFFFu;
-    inline constexpr std::uint32_t selected_rule_epoch_shift = 16;
+    /// The layout of the 64-bit network_process::selected_rule: the low 32 bits are the rule code
+    /// (network_process::rule_unset, rule_none, or rule_proxy_base + proxy index), the high 32
+    /// bits the owner_match_rules::decision_epoch it was decided under. The epoch counts the
+    /// configuration changes of one router object; wrapping after 2^32 of them would need one
+    /// change every few milliseconds for weeks, and the counter is compared in full.
+    inline constexpr std::uint64_t selected_rule_code_mask = 0xFFFFFFFFull;
+    inline constexpr unsigned selected_rule_epoch_shift = 32;
+
+    /// Whether a stored selected_rule value is a decision (not rule_unset) made under @p epoch.
+    [[nodiscard]] inline bool decision_is_current(const std::uint64_t stored, const std::uint32_t epoch) noexcept
+    {
+        return (stored & selected_rule_code_mask) != 0 && (stored >> selected_rule_epoch_shift) == epoch;
+    }
 
     /// What one configured proxy offers to the transport and address family being routed.
     struct proxy_route_target
@@ -277,10 +285,9 @@ namespace proxy
         // mid-stream when the process tree changes. The owner object is replaced by every table
         // capture; process_lookup carries the decision over to the new object while the row is
         // still the same connection (owner_row_carry.h).
-        const std::uint32_t epoch = (rules.decision_epoch & selected_rule_code_mask) << selected_rule_epoch_shift;
+        const std::uint64_t epoch = static_cast<std::uint64_t>(rules.decision_epoch) << selected_rule_epoch_shift;
         if (const auto cached = process.selected_rule.load(std::memory_order_acquire);
-            (cached & selected_rule_code_mask) != network_process::rule_unset &&
-            (cached & ~selected_rule_code_mask) == epoch)
+            decision_is_current(cached, rules.decision_epoch))
         {
             const auto code = cached & selected_rule_code_mask;
             if (code == network_process::rule_none)
@@ -311,7 +318,7 @@ namespace proxy
         else if (match.proxy_id < selected_rule_code_mask - network_process::rule_proxy_base)
         {
             process.selected_rule.store(
-                epoch | (static_cast<std::uint32_t>(match.proxy_id) + network_process::rule_proxy_base),
+                epoch | (static_cast<std::uint64_t>(match.proxy_id) + network_process::rule_proxy_base),
                 std::memory_order_release);
             iphelper::note_row_decision_stored();
         }
@@ -329,6 +336,22 @@ namespace proxy
     }
 
     /**
+     * @brief The inheritance decision made without ancestors, for when the ancestry cannot be
+     *        obtained (for example out of memory): a rule that matches the process itself, in
+     *        configuration order, then the catch-all. The catch-all keeps its place after the
+     *        inheriting rules' direct matches, as in select_proxy_port() with ancestors; the
+     *        decision is cached for the connection like any other.
+     */
+    template <class TargetOf>
+    [[nodiscard]] proxy_port_result select_proxy_port_without_ancestors(const owner_match_rules& rules,
+        iphelper::network_process& process, TargetOf&& target_of)
+    {
+        const auto no_ancestors = [](const iphelper::network_process&, std::vector<inheritance_ancestor>&) {};
+        const auto ignore = [](const rule_match&, const inheritance_ancestor&) {};
+        return select_proxy_port(rules, process, std::forward<TargetOf>(target_of), no_ancestors, ignore, ignore);
+    }
+
+    /**
      * @brief The owner-level part of a packet handler's routing decision.
      *
      * An excluded owner, or one already known to bypass this transport, passes without a new
@@ -342,16 +365,35 @@ namespace proxy
      * a new owner object for it. Connections not yet routed are decided against the current
      * configuration.
      *
+     * With child-process inheritance the cached exclusion and bypass flags carry the epoch of the
+     * decision (selected_rule): a flag set under an older epoch is dropped and the connection is
+     * decided again, so a runtime change of the rules applies to these connections as well.
+     * Without inheritance the flags stay until the next capture, as in 2.9.0.
+     *
      * @param select () -> proxy_port_result, the proxy selection for this transport and family.
+     * @param epoch_of () -> std::optional<std::uint32_t>, the current decision epoch while
+     *        inheritance is active, else none; called only for an owner with a cached flag.
      * @return none: pass the packet; proxy: redirect to port; block: drop the packet.
      */
-    template <owner_transport Transport, owner_family Family, class Select>
-    [[nodiscard]] proxy_port_result route_owner(iphelper::network_process& process, Select&& select)
+    template <owner_transport Transport, owner_family Family, class Select, class EpochOf>
+    [[nodiscard]] proxy_port_result route_owner(iphelper::network_process& process, Select&& select,
+        EpochOf&& epoch_of)
     {
         auto& bypass = Transport == owner_transport::tcp ? process.bypass_tcp : process.bypass_udp;
 
         if (process.excluded || bypass)
-            return {};
+        {
+            // Child-process inheritance records the epoch of every decision it makes. A flag set
+            // under an older epoch (or by a decision made before inheritance started) is dropped
+            // so the connection is decided again under the current rules. Without inheritance
+            // epoch_of() returns none and nothing else is read or written.
+            const std::optional<std::uint32_t> epoch = epoch_of();
+            if (!epoch || decision_is_current(process.selected_rule.load(std::memory_order_acquire), *epoch))
+                return {};
+            process.excluded = false;
+            process.bypass_tcp = false;
+            process.bypass_udp = false;
+        }
 
         if constexpr (Family == owner_family::ipv4)
         {
@@ -369,5 +411,13 @@ namespace proxy
             bypass = true;
 
         return result;
+    }
+
+    /// route_owner() for a router that does not use child-process inheritance.
+    template <owner_transport Transport, owner_family Family, class Select>
+    [[nodiscard]] proxy_port_result route_owner(iphelper::network_process& process, Select&& select)
+    {
+        return route_owner<Transport, Family>(process, std::forward<Select>(select),
+            [] { return std::optional<std::uint32_t>{}; });
     }
 }

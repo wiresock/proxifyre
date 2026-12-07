@@ -646,3 +646,109 @@ TEST(ProcessTreeTest, FileNameOfAPath)
     EXPECT_EQ(iphelper::file_name_of(L"B.EXE"), L"B.EXE");
     EXPECT_EQ(iphelper::file_name_of(L"C:\\A\\"), L"");
 }
+
+// -------------------------------------------------------------------------------------------------
+// Resolving the owner of a socket row (process_tree_tracker::resolve_owner)
+// -------------------------------------------------------------------------------------------------
+
+namespace
+{
+    using iphelper::owner_resolution;
+    using iphelper::resolve_owner_generation;
+    using state_t = iphelper::process_tree::pid_state;
+    constexpr std::uint32_t denied = iphelper::owner_error_access_denied;
+    constexpr std::uint32_t invalid = iphelper::owner_error_invalid_parameter;
+    constexpr std::uint32_t other_error = 1455; // ERROR_COMMITMENT_LIMIT, any other failure
+}
+
+TEST(OwnerResolutionTest, ANewestGenerationThatExitedRecentlyIsReportedWithItsCreationTime)
+{
+    process_tree tree;
+    tree.record_start(proc(300, 30, 200, L"HELPER.EXE"), t0);
+    EXPECT_FALSE(tree.recently_exited_create_time(300, t0, 60s)) << "still live";
+    tree.record_exit(300, 30, 35, t0 + 10s);
+    ASSERT_TRUE(tree.recently_exited_create_time(300, t0 + 20s, 60s));
+    EXPECT_EQ(*tree.recently_exited_create_time(300, t0 + 20s, 60s), 30u);
+    EXPECT_FALSE(tree.recently_exited_create_time(300, t0 + 71s, 60s)) << "the exit is too old to say who owned a row";
+    EXPECT_FALSE(tree.recently_exited_create_time(999, t0, 60s)) << "unknown ID";
+}
+
+TEST(OwnerResolutionTest, OnlyTheNewestGenerationCountsWhenAnIdIsReused)
+{
+    process_tree tree;
+    tree.record_start(proc(300, 30, 200, L"OLD.EXE"), t0);
+    tree.record_exit(300, 30, 35, t0 + 1s);
+    tree.record_start(proc(300, 60, 200, L"NEW.EXE"), t0 + 2s);
+    EXPECT_FALSE(tree.recently_exited_create_time(300, t0 + 3s, 60s))
+        << "the newest generation is live: the older exit is not the owner";
+    tree.record_exit(300, 60, 65, t0 + 4s);
+    EXPECT_EQ(*tree.recently_exited_create_time(300, t0 + 5s, 60s), 60u);
+}
+
+TEST(OwnerResolutionTest, NoProcessHoldingTheIdKeepsAnExitedOwnerAndALiveOneWhoseExitIsInFlight)
+{
+    EXPECT_EQ(resolve_owner_generation(state_t::exited, true, invalid, false), owner_resolution::use_tree);
+    EXPECT_EQ(resolve_owner_generation(state_t::live, false, invalid, false), owner_resolution::use_tree);
+    // An exit long ago: the row cannot be that process's, and nobody holds the ID to query.
+    EXPECT_EQ(resolve_owner_generation(state_t::exited, false, invalid, false), owner_resolution::query_new);
+}
+
+TEST(OwnerResolutionTest, AnotherHolderOfTheIdIsQueriedNotTheOldProcess)
+{
+    for (const auto state : { state_t::live, state_t::exited })
+    {
+        EXPECT_EQ(resolve_owner_generation(state, true, 0, false), owner_resolution::query_new);
+        EXPECT_EQ(resolve_owner_generation(state, true, 0, true), owner_resolution::use_tree);
+    }
+    EXPECT_EQ(resolve_owner_generation(state_t::unknown, false, 0, false), owner_resolution::query_new);
+}
+
+TEST(OwnerResolutionTest, AFailedConfirmationOfALiveGenerationIsUnknownExceptForAProtectedProcess)
+{
+    // The lost-exit scenario: the ID was reused and the new holder cannot be confirmed.
+    EXPECT_EQ(resolve_owner_generation(state_t::live, false, other_error, false), owner_resolution::unknown);
+    // A protected process cannot be opened for its times; the tree's live node stays the answer.
+    EXPECT_EQ(resolve_owner_generation(state_t::live, false, denied, false), owner_resolution::use_tree);
+}
+
+TEST(OwnerResolutionTest, AnExitedGenerationIsNeverKeptWhenAnotherProcessHoldsTheId)
+{
+    EXPECT_EQ(resolve_owner_generation(state_t::exited, true, denied, false), owner_resolution::query_new);
+    EXPECT_EQ(resolve_owner_generation(state_t::exited, true, other_error, false), owner_resolution::query_new);
+}
+
+TEST(ImagePathQueryTest, ABufferThatIsTooSmallIsGrownUntilThePathFits)
+{
+    const std::wstring path = L"C:\\" + std::wstring(5000, L'D') + L"\\X.EXE";
+    int calls = 0;
+    const auto result = iphelper::read_growing_string([&](wchar_t* buffer, std::uint32_t& length) -> std::uint32_t
+        {
+            ++calls;
+            if (path.size() + 1 > length)
+                return iphelper::owner_error_insufficient_buffer;
+            std::copy(path.begin(), path.end(), buffer);
+            length = static_cast<std::uint32_t>(path.size());
+            return 0;
+        });
+    EXPECT_EQ(result, path);
+    EXPECT_EQ(calls, 4) << "1024, 2048, 4096, then 8192 characters";
+}
+
+TEST(ImagePathQueryTest, AnotherErrorStopsAtOnceAndAPathBeyondTheLimitIsRefused)
+{
+    int calls = 0;
+    EXPECT_TRUE(iphelper::read_growing_string([&](wchar_t*, std::uint32_t&) -> std::uint32_t
+        {
+            ++calls;
+            return 5; // access denied
+        }).empty());
+    EXPECT_EQ(calls, 1);
+
+    std::size_t largest = 0;
+    EXPECT_TRUE(iphelper::read_growing_string([&](wchar_t*, std::uint32_t& length) -> std::uint32_t
+        {
+            largest = length;
+            return iphelper::owner_error_insufficient_buffer;
+        }).empty());
+    EXPECT_EQ(largest, iphelper::image_path_max_size);
+}

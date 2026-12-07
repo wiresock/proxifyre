@@ -17,6 +17,7 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <new>
 #include <unordered_map>
 #include <vector>
 
@@ -35,10 +36,10 @@ namespace iphelper
         std::atomic<bool> bypass_udp{ false };
         std::optional<std::uint16_t> tcp_proxy_port;
         std::optional<std::uint16_t> udp_proxy_port;
-        std::atomic<std::uint32_t> selected_rule{ rule_unset };
-        static constexpr std::uint32_t rule_unset = 0;
-        static constexpr std::uint32_t rule_none = 1;
-        static constexpr std::uint32_t rule_proxy_base = 2;
+        std::atomic<std::uint64_t> selected_rule{ rule_unset };
+        static constexpr std::uint64_t rule_unset = 0;
+        static constexpr std::uint64_t rule_none = 1;
+        static constexpr std::uint64_t rule_proxy_base = 2;
 
         static std::wstring to_upper(std::wstring s)
         {
@@ -181,7 +182,7 @@ TEST(OwnerRowCache, ARuntimeConfigurationChangeInvalidatesTheCachedRule)
     f.excludes.push_back(L"NODE");
     EXPECT_EQ(static_cast<int>(f.route(owner).action), static_cast<int>(proxy_port_action::none));
     EXPECT_TRUE(owner.excluded) << "decided again under the new epoch";
-    EXPECT_EQ(owner.selected_rule.load(), (1u << selected_rule_epoch_shift) | network_process::rule_none);
+    EXPECT_EQ(owner.selected_rule.load(), (1ull << selected_rule_epoch_shift) | network_process::rule_none);
 }
 
 TEST(OwnerRowCache, AnExcludedOwnerIsCachedAsNone)
@@ -298,15 +299,15 @@ TEST(OwnerRowCarry, ACarriedDecisionFromAnOlderEpochIsDecidedAgain)
     EXPECT_EQ(f.walks, 2);
 }
 
-TEST(OwnerRowCache, TheSixteenBitEpochAndRuleCodeAreStoredInFull)
+TEST(OwnerRowCache, TheThirtyTwoBitEpochAndRuleCodeAreStoredInFull)
 {
-    // Mutation E4 (the code mask reduced to 8 bits) would refuse to cache proxy index 300
-    // (300 >= 0xFF - 2) and would store epoch 0x1234 as 0x34.
-    std::multimap<std::size_t, std::wstring> names{ { 300, L"CODEX" } };
+    // Proxy index 70000 and epoch 0x12345678 need more than 16 bits each; a 16-bit code or
+    // epoch would refuse to cache the rule or store the epoch truncated.
+    std::multimap<std::size_t, std::wstring> names{ { 70000, L"CODEX" } };
     std::vector<std::wstring> excludes;
-    std::vector<bool> include_children(301, false);
-    include_children[300] = true;
-    const owner_match_rules rules{ names, excludes, false, 9999, &include_children, 0x1234u };
+    std::vector<bool> include_children(70001, false);
+    include_children[70000] = true;
+    const owner_match_rules rules{ names, excludes, false, 9999, &include_children, 0x12345678u };
 
     network_process owner;
     owner.id = 5;
@@ -322,13 +323,152 @@ TEST(OwnerRowCache, TheSixteenBitEpochAndRuleCodeAreStoredInFull)
     const auto first = select_proxy_port(rules, owner, target, walk, ignore, ignore);
     const auto second = select_proxy_port(rules, owner, target, walk, ignore, ignore);
 
-    EXPECT_EQ(first.port, 1300);
-    EXPECT_EQ(second.port, 1300);
+    EXPECT_EQ(first.port, static_cast<std::uint16_t>(1000 + 70000));
+    EXPECT_EQ(second.port, static_cast<std::uint16_t>(1000 + 70000));
     EXPECT_EQ(walks, 1);
-    EXPECT_EQ(owner.selected_rule.load(), (0x1234u << selected_rule_epoch_shift) |
-        (300u + network_process::rule_proxy_base));
-    EXPECT_EQ(owner.selected_rule.load() & selected_rule_code_mask, 302u);
-    EXPECT_EQ(owner.selected_rule.load() >> selected_rule_epoch_shift, 0x1234u);
+    EXPECT_EQ(owner.selected_rule.load(), (0x12345678ull << selected_rule_epoch_shift) |
+        (70000ull + network_process::rule_proxy_base));
+    EXPECT_EQ(owner.selected_rule.load() & selected_rule_code_mask, 70002u);
+    EXPECT_EQ(owner.selected_rule.load() >> selected_rule_epoch_shift, 0x12345678u);
+}
+
+TEST(OwnerRowCache, AnEpochThatDiffersOnlyAbove16BitsIsStale)
+{
+    // Epochs 1 and 0x10001 are equal in their low 16 bits: with a 16-bit epoch the first
+    // decision would be accepted again after 65,536 configuration changes.
+    fixture f;
+    network_process owner;
+    owner.id = 5;
+    owner.name = L"NODE.EXE";
+    owner.path_name = L"C:\\N\\NODE.EXE";
+    f.epoch = 1;
+    EXPECT_EQ(f.route(owner).port, 1000);
+    EXPECT_EQ(f.walks, 1);
+    f.parent_known = false;
+    f.epoch = 0x10001;
+    EXPECT_EQ(f.route(owner).port, 1001) << "decided again: the catch-all, since the parent is not known";
+    EXPECT_EQ(f.walks, 2);
+}
+
+namespace
+{
+    /// route_owner() as the router calls it while inheritance is active.
+    proxy_port_result route_with_epoch(fixture& f, network_process& owner)
+    {
+        return route_owner<owner_transport::tcp, owner_family::ipv6>(owner,
+            [&] { return f.route(owner); },
+            [&] { return std::optional<std::uint32_t>{ f.epoch }; });
+    }
+
+    /// route_owner() as the router calls it without inheritance.
+    proxy_port_result route_without_epoch(fixture& f, network_process& owner)
+    {
+        return route_owner<owner_transport::tcp, owner_family::ipv6>(owner, [&] { return f.route(owner); },
+            [] { return std::optional<std::uint32_t>{}; });
+    }
+}
+
+TEST(OwnerRowCache, ABypassingConnectionIsDecidedAgainAfterARuntimeChange)
+{
+    fixture f;
+    f.names = { { 0, L"CODEX" } };
+    f.include_children = { true };
+    f.parent_known = false; // NODE has no inheriting ancestor and no rule: it bypasses
+    network_process owner;
+    owner.id = 5;
+    owner.name = L"NODE.EXE";
+    owner.path_name = L"C:\\N\\NODE.EXE";
+
+    EXPECT_EQ(static_cast<int>(route_with_epoch(f, owner).action), static_cast<int>(proxy_port_action::none));
+    EXPECT_TRUE(owner.bypass_tcp);
+    EXPECT_EQ(f.walks, 1);
+
+    // Same epoch: the cached bypass applies without a new selection.
+    EXPECT_EQ(static_cast<int>(route_with_epoch(f, owner).action), static_cast<int>(proxy_port_action::none));
+    EXPECT_EQ(f.walks, 1);
+
+    // A catch-all rule is added while the router runs.
+    f.names.emplace(1, L"");
+    f.include_children = { true, false };
+    f.epoch = 1;
+    const auto after = route_with_epoch(f, owner);
+    EXPECT_EQ(static_cast<int>(after.action), static_cast<int>(proxy_port_action::proxy));
+    EXPECT_EQ(after.port, 1001);
+    EXPECT_FALSE(owner.bypass_tcp);
+}
+
+TEST(OwnerRowCache, AnExcludedConnectionIsDecidedAgainWhenTheExclusionIsRemoved)
+{
+    fixture f;
+    f.excludes.push_back(L"NODE");
+    network_process owner;
+    owner.id = 5;
+    owner.name = L"NODE.EXE";
+    owner.path_name = L"C:\\N\\NODE.EXE";
+    EXPECT_EQ(static_cast<int>(route_with_epoch(f, owner).action), static_cast<int>(proxy_port_action::none));
+    EXPECT_TRUE(owner.excluded);
+
+    f.excludes.clear();
+    f.epoch = 1;
+    EXPECT_EQ(route_with_epoch(f, owner).port, 1000);
+    EXPECT_FALSE(owner.excluded);
+}
+
+TEST(OwnerRowCache, ABypassFlagFromBeforeInheritanceStartedIsDecidedAgain)
+{
+    // The flag was set by the plain first-match path: no epoch was stored with it.
+    fixture f;
+    network_process owner;
+    owner.id = 5;
+    owner.name = L"NODE.EXE";
+    owner.path_name = L"C:\\N\\NODE.EXE";
+    owner.bypass_tcp = true;
+    EXPECT_EQ(route_with_epoch(f, owner).port, 1000);
+    EXPECT_FALSE(owner.bypass_tcp);
+}
+
+TEST(OwnerRowCache, WithoutInheritanceACachedFlagIsNeverReevaluated)
+{
+    fixture f;
+    network_process owner;
+    owner.id = 5;
+    owner.name = L"NODE.EXE";
+    owner.path_name = L"C:\\N\\NODE.EXE";
+    owner.bypass_tcp = true;
+    EXPECT_EQ(static_cast<int>(route_without_epoch(f, owner).action), static_cast<int>(proxy_port_action::none));
+    EXPECT_TRUE(owner.bypass_tcp);
+    EXPECT_EQ(f.walks, 0);
+    EXPECT_EQ(owner.selected_rule.load(), network_process::rule_unset);
+}
+
+TEST(OwnerRowCache, WhenTheAncestryCannotBeReadTheCatchAllStaysLast)
+{
+    // Catch-all first in the configuration, a rule that matches NODE itself after it.
+    std::multimap<std::size_t, std::wstring> names{ { 0, L"" }, { 1, L"NODE" } };
+    std::vector<std::wstring> excludes;
+    std::vector<bool> include_children{ false, true };
+    const owner_match_rules rules{ names, excludes, false, 9999, &include_children, 0 };
+
+    network_process owner;
+    owner.id = 5;
+    owner.name = L"NODE.EXE";
+    owner.path_name = L"C:\\N\\NODE.EXE";
+
+    const auto throwing = [](const network_process&, std::vector<inheritance_ancestor>&)
+    {
+        throw std::bad_alloc();
+    };
+    // The plain first-match loop would route NODE through the catch-all (proxy 0).
+    EXPECT_EQ(select_proxy_port(rules, owner, target).port, 1000) << "plain first match: the catch-all wins";
+    network_process other;
+    other.id = 6;
+    other.name = L"OTHER.EXE";
+    other.path_name = L"C:\\O\\OTHER.EXE";
+    EXPECT_THROW((void)select_proxy_port(rules, other, target, throwing, ignore, ignore), std::bad_alloc);
+    EXPECT_EQ(select_proxy_port_without_ancestors(rules, other, target).port, 1000)
+        << "an owner no rule matches directly falls to the catch-all";
+    EXPECT_EQ(select_proxy_port_without_ancestors(rules, owner, target).port, 1001)
+        << "a rule that matches the owner itself wins over the catch-all";
 }
 
 TEST(OwnerRowCarry, TheCarryIsSkippedUntilADecisionHasBeenStored)

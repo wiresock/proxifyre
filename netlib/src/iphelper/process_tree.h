@@ -422,6 +422,26 @@ namespace iphelper
             return it->second.back().exited ? pid_state::exited : pid_state::live;
         }
 
+        /**
+         * @brief The creation time of the newest generation of @p pid when that generation exited
+         *        no longer than @p max_age before @p now, or none.
+         *
+         * A socket row can outlive its process for a moment. When no process holds the ID any
+         * more, the newest recorded generation is the likely owner of such a row, provided its
+         * exit is recent: an exit recorded long ago says nothing about who owned the row.
+         */
+        [[nodiscard]] std::optional<std::uint64_t> recently_exited_create_time(const std::uint32_t pid,
+            const clock::time_point now, const clock::duration max_age) const
+        {
+            const auto it = by_pid_.find(pid);
+            if (it == by_pid_.end() || it->second.empty())
+                return std::nullopt;
+            const node& newest = it->second.back();
+            if (!newest.exited || newest.create_time == 0 || now - newest.exited_at > max_age)
+                return std::nullopt;
+            return newest.create_time;
+        }
+
         /// Whether (pid, create_time) is in the tree.
         [[nodiscard]] bool contains(const std::uint32_t pid, const std::uint64_t create_time) const
         {
@@ -829,4 +849,83 @@ namespace iphelper
         std::uint64_t absent_exits_{};
         std::uint64_t unknown_time_removed_{};
     };
+
+    /// Win32 errors the owner resolution distinguishes (kept here so the rule is portable and tested).
+    inline constexpr std::uint32_t owner_error_access_denied = 5;      ///< ERROR_ACCESS_DENIED
+    inline constexpr std::uint32_t owner_error_invalid_parameter = 87; ///< ERROR_INVALID_PARAMETER
+
+    /// What to do with the creation time the tree holds for a socket owner's PID.
+    enum class owner_resolution : std::uint8_t
+    {
+        use_tree,   ///< the tree's newest generation is the owner
+        query_new,  ///< another process holds the ID (or the tree has none): query and record it
+        unknown     ///< the owner cannot be established: its traffic is not attributed
+    };
+
+    /**
+     * @brief Decides which generation owns a PID, from the tree's newest generation and the result
+     *        of asking Windows for the creation time of the process that holds the ID now.
+     *
+     * @param state The state of the tree's newest generation of the PID.
+     * @param recent_exit The newest generation exited recently (process_tree::recently_exited_create_time).
+     * @param error ERROR_SUCCESS, or the OpenProcess/GetProcessTimes error of the query.
+     * @param same_time On success: the held process was created at the tree's creation time.
+     *
+     *  - The query succeeded: the same creation time confirms the tree (also for an exited
+     *    generation whose process object is still open somewhere); another one is a new holder.
+     *  - ERROR_INVALID_PARAMETER: no process holds the ID. A live generation whose exit has not
+     *    been reported yet, and a generation that exited recently, are the owner of the row;
+     *    an old exit says nothing about it.
+     *  - ERROR_ACCESS_DENIED: some process holds the ID but cannot be opened (a protected one).
+     *    A live generation stays the answer, as before, so such processes keep working; an
+     *    exited one was replaced by a process that cannot be identified.
+     *  - Any other failure is not a confirmation: with a live generation the ID may have been
+     *    reused after a lost exit event, so the owner is unknown rather than the old process.
+     */
+    [[nodiscard]] inline owner_resolution resolve_owner_generation(const process_tree::pid_state state,
+        const bool recent_exit, const std::uint32_t error, const bool same_time) noexcept
+    {
+        if (state == process_tree::pid_state::unknown)
+            return owner_resolution::query_new;
+
+        const bool live = state == process_tree::pid_state::live;
+        if (error == 0)
+            return same_time ? owner_resolution::use_tree : owner_resolution::query_new;
+        if (error == owner_error_invalid_parameter)
+            return (live || recent_exit) ? owner_resolution::use_tree : owner_resolution::query_new;
+        if (error == owner_error_access_denied)
+            return live ? owner_resolution::use_tree : owner_resolution::query_new;
+        return live ? owner_resolution::unknown : owner_resolution::query_new;
+    }
+
+    /// Where a growing path buffer starts and stops (the limits owner_module_resolver uses).
+    inline constexpr std::size_t image_path_initial_size = 1024;
+    inline constexpr std::size_t image_path_max_size = 32768;
+    inline constexpr std::uint32_t owner_error_insufficient_buffer = 122; ///< ERROR_INSUFFICIENT_BUFFER
+
+    /**
+     * @brief Reads a string into a buffer that doubles while the call reports ERROR_INSUFFICIENT_BUFFER.
+     *
+     * @param read Called with the buffer and its capacity in characters; on success it stores the
+     *        length written in the second argument and returns 0, otherwise it returns the error.
+     * @return The string, or an empty one when the call failed or the buffer limit was reached.
+     */
+    template <typename Read>
+    [[nodiscard]] std::wstring read_growing_string(Read&& read)
+    {
+        for (std::size_t capacity = image_path_initial_size; capacity <= image_path_max_size; capacity *= 2)
+        {
+            std::wstring buffer(capacity, L'\0');
+            std::uint32_t length = static_cast<std::uint32_t>(capacity);
+            const std::uint32_t error = read(buffer.data(), length);
+            if (error == 0)
+            {
+                buffer.resize(length);
+                return buffer;
+            }
+            if (error != owner_error_insufficient_buffer)
+                break;
+        }
+        return {};
+    }
 }
