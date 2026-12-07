@@ -20,6 +20,7 @@ namespace ProxiFyreUI.Forms
         private readonly bool _isDnsProxy;
         private bool _initializing;
         private bool _enabledChangedByUser;
+        private bool _includeChildrenChangedByUser;
         private bool _confirmedInvalidCertificate;
         private string[] _unsupportedProtocols = new string[0];
         private string[] _unsupportedAddressFamilies = new string[0];
@@ -61,6 +62,7 @@ namespace ProxiFyreUI.Forms
         {
             ResultRule = _serializer.CloneRule(rule);
             enabledCheckBox.Checked = rule.Enabled;
+            includeChildrenCheckBox.Checked = rule.IncludeChildren;
             var applications = rule.AppNames ?? new List<string>();
             catchAllCheckBox.Checked = applications.Any(value => value != null && value.Length == 0);
             foreach (var application in applications.Where(value => !string.IsNullOrEmpty(value)))
@@ -106,7 +108,7 @@ namespace ProxiFyreUI.Forms
             UpdateApplicationControls();
         }
 
-        private ProxyRule BuildCandidate()
+        internal ProxyRule BuildCandidate()
         {
             var candidate = ResultRule == null
                 ? new ProxyRule()
@@ -116,6 +118,9 @@ namespace ProxiFyreUI.Forms
             // A flag ignored at load keeps being reported until the user sets Enabled here.
             if (_enabledChangedByUser)
                 candidate.IgnoredEnabledFlag = null;
+            candidate.IncludeChildren = includeChildrenCheckBox.Checked;
+            if (_includeChildrenChangedByUser)
+                candidate.IgnoredIncludeChildrenFlag = null;
             candidate.AppNames = applicationsListBox.Items.Cast<object>()
                 .Select(item => item?.ToString())
                 .Where(value => !string.IsNullOrEmpty(value))
@@ -416,6 +421,13 @@ namespace ProxiFyreUI.Forms
         {
             if (!_initializing)
                 _enabledChangedByUser = true;
+            ValidateInput();
+        }
+
+        private void IncludeChildrenCheckBox_CheckedChanged(object sender, EventArgs e)
+        {
+            if (!_initializing)
+                _includeChildrenChangedByUser = true;
             ValidateInput();
         }
 

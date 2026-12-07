@@ -199,7 +199,7 @@ namespace ProxiFyreUI.Forms
                 var rowIndex = routingGrid.Rows.Add(
                     rule != null && rule.Enabled,
                     index + 1,
-                    FormatApplications(rule?.AppNames),
+                    FormatApplications(rule?.AppNames) + FormatIncludeChildren(rule),
                     rule?.Socks5ProxyEndpoint ?? string.Empty,
                     FormatAuthentication(rule),
                     FormatTransport(rule?.Socks5Transport),
@@ -2441,6 +2441,12 @@ namespace ProxiFyreUI.Forms
                 ? "All unmatched applications"
                 : string.IsNullOrWhiteSpace(value) ? "<invalid blank entry>" : value);
             return string.Join(", ", display);
+        }
+
+        /// <summary>The Applications column's suffix for a rule with includeChildren.</summary>
+        internal static string FormatIncludeChildren(ProxyRule rule)
+        {
+            return rule != null && rule.IncludeChildren ? " (+ child processes)" : string.Empty;
         }
 
         private static string FormatAuthentication(ProxyRule rule)

@@ -13,6 +13,7 @@ namespace ProxiFyreUI.Forms
         private System.Windows.Forms.Button addManualButton;
         private System.Windows.Forms.Button removeApplicationButton;
         private System.Windows.Forms.CheckBox catchAllCheckBox;
+        private System.Windows.Forms.CheckBox includeChildrenCheckBox;
         private System.Windows.Forms.Label catchAllExplanationLabel;
         private System.Windows.Forms.GroupBox proxyGroupBox;
         private System.Windows.Forms.Label hostLabel;
@@ -58,6 +59,7 @@ namespace ProxiFyreUI.Forms
             this.applicationsGroupBox = new System.Windows.Forms.GroupBox();
             this.catchAllExplanationLabel = new System.Windows.Forms.Label();
             this.catchAllCheckBox = new System.Windows.Forms.CheckBox();
+            this.includeChildrenCheckBox = new System.Windows.Forms.CheckBox();
             this.removeApplicationButton = new System.Windows.Forms.Button();
             this.addManualButton = new System.Windows.Forms.Button();
             this.addFullPathButton = new System.Windows.Forms.Button();
@@ -114,6 +116,7 @@ namespace ProxiFyreUI.Forms
             this.applicationsGroupBox.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) | System.Windows.Forms.AnchorStyles.Right)));
             this.applicationsGroupBox.Controls.Add(this.catchAllExplanationLabel);
             this.applicationsGroupBox.Controls.Add(this.catchAllCheckBox);
+            this.applicationsGroupBox.Controls.Add(this.includeChildrenCheckBox);
             this.applicationsGroupBox.Controls.Add(this.removeApplicationButton);
             this.applicationsGroupBox.Controls.Add(this.addManualButton);
             this.applicationsGroupBox.Controls.Add(this.addFolderButton);
@@ -188,6 +191,14 @@ namespace ProxiFyreUI.Forms
             this.catchAllCheckBox.Text = "Match all applications not handled by an earlier rule";
             this.catchAllCheckBox.UseVisualStyleBackColor = true;
             this.catchAllCheckBox.CheckedChanged += new System.EventHandler(this.CatchAllCheckBox_CheckedChanged);
+            this.includeChildrenCheckBox.AutoSize = true;
+            this.includeChildrenCheckBox.Location = new System.Drawing.Point(380, 132);
+            this.includeChildrenCheckBox.Name = "includeChildrenCheckBox";
+            this.includeChildrenCheckBox.Size = new System.Drawing.Size(360, 19);
+            this.includeChildrenCheckBox.TabIndex = 9;
+            this.includeChildrenCheckBox.Text = "Also route child processes started by these applications";
+            this.includeChildrenCheckBox.UseVisualStyleBackColor = true;
+            this.includeChildrenCheckBox.CheckedChanged += new System.EventHandler(this.IncludeChildrenCheckBox_CheckedChanged);
             this.catchAllExplanationLabel.AutoEllipsis = true;
             this.catchAllExplanationLabel.ForeColor = System.Drawing.Color.DarkGoldenrod;
             this.catchAllExplanationLabel.Location = new System.Drawing.Point(28, 154);

@@ -171,6 +171,18 @@ namespace ProxiFyre
                     if (_socksify.AssociateProcessNameToProxy(appName, proxy) && _logLevel >= LogLevel.Info)
                         LoggerInstance.Info(
                             $"Successfully associated {appName} to {appSettings.Socks5ProxyEndpoint} {transport} proxy with protocols {protocols} and address families {addressFamilies}!");
+
+                // Child-process inheritance. The engine starts its process-tree tracking (an ETW
+                // session) only when an enabled rule sets this; see docs/configuration.md.
+                if (appSettings.IncludeChildren)
+                {
+                    if (!_socksify.SetIncludeChildren(proxy, true))
+                        LoggerInstance.Warn(
+                            $"Failed to enable includeChildren for {appSettings.Socks5ProxyEndpoint}; descendants of its applications are not routed through it.");
+                    else if (_logLevel >= LogLevel.Info)
+                        LoggerInstance.Info(
+                            $"includeChildren: descendants of the applications associated to {appSettings.Socks5ProxyEndpoint} are routed through the same proxy.");
+                }
             }
 
             foreach (var excludedEntry in serviceSettings.Excludes)

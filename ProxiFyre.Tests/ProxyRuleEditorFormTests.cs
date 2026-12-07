@@ -73,6 +73,38 @@ namespace ProxiFyre.Tests
             }
         }
 
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void IncludeChildrenCheckBoxLoadsAndSavesTheFlag()
+        {
+            var rule = TestModels.ValidRule();
+            rule.IncludeChildren = true;
+            using (var editor = new ProxyRuleEditorForm(rule, 0, null, false))
+            {
+                var includeChildren = Find<CheckBox>(editor, "includeChildrenCheckBox");
+                Assert.That(includeChildren.Checked, Is.True);
+                Assert.That(editor.BuildCandidate().IncludeChildren, Is.True);
+                includeChildren.Checked = false;
+                Assert.That(editor.BuildCandidate().IncludeChildren, Is.False);
+            }
+        }
+
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void IgnoredIncludeChildrenFlagIsReportedUntilTheUserSetsIt()
+        {
+            var rule = TestModels.ValidRule();
+            rule.IgnoredIncludeChildrenFlag = @"""includeChildren"":""on""";
+            using (var editor = new ProxyRuleEditorForm(rule, 0, null, false))
+            {
+                var label = Find<Label>(editor, "validationLabel");
+                Assert.That(label.Text, Does.Contain(rule.IgnoredIncludeChildrenFlag));
+
+                Find<CheckBox>(editor, "includeChildrenCheckBox").Checked = true;
+                Assert.That(label.Text, Does.Not.Contain(rule.IgnoredIncludeChildrenFlag));
+            }
+        }
+
         private static T Find<T>(Form form, string name) where T : Control
         {
             var matches = form.Controls.Find(name, true);
