@@ -260,7 +260,7 @@ namespace ProxiFyre.Tests
             configuration.Proxies[0].AppNames = new List<string> { "explorer", "cmd" };
             Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_BROAD_ROOT"), Is.Empty);
         }
-    
+
         [TestCase("cmd")]
         [TestCase("CMD.EXE")]
         [TestCase("powershell")]
