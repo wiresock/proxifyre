@@ -26,8 +26,10 @@
 //      processes whose ProcessStop was lost are marked exited (process_tree::mark_absent_exited).
 //
 // Socket owners: owner_ancestry() resolves the owner's own generation first. A PID whose newest
-// generation in the tree is live is that process; when it is exited or unknown (the ID may have
-// been reused, or the start was not seen yet) the live process is queried, so a new holder of
+// generation in the tree is live is that process, confirmed with one GetProcessTimes call when
+// its ancestry is not memoized yet (a ProcessStop in flight or lost would otherwise let a new
+// holder of the ID walk as the old one); when it is exited or unknown (the ID may have been
+// reused, or the start was not seen yet) the live process is queried, so a new holder of
 // a PID is never walked as the dead previous holder. The ancestry is then memoized per
 // (PID, creation time): every later connection of the same process gets the same answer
 // without walking the tree, and the answer does not change while the process lives. The memo is
@@ -35,12 +37,16 @@
 //
 // Single instance: the session name is fixed, and a start stops a session of that name left
 // behind by a crashed engine. A second engine on the same system would stop the first one's
-// live session, so starting also takes the named mutex instance_mutex_name; when it already
-// exists another engine is tracking, and this one runs without inheritance (warning) and does
-// not touch the session. The kernel closes a crashed engine's handle, so a stale session is
-// still found and stopped. (Per-instance session names were not used: stale sessions would
-// then need enumeration and an owner-liveness check, and each leak would hold one of the
-// system's limited ETW sessions until reboot.)
+// live session, so starting also takes a mutex inside a private namespace
+// (instance_namespace_alias) whose boundary descriptor contains the Administrators SID: only a
+// process whose token has Administrators enabled can create or open the namespace, so an
+// unprivileged process cannot create the name first and disable inheritance (a mutex in
+// Global\ could be pre-created by any user, whatever DACL the engine would set on its own
+// object). When the mutex already exists another engine is tracking, and this one runs
+// without inheritance (warning) and does not touch the session. The kernel closes a crashed
+// engine's handles, so a stale session is still found and stopped. (Per-instance session
+// names were not used: stale sessions would then need enumeration and an owner-liveness
+// check, and each leak would hold one of the system's limited ETW sessions until reboot.)
 //
 // Failure handling: if the session cannot be started (no administrator rights, the system-wide
 // session limit, a Windows version that does not keep EVENT_TRACE_INDEPENDENT_SESSION_MODE,
@@ -89,8 +95,12 @@ namespace iphelper
     public:
         /// Fixed session name: a session left behind by a crashed engine is stopped at start.
         static constexpr const wchar_t* session_name = L"ProxiFyreProcessTree";
-        /// Held while tracking, so a second engine does not stop this one's session.
-        static constexpr const wchar_t* instance_mutex_name = L"Global\\ProxiFyreProcessTree";
+        /// The private namespace and the mutex inside it that are held while tracking, so a
+        /// second engine does not stop this one's session. The boundary descriptor's name is
+        /// not a kernel object name; it only has to be the same in every engine.
+        static constexpr const wchar_t* instance_namespace_alias = L"ProxiFyreProcessTreeNs";
+        static constexpr const wchar_t* instance_boundary_name = L"ProxiFyreProcessTreeBoundary";
+        static constexpr const wchar_t* instance_mutex_name = L"ProxiFyreProcessTreeNs\\Instance";
 
         struct counters
         {
@@ -157,6 +167,10 @@ namespace iphelper
             {
                 std::unique_lock lock(memo_mutex_);
                 memo_.clear();
+            }
+            {
+                std::unique_lock lock(owner_cache_mutex_);
+                owner_cache_.clear();
             }
             logged_stats_ = {};
 
@@ -357,6 +371,7 @@ namespace iphelper
         static constexpr std::chrono::seconds housekeeping_interval{ 30 };
         static constexpr std::chrono::minutes reconcile_interval{ 5 };
         static constexpr std::size_t memo_limit = 65536;
+        static constexpr std::chrono::seconds owner_cache_ttl{ 5 };
         static constexpr std::uint64_t memo_settle_time = 5ull * 10'000'000; // 5 s in FILETIME ticks
 
         struct memo_key
@@ -435,45 +450,97 @@ namespace iphelper
 
         bool acquire_instance_guard()
         {
-            // SYSTEM and Administrators only, so an unprivileged process cannot take the name
-            // first and disable inheritance.
+            // SYSTEM and Administrators only, on the namespace and on the mutex inside it.
             PSECURITY_DESCRIPTOR descriptor = nullptr;
             SECURITY_ATTRIBUTES attributes{ sizeof(attributes), nullptr, FALSE };
             if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1,
                     &descriptor, nullptr))
                 attributes.lpSecurityDescriptor = descriptor;
-            const HANDLE mutex = CreateMutexW(&attributes, FALSE, instance_mutex_name);
-            const DWORD error = GetLastError();
-            if (descriptor != nullptr)
-                LocalFree(descriptor);
+            const auto free_descriptor = [&] { if (descriptor != nullptr) { LocalFree(descriptor); descriptor = nullptr; } };
 
-            if (mutex == nullptr)
+            const auto fail = [&](const std::string& why)
             {
-                warn_disabled(error == ERROR_ACCESS_DENIED
-                    ? "another ProxiFyre engine is already tracking processes on this system (its guard " +
-                        tools::strings::to_string(instance_mutex_name) + " cannot be opened)"
-                    : "the single-instance guard " + tools::strings::to_string(instance_mutex_name) +
-                        " could not be created (" + status_text(error) + ")");
+                free_descriptor();
+                release_instance_guard();
+                warn_disabled(why);
                 return false;
+            };
+            const auto guard_error = [](const DWORD error)
+            {
+                return error == ERROR_ACCESS_DENIED
+                    ? std::string("the single-instance guard needs administrator rights (the Administrators group must "
+                                  "be enabled in the process token)")
+                    : "the single-instance guard could not be created (error " + std::to_string(error) + ")";
+            };
+
+            // The boundary descriptor: the Administrators SID.
+            HANDLE boundary = CreateBoundaryDescriptorW(instance_boundary_name, 0);
+            if (boundary == nullptr)
+                return fail(guard_error(GetLastError()));
+            std::uint8_t sid[SECURITY_MAX_SID_SIZE]{};
+            DWORD sid_size = sizeof(sid);
+            if (!CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, sid, &sid_size) ||
+                !AddSIDToBoundaryDescriptor(&boundary, sid))
+            {
+                const DWORD error = GetLastError();
+                DeleteBoundaryDescriptor(boundary);
+                return fail(guard_error(error));
             }
+
+            // Create the namespace, or open it when it exists (another engine, or one that the
+            // last stop() in this process could not destroy). It can be destroyed between the
+            // two calls, so a failed open is retried as a create.
+            DWORD error = ERROR_SUCCESS;
+            for (int attempt = 0; attempt < 3 && guard_namespace_ == nullptr; ++attempt)
+            {
+                guard_namespace_ = CreatePrivateNamespaceW(&attributes, boundary, instance_namespace_alias);
+                if (guard_namespace_ != nullptr)
+                {
+                    guard_namespace_created_ = true;
+                    break;
+                }
+                error = GetLastError();
+                if (error != ERROR_ALREADY_EXISTS)
+                    break;
+                guard_namespace_ = OpenPrivateNamespaceW(boundary, instance_namespace_alias);
+                if (guard_namespace_ != nullptr)
+                    break;
+                error = GetLastError();
+            }
+            DeleteBoundaryDescriptor(boundary);
+            if (guard_namespace_ == nullptr)
+                return fail(guard_error(error));
+
+            const HANDLE mutex = CreateMutexW(&attributes, FALSE, instance_mutex_name);
+            error = GetLastError();
+            free_descriptor();
+            if (mutex == nullptr)
+                return fail(guard_error(error));
             if (error == ERROR_ALREADY_EXISTS)
             {
                 // Its existence is the signal (its ownership is not used, so no thread affinity).
                 CloseHandle(mutex);
-                warn_disabled("another ProxiFyre engine is already tracking processes on this system (" +
+                return fail("another ProxiFyre engine is already tracking processes on this system (the guard " +
                     tools::strings::to_string(instance_mutex_name) + " exists); its ETW session is left alone");
-                return false;
             }
             instance_guard_ = mutex;
             return true;
         }
 
+        /// Closes the mutex, then the namespace; the namespace is destroyed when this engine
+        /// created it, so the next start in this process, or in another, creates it again.
         void release_instance_guard() noexcept
         {
             if (instance_guard_ != nullptr)
             {
                 CloseHandle(instance_guard_);
                 instance_guard_ = nullptr;
+            }
+            if (guard_namespace_ != nullptr)
+            {
+                ClosePrivateNamespace(guard_namespace_, guard_namespace_created_ ? PRIVATE_NAMESPACE_FLAG_DESTROY : 0);
+                guard_namespace_ = nullptr;
+                guard_namespace_created_ = false;
             }
         }
 
@@ -969,32 +1036,91 @@ namespace iphelper
         /**
          * @brief The creation time of the socket owner @p pid, or 0 when it is not known.
          *
-         * A live newest generation is the owner. Otherwise, or when the session no longer
-         * delivers exits, Windows is asked: the creation time of the process that holds the ID
-         * now decides which generation is walked. It is recorded only while the session runs.
+         * While the session runs: a newest generation that is live in the tree is the owner,
+         * and when its (PID, creation time) has no memoized ancestry yet, one GetProcessTimes call
+         * confirms it before it is trusted (a ProcessStop still in flight, or lost, would
+         * otherwise make a new holder of the ID walk as the old one). A memoized one was confirmed
+         * when it was memoized. An exited or unknown newest generation is queried and recorded.
+         * After the session was lost, exits are not seen, so the creation time comes from Windows,
+         * remembered per PID for owner_cache_ttl so that one decision costs no syscall.
          */
         std::uint64_t resolve_owner(const std::uint32_t pid, const bool live_session)
         {
             if (pid == 0 || pid == 4)
                 return 0;
-            if (live_session)
+            if (!live_session)
+                return resolve_owner_unmonitored(pid);
+
+            std::uint64_t tree_time = 0;
             {
                 std::shared_lock lock(tree_mutex_);
                 if (tree_.newest_state(pid) == process_tree::pid_state::live)
                 {
                     if (const auto time = tree_.newest_create_time(pid); time && *time != 0)
-                        return *time;
+                        tree_time = *time;
                 }
             }
-            else
+            if (tree_time == 0)
+                return query_and_record(pid).value_or(0);
+
             {
-                std::uint64_t time = 0;
-                std::wstring ignored;
-                if (!negative_cached(pid) && query_process(pid, time, ignored))
-                    return time;
+                std::shared_lock lock(memo_mutex_);
+                if (memo_.contains(memo_key{ pid, tree_time }))
+                    return tree_time;
+            }
+            std::uint64_t actual = 0;
+            if (query_create_time(pid, actual) != ERROR_SUCCESS || actual == tree_time)
+                return tree_time; // confirmed, or it cannot be checked: the tree's answer stands
+            // The ID belongs to a newer process than the tree's live node.
+            return query_and_record(pid).value_or(0);
+        }
+
+        /// The owner's creation time when the tree no longer learns (see resolve_owner()).
+        std::uint64_t resolve_owner_unmonitored(const std::uint32_t pid)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            {
+                std::shared_lock lock(owner_cache_mutex_);
+                if (const auto it = owner_cache_.find(pid); it != owner_cache_.end() &&
+                    now - it->second.second < owner_cache_ttl)
+                    return it->second.first;
+            }
+            if (negative_cached(pid))
+                return 0;
+            std::uint64_t time = 0;
+            if (query_create_time(pid, time) != ERROR_SUCCESS || time == 0)
+            {
+                note_failed_query(pid);
                 return 0;
             }
-            return query_and_record(pid).value_or(0);
+            std::unique_lock lock(owner_cache_mutex_);
+            if (owner_cache_.size() >= negative_cache_limit)
+                owner_cache_.clear();
+            owner_cache_[pid] = { time, now };
+            return time;
+        }
+
+        /// The creation time of the process holding @p pid; ERROR_SUCCESS or the OpenProcess/GetProcessTimes error.
+        static DWORD query_create_time(const std::uint32_t pid, std::uint64_t& create_time)
+        {
+            const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+            if (process == nullptr)
+                return GetLastError();
+            FILETIME created{}, exited{}, kernel{}, user{};
+            const BOOL ok = GetProcessTimes(process, &created, &exited, &kernel, &user);
+            const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+            CloseHandle(process);
+            if (ok)
+                create_time = filetime_ticks(created);
+            return error;
+        }
+
+        void note_failed_query(const std::uint32_t pid)
+        {
+            std::scoped_lock lock(negative_mutex_);
+            if (failed_queries_.size() >= negative_cache_limit)
+                failed_queries_.clear();
+            failed_queries_[pid] = std::chrono::steady_clock::now();
         }
 
         bool negative_cached(const std::uint32_t pid)
@@ -1022,10 +1148,7 @@ namespace iphelper
                 record.create_time == 0)
             {
                 sync_failures_.fetch_add(1, std::memory_order_relaxed);
-                std::scoped_lock lock(negative_mutex_);
-                if (failed_queries_.size() >= negative_cache_limit)
-                    failed_queries_.clear();
-                failed_queries_[pid] = std::chrono::steady_clock::now();
+                note_failed_query(pid);
                 return std::nullopt;
             }
             record.name = std::wstring(file_name_of(record.path));
@@ -1038,7 +1161,8 @@ namespace iphelper
             return record.create_time;
         }
 
-        /// Drops memoized ancestries of owners that are no longer running.
+        /// Drops memoized ancestries of owners that are no longer running: by the tree's view while
+        /// the session runs, and by asking Windows once per PID after the session was lost.
         void prune_memo()
         {
             std::vector<memo_key> keys;
@@ -1049,11 +1173,27 @@ namespace iphelper
                     keys.push_back(key);
             }
             std::vector<memo_key> gone;
+            if (running())
             {
                 std::shared_lock lock(tree_mutex_);
                 for (const auto& key : keys)
                 {
                     if (!tree_.is_live(key.pid, key.create_time))
+                        gone.push_back(key);
+                }
+            }
+            else
+            {
+                std::unordered_map<std::uint32_t, std::pair<DWORD, std::uint64_t>> probed;
+                for (const auto& key : keys)
+                {
+                    auto [it, inserted] = probed.try_emplace(key.pid, ERROR_SUCCESS, 0);
+                    if (inserted)
+                        it->second.first = query_create_time(key.pid, it->second.second);
+                    const auto& [error, time] = it->second;
+                    // Gone: no such process, or another one holds the ID. An error that does not
+                    // say so (access denied) keeps the entry.
+                    if ((error == ERROR_SUCCESS && time != key.create_time) || error == ERROR_INVALID_PARAMETER)
                         gone.push_back(key);
                 }
             }
@@ -1118,8 +1258,7 @@ namespace iphelper
                         std::unique_lock tree_lock(tree_mutex_);
                         tree_.expire(process_tree::clock::now());
                     }
-                    if (running())
-                        prune_memo();
+                    prune_memo();
                     log_tree_stats();
                 }
                 catch (...)
@@ -1155,9 +1294,14 @@ namespace iphelper
 
         std::unordered_map<memo_key, std::shared_ptr<const process_ancestry>, memo_key_hash> memo_;
         mutable std::shared_mutex memo_mutex_;
+        /// pid -> (creation time, when it was read), used only after the session was lost.
+        std::unordered_map<std::uint32_t, std::pair<std::uint64_t, std::chrono::steady_clock::time_point>> owner_cache_;
+        mutable std::shared_mutex owner_cache_mutex_;
         process_tree::statistics logged_stats_{}; ///< housekeeping thread only (and start())
 
         HANDLE instance_guard_{ nullptr };
+        HANDLE guard_namespace_{ nullptr };
+        bool guard_namespace_created_{ false };
         TRACEHANDLE session_handle_{ 0 };
         TRACEHANDLE consumer_handle_{ 0 };
         bool consumer_open_{ false };
