@@ -113,15 +113,17 @@ TEST(ProcessTreeTest, DeadIntermediatesStillLinkTheChainWhileTheirTombstonesLast
     tree.expire(t0 + 1s + 50 * ttl);
     EXPECT_EQ(pids(tree.ancestors_of(500)), (std::vector<std::uint32_t>{ 400, 300, 200, 100, 4 }));
 
-    // Once the descendants exit, the chain drains: each level is released one check after the
-    // level below it is gone.
+    // Once the descendants exit, the chain drains in one pass: the wrappers' own retention
+    // passed long ago, so each is released as soon as the level below it is gone.
     const auto end = t0 + 1s + 51 * ttl;
     tree.record_exit(600, 60, 70, end);
     tree.record_exit(500, 50, 71, end);
     EXPECT_EQ(tree.stats().tombstones, 4u);
-    for (int round = 1; round <= 4 && tree.stats().tombstones != 0; ++round)
-        tree.expire(end + round * ttl);
+    tree.expire(end + ttl - 1ms);
+    EXPECT_EQ(tree.stats().tombstones, 4u) << "the descendants keep their own retention";
+    tree.expire(end + ttl);
     EXPECT_EQ(tree.stats().tombstones, 0u);
+    EXPECT_EQ(tree.stats().child_links, 2u) << "only the links of explorer and codex are left";
     EXPECT_FALSE(tree.contains(400, 40));
     EXPECT_FALSE(tree.contains(300, 30));
     EXPECT_TRUE(tree.contains(200, 20)) << "live processes are never expired";
@@ -268,10 +270,57 @@ TEST(ProcessTreeTest, ATombstoneReferencedOnlyByAnExitedChildIsReleasedAfterIt)
     const auto ttl = tree.configured_limits().tombstone_ttl;
     tree.expire(t0 + ttl);
     EXPECT_FALSE(tree.contains(200, 20));
-    EXPECT_TRUE(tree.contains(100, 10)) << "still referenced when it was checked";
+    EXPECT_FALSE(tree.contains(100, 10)) << "released in the same pass: its own retention has passed";
+    EXPECT_EQ(tree.size(), 0u);
+}
+
+TEST(ProcessTreeTest, AParentThatExitedRecentlyKeepsItsOwnRetention)
+{
+    process_tree tree;
+    const auto ttl = tree.configured_limits().tombstone_ttl;
+    tree.record_start(proc(100, 10, 0, L"A.EXE"), t0);
+    tree.record_start(proc(200, 20, 100, L"B.EXE"), t0);
+    tree.record_exit(200, 20, 30, t0);
+    tree.record_exit(100, 10, 40, t0 + ttl - 1s); // the parent exited a second before the child's TTL ends
+
+    tree.expire(t0 + ttl);
+    EXPECT_FALSE(tree.contains(200, 20));
+    EXPECT_TRUE(tree.contains(100, 10)) << "the cascade does not cut a recent exit short";
     tree.expire(t0 + 2 * ttl);
     EXPECT_FALSE(tree.contains(100, 10));
-    EXPECT_EQ(tree.size(), 0u);
+}
+
+TEST(ProcessTreeTest, ErasingANodeRemovesItsParentLink)
+{
+    process_tree tree;
+    tree.record_start(proc(100, 10, 0, L"ROOT.EXE"), t0);
+    tree.record_start(proc(200, 20, 100, L"A.EXE"), t0);
+    tree.record_start(proc(300, 30, 100, L"B.EXE"), t0);
+    tree.record_start(proc(400, 40, 300, L"C.EXE"), t0);
+    EXPECT_EQ(tree.stats().child_links, 3u) << "one link per node with a parent ID";
+
+    tree.record_exit(400, 40, 45, t0);
+    tree.record_exit(200, 20, 25, t0);
+    tree.expire(t0 + tree.configured_limits().tombstone_ttl);
+    EXPECT_EQ(tree.size(), 2u);
+    EXPECT_EQ(tree.stats().child_links, 1u) << "only B's link to ROOT remains";
+
+    // A node dropped by eviction, and one replaced by a generation with a creation time, lose
+    // theirs too.
+    process_tree::limits limits;
+    limits.max_nodes = 3;
+    process_tree small(limits);
+    small.record_start(proc(100, 10, 4, L"A.EXE"), t0);
+    small.record_start(proc(200, 20, 100, L"B.EXE"), t0);
+    small.record_exit(100, 10, 15, t0);
+    small.record_start(proc(300, 0, 200, L"C.EXE"), t0);
+    EXPECT_EQ(small.stats().child_links, 3u);
+    small.record_start(proc(400, 40, 200, L"D.EXE"), t0 + 1s); // evicts A's tombstone
+    EXPECT_FALSE(small.contains(100, 10));
+    EXPECT_EQ(small.stats().child_links, 3u) << "B, C and D; A's link is gone";
+    small.record_start(proc(300, 30, 200, L"C.EXE"), t0 + 2s); // replaces C without a creation time
+    EXPECT_FALSE(small.contains(300, 0));
+    EXPECT_EQ(small.stats().child_links, 3u) << "the replaced generation's link is gone, the new one counted";
 }
 
 TEST(ProcessTreeTest, EvictionPrefersTombstonesNoDescendantNeeds)

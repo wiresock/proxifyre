@@ -41,10 +41,12 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -213,6 +215,7 @@ namespace iphelper
             std::uint64_t dropped_starts{};                 ///< starts not recorded because the tree was full of live processes
             std::uint64_t absent_exits{};                   ///< live nodes marked exited by mark_absent_exited()
             std::uint64_t unknown_time_removed{};           ///< generations without a creation time replaced by a known one
+            std::size_t child_links{};                      ///< parent->child links; one per node recorded with a parent ID
 
             friend bool operator==(const statistics&, const statistics&) = default;
         };
@@ -330,19 +333,35 @@ namespace iphelper
          */
         void expire(const clock::time_point now)
         {
-            std::vector<std::pair<std::uint32_t, std::uint64_t>> kept;
+            // Collect the due entries first: re-queued ones are stamped @p now, which with a TTL of
+            // 0 would be due again at once.
+            std::vector<std::pair<std::uint32_t, std::uint64_t>> due;
             while (!tombstones_.empty() && tombstones_.begin()->first + limits_.tombstone_ttl <= now)
             {
-                const auto key = tombstones_.begin()->second;
+                due.push_back(tombstones_.begin()->second);
+                if (auto* n = find_mutable(due.back().first, due.back().second))
+                    n->queued = false;
                 tombstones_.erase(tombstones_.begin());
-                if (is_referenced(key.first, key.second))
-                    kept.push_back(key);
-                else
-                    erase_node(key.first, key.second);
             }
-            for (const auto& key : kept)
-                tombstones_.emplace(now, key);
-            kept_tombstones_ = kept.size();
+
+            for (const auto& key : due)
+            {
+                auto* n = find_mutable(key.first, key.second);
+                if (n == nullptr || !n->exited || n->queued)
+                    continue; // already released by the cascade of a descendant, or re-queued
+                if (is_referenced(key.first, key.second))
+                {
+                    n->queue_pos = tombstones_.emplace(now, key);
+                    n->queued = true;
+                }
+                else
+                {
+                    release_tombstone(key.first, key.second, now);
+                }
+            }
+
+            const auto kept = tombstones_.equal_range(now);
+            kept_tombstones_ = static_cast<std::size_t>(std::distance(kept.first, kept.second));
         }
 
         /**
@@ -499,7 +518,8 @@ namespace iphelper
         [[nodiscard]] statistics stats() const noexcept
         {
             return { node_count_, tombstones_.size(), kept_tombstones_, evicted_tombstones_,
-                evicted_referenced_tombstones_, dropped_starts_, absent_exits_, unknown_time_removed_ };
+                evicted_referenced_tombstones_, dropped_starts_, absent_exits_, unknown_time_removed_,
+                children_.size() };
         }
 
         [[nodiscard]] std::size_t size() const noexcept { return node_count_; }
@@ -533,6 +553,10 @@ namespace iphelper
             std::uint64_t exit_time{};
             clock::time_point exited_at{};
             clock::time_point recorded_at{};
+            /// The node's entry in tombstones_ while queued (an exited node always is, except
+            /// during expire()).
+            std::multimap<clock::time_point, std::pair<std::uint32_t, std::uint64_t>>::iterator queue_pos{};
+            bool queued{};
         };
 
         struct parent_candidate
@@ -615,7 +639,56 @@ namespace iphelper
             n.exited = true;
             n.exit_time = exit_time;
             n.exited_at = now;
-            tombstones_.emplace(now, std::make_pair(pid, n.create_time));
+            n.queue_pos = tombstones_.emplace(now, std::make_pair(pid, n.create_time));
+            n.queued = true;
+        }
+
+        [[nodiscard]] node* find_mutable(const std::uint32_t pid, const std::uint64_t create_time)
+        {
+            const auto it = by_pid_.find(pid);
+            return it == by_pid_.end() ? nullptr : find_generation(it->second, create_time);
+        }
+
+        /**
+         * @brief Erases an expired tombstone nobody references, then releases the tombstone of
+         *        its parent in the same pass when that one only waited for it.
+         *
+         * A parent is released when it has exited, its own retention time has passed (so it is
+         * not cut short), and nothing else references it. This continues up the chain, so a
+         * chain whose last descendant has exited is freed in one pass instead of one level per
+         * TTL. A parent that exited recently keeps its full retention.
+         */
+        void release_tombstone(std::uint32_t pid, std::uint64_t create_time, const clock::time_point now)
+        {
+            for (;;)
+            {
+                node* n = find_mutable(pid, create_time);
+                if (n == nullptr || !n->exited)
+                    return;
+
+                std::optional<std::pair<std::uint32_t, std::uint64_t>> parent_key;
+                if (n->parent_pid != 0)
+                {
+                    if (const auto generations = by_pid_.find(n->parent_pid); generations != by_pid_.end())
+                    {
+                        const auto candidate = select_parent(generations->second, create_time);
+                        if (candidate.parent != nullptr && candidate.parent->exited &&
+                            candidate.parent->exited_at + limits_.tombstone_ttl <= now)
+                            parent_key = std::make_pair(n->parent_pid, candidate.parent->create_time);
+                    }
+                }
+
+                if (n->queued)
+                {
+                    tombstones_.erase(n->queue_pos);
+                    n->queued = false;
+                }
+                erase_node(pid, create_time);
+
+                if (!parent_key || is_referenced(parent_key->first, parent_key->second))
+                    return;
+                std::tie(pid, create_time) = *parent_key;
+            }
         }
 
         /// Whether a node of the tree other than the tombstone itself has (pid, create_time) as its
