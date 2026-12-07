@@ -185,6 +185,16 @@ namespace iphelper
         std::atomic<bool> excluded{ false };    ///< Whether the process is excluded from proxying
         std::atomic<bool> bypass_tcp{ false };  ///< Whether TCP connections should bypass proxying (no proxy configured)
         std::atomic<bool> bypass_udp{ false };  ///< Whether UDP connections should bypass proxying (no proxy configured)
+
+        /// The rule selected for this row while child-process inheritance is active (see the
+        /// inheritance overload of proxy::select_proxy_port()): rule_unset, rule_none, or the
+        /// proxy index plus rule_proxy_base. The choice of rule depends only on the owner and the
+        /// configuration, not on the transport or family, so it is made once per row and every
+        /// later packet reuses it without walking the ancestry again. Not used without inheritance.
+        std::atomic<std::uint32_t> selected_rule{ rule_unset };
+        static constexpr std::uint32_t rule_unset = 0;
+        static constexpr std::uint32_t rule_none = 1;
+        static constexpr std::uint32_t rule_proxy_base = 2;
     };
 
     /**

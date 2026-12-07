@@ -236,7 +236,11 @@ namespace proxy
      * Without an active inheritance configuration (rules.include_children is null) this is the
      * select_proxy_port() above, unchanged. Otherwise the owner's eligibility (limited mode, the
      * current process, exclusions) is checked once, then select_rule_with_inheritance() picks the
-     * rule and the selected proxy decides as in the first-match loop.
+     * rule and the selected proxy decides as in the first-match loop. The selected rule is
+     * stored in process.selected_rule, so each row is decided once (see network_process); the
+     * per-packet work after that is route_to_target() for the transport and family. The path
+     * without inheritance does not use or set the cache: it is the 2.9.0 first-match loop, whose
+     * cost and behavior are unchanged.
      *
      * @param ancestors_of (const network_process&, std::vector<inheritance_ancestor>&) -> void;
      *        called only when no rule matches the owner directly.
@@ -254,15 +258,36 @@ namespace proxy
         if (rules.include_children == nullptr)
             return select_proxy_port(rules, process, std::forward<TargetOf>(target_of));
 
+        using iphelper::network_process;
+
+        // The rule is selected once per row: later packets of the connection, of either
+        // transport and family, reuse it, so the ancestry is not walked again and the decision
+        // cannot change mid-stream when the process tree changes.
+        if (const auto cached = process.selected_rule.load(std::memory_order_acquire);
+            cached != network_process::rule_unset)
+        {
+            if (cached == network_process::rule_none)
+                return {};
+            return route_to_target(target_of(static_cast<std::size_t>(cached - network_process::rule_proxy_base)));
+        }
+
         // The first-match loop evaluates nothing, not even exclusions, without any entry.
         if (rules.proxy_to_names.empty() || !owner_eligible_for_match(process, rules))
+        {
+            process.selected_rule.store(network_process::rule_none, std::memory_order_release);
             return {};
+        }
 
         std::vector<inheritance_ancestor> ancestors;
         const rule_match match = select_rule_with_inheritance(rules.proxy_to_names, *rules.include_children,
             rules.excluded_list, process.name, process.path_name,
             [&](std::vector<inheritance_ancestor>& out) { ancestors_of(std::as_const(process), out); },
             ancestors);
+
+        process.selected_rule.store(match.kind == rule_match_kind::none
+                ? network_process::rule_none
+                : static_cast<std::uint32_t>(match.proxy_id) + network_process::rule_proxy_base,
+            std::memory_order_release);
 
         if (match.chain_broken && match.ancestor_index < ancestors.size())
             on_chain_broken(match, ancestors[match.ancestor_index]);

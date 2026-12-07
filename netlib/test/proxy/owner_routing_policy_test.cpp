@@ -839,8 +839,49 @@ namespace
         expect_route(config.route_inheriting<tcp, ipv4>(owner), proxy_port_action::proxy, 41001);
         const int queries = config.ancestry_queries;
         expect_route(config.route_inheriting<tcp, ipv4>(owner), proxy_port_action::proxy, 41001);
-        EXPECT_EQ(config.ancestry_queries, queries)
-            << "the IPv4 proxy port is cached on the connection like a direct decision";
+        EXPECT_EQ(config.ancestry_queries, queries) << "the selected rule is cached on the connection";
+    }
+
+    TEST_F(OwnerRoutingPolicyTest, AnInheritedDecisionIsMadeOncePerConnectionAndDoesNotFlip)
+    {
+        os().images[4150] = image(L"NODE.EXE");
+        add_everywhere(4150, 1000);
+        lookup_v4 l4;
+        lookup_v6 l6;
+
+        inheritance_config config;
+        config.proxies.push_back({});
+        config.proxies.push_back({ .tcp4_port = 41001, .udp4_port = 41002, .tcp6_port = 41003 });
+        config.proxy_to_names.emplace(0, L"BROWSER.EXE");
+        config.proxy_to_names.emplace(1, L"CODEX.EXE");
+        config.include_children = { false, true };
+        config.ancestry = { { 4149, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE" } };
+
+        const auto owner = tcp4(l4, 1000);
+        for (int packet = 0; packet < 5; ++packet)
+            expect_route(config.route_inheriting<tcp, ipv4>(owner), proxy_port_action::proxy, 41001);
+        EXPECT_EQ(config.ancestry_queries, 1) << "one walk for the connection, none per packet";
+        EXPECT_EQ(config.inherited_from.size(), 1u);
+        EXPECT_EQ(owner->selected_rule.load(), iphelper::network_process::rule_proxy_base + 1);
+
+        // The ancestry changes (the tree learned something new): the connection keeps its proxy.
+        config.ancestry.clear();
+        expect_route(config.route_inheriting<tcp, ipv4>(owner), proxy_port_action::proxy, 41001);
+        EXPECT_EQ(config.ancestry_queries, 1);
+
+        // A connection that was decided as unmatched stays unmatched in the same way.
+        const auto direct = tcp6(l6, 1000);
+        expect_route(config.route_inheriting<tcp, ipv6>(direct), proxy_port_action::none);
+        EXPECT_EQ(direct->selected_rule.load(), iphelper::network_process::rule_none);
+        config.ancestry = { { 4149, L"CODEX.EXE", L"C:\\TOOLS\\CODEX.EXE" } };
+        direct->bypass_tcp = false; // even past the bypass flag, the cached rule decides
+        expect_route(config.route_inheriting<tcp, ipv6>(direct), proxy_port_action::none);
+        EXPECT_EQ(config.ancestry_queries, 2);
+
+        // Without active inheritance the cache is neither read nor written (the 2.9.0 path).
+        const auto plain = tcp4(l4, 1001);
+        expect_route(config.route_inheriting<tcp, ipv4>(plain, false), proxy_port_action::none);
+        EXPECT_EQ(plain->selected_rule.load(), iphelper::network_process::rule_unset);
     }
 
     TEST_F(OwnerRoutingPolicyTest, AnAncestorWithoutIncludeChildrenIsNotInherited)
