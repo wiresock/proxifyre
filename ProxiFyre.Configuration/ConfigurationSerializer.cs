@@ -75,7 +75,7 @@ namespace ProxiFyre.Configuration
                     "The configuration is not a valid JSON object.", ex);
             }
 
-            var ignoredEnabledFlags = PrepareKeysEarlierReleasesIgnored(root);
+            var ignoredFlags = PrepareKeysEarlierReleasesIgnored(root);
 
             ProxiFyreConfiguration configuration;
             try
@@ -100,12 +100,20 @@ namespace ProxiFyre.Configuration
             if (configuration.ExtensionData == null)
                 configuration.ExtensionData = new System.Collections.Generic.Dictionary<string, JToken>(StringComparer.Ordinal);
 
-            foreach (var ignored in ignoredEnabledFlags)
+            foreach (var ignored in ignoredFlags.Enabled)
             {
                 if (configuration.Proxies != null && ignored.Key < configuration.Proxies.Count &&
                     configuration.Proxies[ignored.Key] != null)
                 {
                     configuration.Proxies[ignored.Key].IgnoredEnabledFlag = ignored.Value;
+                }
+            }
+            foreach (var ignored in ignoredFlags.IncludeChildren)
+            {
+                if (configuration.Proxies != null && ignored.Key < configuration.Proxies.Count &&
+                    configuration.Proxies[ignored.Key] != null)
+                {
+                    configuration.Proxies[ignored.Key].IgnoredIncludeChildrenFlag = ignored.Value;
                 }
             }
 
@@ -121,11 +129,14 @@ namespace ProxiFyre.Configuration
         /// "id" (or "dns") keys that differ only in case: earlier releases kept both, and reading
         /// one would silently discard the other. A rule's "enabled" flag that is not a single
         /// boolean (or "true"/"false") is removed so the rule stays enabled, as earlier releases
-        /// ran it; see PrepareEnabledFlag. Returns those flags' JSON text by rule index.
+        /// ran it; see PrepareBooleanFlag. An "includeChildren" flag is prepared the same way and
+        /// stays off when ignored. Returns those flags' JSON text by rule index.
         /// </summary>
-        private static Dictionary<int, string> PrepareKeysEarlierReleasesIgnored(JObject root)
+        private static IgnoredRuleFlags PrepareKeysEarlierReleasesIgnored(JObject root)
         {
-            var ignoredEnabledFlags = new Dictionary<int, string>();
+            var ignoredFlags = new IgnoredRuleFlags();
+            var ignoredEnabledFlags = ignoredFlags.Enabled;
+            var ignoredIncludeChildrenFlags = ignoredFlags.IncludeChildren;
             RejectCaseVariants(root, "dns", "The configuration");
             // Ignored flags are keyed by the rule's position in the deserialized Proxies list.
             // With several "proxies" keys differing only in case, Json.NET binds all of them,
@@ -137,6 +148,7 @@ namespace ProxiFyre.Configuration
                 if (proxies.Value.Type == JTokenType.Null)
                 {
                     ignoredEnabledFlags.Clear();
+                    ignoredIncludeChildrenFlags.Clear();
                     offset = 0;
                     continue;
                 }
@@ -157,9 +169,13 @@ namespace ProxiFyre.Configuration
                             id.Value = new JValue(id.Value.ToString(Formatting.None));
                     }
 
-                    var ignored = PrepareEnabledFlag(PropertiesNamed(rule, "enabled"));
+                    var ignored = PrepareBooleanFlag(PropertiesNamed(rule, "enabled"));
                     if (ignored != null)
                         ignoredEnabledFlags[arrayOffset + index] = ignored;
+
+                    ignored = PrepareBooleanFlag(PropertiesNamed(rule, "includeChildren"));
+                    if (ignored != null)
+                        ignoredIncludeChildrenFlags[arrayOffset + index] = ignored;
                 }
             }
 
@@ -187,11 +203,19 @@ namespace ProxiFyre.Configuration
                 }
             }
 
-            return ignoredEnabledFlags;
+            return ignoredFlags;
+        }
+
+        /// <summary>Rule flags ignored at load, as JSON text by rule index.</summary>
+        private sealed class IgnoredRuleFlags
+        {
+            public readonly Dictionary<int, string> Enabled = new Dictionary<int, string>();
+            public readonly Dictionary<int, string> IncludeChildren = new Dictionary<int, string>();
         }
 
         /// <summary>
-        /// An explicit null means the same as an omitted flag: the rule is enabled. The strings
+        /// A rule's boolean flag ("enabled" or "includeChildren"). An explicit null means the same
+        /// as an omitted flag: the default (the rule is enabled; children are not included). The strings
         /// "true" and "false" (any letter case, surrounding white space ignored) are accepted and
         /// stored as booleans, as for the other boolean settings. Any other value, such as a
         /// number or "yes", is not coerced, so a typo cannot silently disable a rule. Neither is
@@ -200,7 +224,7 @@ namespace ProxiFyre.Configuration
         /// their JSON text is returned so the validator can report them (ENABLED_FLAG_IGNORED);
         /// a configuration that loaded before keeps loading. Returns null when nothing was ignored.
         /// </summary>
-        private static string PrepareEnabledFlag(JProperty[] variants)
+        private static string PrepareBooleanFlag(JProperty[] variants)
         {
             if (variants.Length == 1)
             {
@@ -269,6 +293,7 @@ namespace ProxiFyre.Configuration
                 // Not serialized, so copied by hand: the copy must keep reporting the flag the
                 // file had until someone actually sets Enabled.
                 clone.IgnoredEnabledFlag = rule.IgnoredEnabledFlag;
+                clone.IgnoredIncludeChildrenFlag = rule.IgnoredIncludeChildrenFlag;
                 return clone;
             }
             catch (JsonException ex)

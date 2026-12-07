@@ -92,6 +92,24 @@ namespace ProxiFyre.Configuration
         [JsonProperty("appNames")]
         public List<string> AppNames { get; set; }
 
+        /// <summary>
+        /// When true, the descendants (at any depth) of every process this rule's appNames match
+        /// directly are routed through the same proxy, including executables outside the
+        /// application's folder. Inheritance follows process instances, not names. Written only
+        /// when true; omitted, null, or false means off, so existing configurations are unchanged.
+        /// </summary>
+        [JsonProperty("includeChildren", DefaultValueHandling = DefaultValueHandling.IgnoreAndPopulate)]
+        [DefaultValue(false)]
+        public bool IncludeChildren { get; set; }
+
+        /// <summary>
+        /// The JSON text of an "includeChildren" flag that could not be read as one true or false
+        /// value, or null. Such a flag is ignored, so <see cref="IncludeChildren"/> stays false
+        /// (no extra traffic is proxied); the validator reports it, and it is not written back.
+        /// </summary>
+        [JsonIgnore]
+        public string IgnoredIncludeChildrenFlag { get; set; }
+
         [JsonProperty("socks5ProxyEndpoint", NullValueHandling = NullValueHandling.Ignore)]
         public string Socks5ProxyEndpoint { get; set; }
 

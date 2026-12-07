@@ -89,6 +89,7 @@
     <Compile Include="EngineLocatorTests.cs" />
     <Compile Include="EngineCommandLinePolicyTests.cs" />
     <Compile Include="HighDpiLayoutTests.cs" />
+    <Compile Include="IncludeChildrenConfigurationTests.cs" />
     <Compile Include="InvalidCertificateConfirmationPolicyTests.cs" />
     <Compile Include="LogTailerTests.cs" />
     <Compile Include="LoggingConfigurationTests.cs" />

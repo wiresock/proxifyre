@@ -1,0 +1,264 @@
+using Newtonsoft.Json.Linq;
+using NUnit.Framework;
+using ProxiFyre.Configuration;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace ProxiFyre.Tests
+{
+    /// <summary>
+    /// The per-rule "includeChildren" flag (child-process inheritance): loading, saving, cloning,
+    /// normalizing, and the validator's reports.
+    /// </summary>
+    [TestFixture]
+    public sealed class IncludeChildrenConfigurationTests
+    {
+        private readonly ConfigurationSerializer _serializer = new ConfigurationSerializer();
+        private readonly ConfigurationValidator _validator = new ConfigurationValidator();
+
+        private const string Endpoint = @"""socks5ProxyEndpoint"":""127.0.0.1:1080""";
+
+        private ProxiFyreConfiguration Load(string ruleProperties)
+        {
+            return _serializer.Deserialize(@"{""proxies"":[{" + ruleProperties + "," + Endpoint + "}]}");
+        }
+
+        private static IEnumerable<ValidationIssue> IssuesWithCode(ProxiFyreConfiguration configuration, string code)
+        {
+            return new ConfigurationValidator().Validate(configuration).Issues.Where(issue => issue.Code == code);
+        }
+
+        [Test]
+        public void MissingFlagIsOffAndIsNotWritten()
+        {
+            var configuration = Load(@"""appNames"":[""codex""]");
+            Assert.That(configuration.Proxies[0].IncludeChildren, Is.False);
+            Assert.That(configuration.Proxies[0].IgnoredIncludeChildrenFlag, Is.Null);
+
+            var saved = JObject.Parse(_serializer.Serialize(configuration))["proxies"][0];
+            Assert.That(saved["includeChildren"], Is.Null, "a 2.9.0-shaped file stays 2.9.0-shaped");
+        }
+
+        [Test]
+        public void TrueRoundTripsAndIsWrittenAsABoolean()
+        {
+            var configuration = Load(@"""appNames"":[""codex""],""includeChildren"":true");
+            Assert.That(configuration.Proxies[0].IncludeChildren, Is.True);
+
+            var json = _serializer.Serialize(configuration);
+            var saved = JObject.Parse(json)["proxies"][0]["includeChildren"];
+            Assert.That(saved.Type, Is.EqualTo(JTokenType.Boolean));
+            Assert.That((bool)saved, Is.True);
+            Assert.That(_serializer.Deserialize(json).Proxies[0].IncludeChildren, Is.True);
+        }
+
+        [Test]
+        public void FalseAndNullMeanOffAndAreNotWritten()
+        {
+            foreach (var value in new[] { "false", "null" })
+            {
+                var configuration = Load(@"""appNames"":[""codex""],""includeChildren"":" + value);
+                Assert.That(configuration.Proxies[0].IncludeChildren, Is.False, value);
+                Assert.That(configuration.Proxies[0].IgnoredIncludeChildrenFlag, Is.Null, value);
+                Assert.That(configuration.Proxies[0].ExtensionData == null ||
+                            !configuration.Proxies[0].ExtensionData.ContainsKey("includeChildren"), Is.True, value);
+                Assert.That(JObject.Parse(_serializer.Serialize(configuration))["proxies"][0]["includeChildren"],
+                    Is.Null, value);
+            }
+        }
+
+        [TestCase(@"""true""", true)]
+        [TestCase(@""" TRUE """, true)]
+        [TestCase(@"""False""", false)]
+        public void BooleanStringsAreAcceptedAndSavedAsBooleans(string value, bool expected)
+        {
+            var configuration = Load(@"""appNames"":[""codex""],""includeChildren"":" + value);
+            Assert.That(configuration.Proxies[0].IncludeChildren, Is.EqualTo(expected));
+            Assert.That(configuration.Proxies[0].IgnoredIncludeChildrenFlag, Is.Null);
+            var saved = JObject.Parse(_serializer.Serialize(configuration))["proxies"][0]["includeChildren"];
+            if (expected)
+                Assert.That(saved.Type, Is.EqualTo(JTokenType.Boolean));
+            else
+                Assert.That(saved, Is.Null);
+        }
+
+        [Test]
+        public void PropertyNameIsMatchedCaseInsensitively()
+        {
+            var configuration = Load(@"""appNames"":[""codex""],""IncludeChildren"":true");
+            Assert.That(configuration.Proxies[0].IncludeChildren, Is.True);
+        }
+
+        [TestCase(@"""yes""")]
+        [TestCase("1")]
+        [TestCase("0")]
+        [TestCase("[]")]
+        [TestCase("{}")]
+        public void NonBooleanValuesAreIgnoredAndReported(string value)
+        {
+            var configuration = Load(@"""appNames"":[""codex""],""includeChildren"":" + value);
+            var rule = configuration.Proxies[0];
+            Assert.That(rule.IncludeChildren, Is.False, "an ignored value keeps children excluded");
+            Assert.That(rule.IgnoredIncludeChildrenFlag, Is.EqualTo(@"""includeChildren"":" + value));
+            Assert.That(rule.Enabled, Is.True, "the rule itself still loads and runs");
+            Assert.That(rule.IgnoredEnabledFlag, Is.Null);
+
+            var issue = IssuesWithCode(configuration, "INCLUDE_CHILDREN_IGNORED").Single();
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            Assert.That(issue.Path, Is.EqualTo("proxies[0].includeChildren"));
+            Assert.That(issue.ProxyRuleIndex, Is.EqualTo(0));
+            Assert.That(_validator.Validate(configuration).IsValid, Is.True);
+
+            var saved = (JObject)JObject.Parse(_serializer.Serialize(configuration))["proxies"][0];
+            Assert.That(saved.Properties().Any(p => string.Equals(p.Name, "includeChildren",
+                System.StringComparison.OrdinalIgnoreCase)), Is.False, "the ignored value is not written back");
+        }
+
+        [Test]
+        public void KeysDifferingOnlyInCaseAreIgnored()
+        {
+            var configuration = Load(@"""appNames"":[""codex""],""includeChildren"":true,""INCLUDECHILDREN"":false");
+            Assert.That(configuration.Proxies[0].IncludeChildren, Is.False);
+            Assert.That(configuration.Proxies[0].IgnoredIncludeChildrenFlag, Is.Not.Null);
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_IGNORED").Count(), Is.EqualTo(1));
+        }
+
+        [Test]
+        public void IgnoredFlagStaysOnItsRuleAndIsIndependentOfTheEnabledFlag()
+        {
+            var configuration = _serializer.Deserialize(
+                @"{""proxies"":[{""appNames"":[""a""],""enabled"":1," + Endpoint + @"}," +
+                @"{""appNames"":[""b""],""includeChildren"":""on""," + Endpoint + @"}]}");
+            Assert.That(configuration.Proxies[0].IgnoredEnabledFlag, Is.Not.Null);
+            Assert.That(configuration.Proxies[0].IgnoredIncludeChildrenFlag, Is.Null);
+            Assert.That(configuration.Proxies[1].IgnoredEnabledFlag, Is.Null);
+            Assert.That(configuration.Proxies[1].IgnoredIncludeChildrenFlag, Is.EqualTo(@"""includeChildren"":""on"""));
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_IGNORED").Single().ProxyRuleIndex, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void NullProxiesValueDropsIgnoredFlagsOfEarlierLists()
+        {
+            var configuration = _serializer.Deserialize(
+                @"{""proxies"":[{""appNames"":[""a""],""includeChildren"":2," + Endpoint + @"}]," +
+                @"""Proxies"":null,""PROXIES"":[{""appNames"":[""b""]," + Endpoint + @"}]}");
+            CollectionAssert.AreEqual(new[] { "b" }, configuration.Proxies.Select(rule => rule.AppNames[0]));
+            Assert.That(configuration.Proxies[0].IgnoredIncludeChildrenFlag, Is.Null);
+        }
+
+        [Test]
+        public void CloneKeepsTheFlagAndAnIgnoredValue()
+        {
+            var on = Load(@"""appNames"":[""codex""],""includeChildren"":true").Proxies[0];
+            Assert.That(_serializer.CloneRule(on).IncludeChildren, Is.True);
+
+            var ignored = Load(@"""appNames"":[""codex""],""includeChildren"":""maybe""").Proxies[0];
+            var clone = _serializer.CloneRule(ignored);
+            Assert.That(clone.IncludeChildren, Is.False);
+            Assert.That(clone.IgnoredIncludeChildrenFlag, Is.EqualTo(ignored.IgnoredIncludeChildrenFlag));
+        }
+
+        [Test]
+        public void NormalizerKeepsTheFlag()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].IncludeChildren = true;
+            var normalized = new ConfigurationNormalizer().Normalize(configuration);
+            Assert.That(normalized.Proxies[0].IncludeChildren, Is.True);
+
+            configuration.Proxies[0].IncludeChildren = false;
+            Assert.That(new ConfigurationNormalizer().Normalize(configuration).Proxies[0].IncludeChildren, Is.False);
+        }
+
+        [Test]
+        public void AnOrdinaryApplicationRuleWithTheFlagHasNoReports()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex", @"C:\Tools\Codex\**" };
+            configuration.Proxies[0].IncludeChildren = true;
+
+            var codes = _validator.Validate(configuration).Issues.Select(issue => issue.Code).ToList();
+            Assert.That(codes.Where(code => code.StartsWith("INCLUDE_CHILDREN")), Is.Empty);
+        }
+
+        [Test]
+        public void FlagOnADisabledRuleIsReportedAsInformation()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { "codex" };
+            second.IncludeChildren = true;
+            second.Enabled = false;
+            configuration.Proxies.Add(second);
+
+            var issue = IssuesWithCode(configuration, "INCLUDE_CHILDREN_RULE_DISABLED").Single();
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Info));
+            Assert.That(issue.Path, Is.EqualTo("proxies[1].includeChildren"));
+            Assert.That(issue.ProxyRuleIndex, Is.EqualTo(1));
+
+            second.Enabled = true;
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_RULE_DISABLED"), Is.Empty);
+        }
+
+        [Test]
+        public void FlagWithoutAnApplicationMatchHasNoEffect()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "" };
+            configuration.Proxies[0].IncludeChildren = true;
+
+            var issue = IssuesWithCode(configuration, "INCLUDE_CHILDREN_NO_EFFECT").Single();
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Info));
+            StringAssert.Contains("catch-all", issue.Message);
+
+            configuration.Proxies[0].AppNames = new List<string> { "codex", "" };
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_NO_EFFECT"), Is.Empty,
+                "a named entry beside the catch-all is inherited");
+
+            configuration.Proxies[0].IncludeChildren = false;
+            configuration.Proxies[0].AppNames = new List<string> { "" };
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_NO_EFFECT"), Is.Empty);
+        }
+
+        [TestCase("explorer")]
+        [TestCase("Explorer.EXE")]
+        [TestCase(@"C:\Windows\explorer.exe")]
+        [TestCase("C:/Windows/System32/cmd.exe")]
+        [TestCase("powershell")]
+        [TestCase("pwsh.exe")]
+        [TestCase("svchost")]
+        [TestCase("WindowsTerminal.exe")]
+        public void BroadRootsAreWarned(string entry)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex", entry };
+            configuration.Proxies[0].IncludeChildren = true;
+
+            var issue = IssuesWithCode(configuration, "INCLUDE_CHILDREN_BROAD_ROOT").Single();
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            Assert.That(issue.Path, Is.EqualTo("proxies[0].includeChildren"));
+            StringAssert.Contains(entry, issue.Message);
+            Assert.That(_validator.Validate(configuration).IsValid, Is.True, "a warning, not an error");
+        }
+
+        [TestCase("cmdtool")]
+        [TestCase("explorer-helper.exe")]
+        [TestCase(@"C:\Windows\*.exe")]
+        [TestCase(@"C:\Tools\cmd\**")]
+        public void ApplicationsThatOnlyResembleBroadRootsAreNotWarned(string entry)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { entry };
+            configuration.Proxies[0].IncludeChildren = true;
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_BROAD_ROOT"), Is.Empty);
+        }
+
+        [Test]
+        public void BroadRootsWithoutTheFlagAreNotWarned()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "explorer", "cmd" };
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_BROAD_ROOT"), Is.Empty);
+        }
+    }
+}

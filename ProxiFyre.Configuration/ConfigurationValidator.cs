@@ -204,6 +204,7 @@ namespace ProxiFyre.Configuration
                 issues);
 
             ValidateApplications(rule.AppNames, prefix, index, issues);
+            ValidateIncludeChildren(rule, prefix, index, issues);
             ValidateProtocols(rule.SupportedProtocols, prefix, index, issues);
             ValidateAddressFamilies(rule.SupportedAddressFamilies, prefix, index, issues);
             ValidateTransportAndTls(rule, prefix, index, issues);
@@ -313,6 +314,99 @@ namespace ProxiFyre.Configuration
                     prefix + ".appNames",
                     ruleIndex));
             }
+        }
+
+        /// <summary>
+        /// Executables whose descendants are, in practice, the whole session or every command a
+        /// user runs. includeChildren on one of them proxies far more than one application.
+        /// Compared with the file name of an entry, without ".exe", case-insensitively.
+        /// </summary>
+        private static readonly HashSet<string> BroadIncludeChildrenRoots = new HashSet<string>(
+            new[]
+            {
+                "explorer", "services", "svchost", "wininit", "winlogon", "userinit", "sihost", "smss", "csrss",
+                "lsass", "runtimebroker", "taskhostw", "dllhost", "rundll32", "wmiprvse", "msiexec", "taskeng",
+                "cmd", "powershell", "pwsh", "wt", "windowsterminal", "openconsole", "conhost", "bash", "wsl"
+            },
+            StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The "includeChildren" flag: an ignored value, a flag without effect, and roots whose
+        /// descendants are most of the session.
+        /// </summary>
+        private static void ValidateIncludeChildren(ProxyRule rule, string prefix, int? ruleIndex,
+            ICollection<ValidationIssue> issues)
+        {
+            if (rule.IgnoredIncludeChildrenFlag != null)
+            {
+                issues.Add(Warning(
+                    "INCLUDE_CHILDREN_IGNORED",
+                    "The rule's includeChildren flag (" + Abbreviate(rule.IgnoredIncludeChildrenFlag, 64) + ") is not a " +
+                    "single true or false value, so it is ignored and child processes are not included. Set " +
+                    "\"includeChildren\" to true or false; saving from the GUI removes the ignored value.",
+                    prefix + ".includeChildren",
+                    ruleIndex));
+            }
+
+            if (!rule.IncludeChildren)
+                return;
+
+            var path = prefix + ".includeChildren";
+            if (!IsEnabled(rule))
+            {
+                issues.Add(Info(
+                    "INCLUDE_CHILDREN_RULE_DISABLED",
+                    "includeChildren has no effect while the rule is disabled.",
+                    path,
+                    ruleIndex));
+            }
+
+            var entries = (rule.AppNames ?? new List<string>())
+                .Where(entry => !string.IsNullOrWhiteSpace(entry))
+                .ToList();
+            if (entries.Count == 0)
+            {
+                var catchAll = rule.AppNames != null && rule.AppNames.Any(entry => entry == string.Empty);
+                issues.Add(Info(
+                    "INCLUDE_CHILDREN_NO_EFFECT",
+                    catchAll
+                        ? "includeChildren has no effect on a catch-all rule, which already matches every process that no earlier rule matches."
+                        : "includeChildren has no effect because the rule has no application matches.",
+                    path,
+                    ruleIndex));
+                return;
+            }
+
+            foreach (var entry in entries)
+            {
+                var root = IncludeChildrenRootName(entry);
+                if (root == null || !BroadIncludeChildrenRoots.Contains(root))
+                    continue;
+                issues.Add(Warning(
+                    "INCLUDE_CHILDREN_BROAD_ROOT",
+                    "includeChildren on '" + Abbreviate(entry, 64) + "' routes everything started from it (for a shell or " +
+                    "the Windows desktop, most programs the user runs) through this proxy. Match the application itself " +
+                    "instead.",
+                    path,
+                    ruleIndex));
+            }
+        }
+
+        /// <summary>
+        /// The executable name an entry matches, without a trailing ".exe", or null for a pattern
+        /// with a wildcard in its file name.
+        /// </summary>
+        private static string IncludeChildrenRootName(string entry)
+        {
+            var name = entry.Trim();
+            var separator = name.LastIndexOfAny(new[] { '\\', '/' });
+            if (separator >= 0)
+                name = name.Substring(separator + 1);
+            if (name.Length == 0 || name.IndexOfAny(new[] { '*', '?' }) >= 0)
+                return null;
+            if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                name = name.Substring(0, name.Length - 4);
+            return name;
         }
 
         /// <summary>
