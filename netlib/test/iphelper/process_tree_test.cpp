@@ -309,18 +309,18 @@ TEST(ProcessTreeTest, ErasingANodeRemovesItsParentLink)
     // theirs too.
     process_tree::limits limits;
     limits.max_nodes = 3;
-    process_tree small(limits);
-    small.record_start(proc(100, 10, 4, L"A.EXE"), t0);
-    small.record_start(proc(200, 20, 100, L"B.EXE"), t0);
-    small.record_exit(100, 10, 15, t0);
-    small.record_start(proc(300, 0, 200, L"C.EXE"), t0);
-    EXPECT_EQ(small.stats().child_links, 3u);
-    small.record_start(proc(400, 40, 200, L"D.EXE"), t0 + 1s); // evicts A's tombstone
-    EXPECT_FALSE(small.contains(100, 10));
-    EXPECT_EQ(small.stats().child_links, 3u) << "B, C and D; A's link is gone";
-    small.record_start(proc(300, 30, 200, L"C.EXE"), t0 + 2s); // replaces C without a creation time
-    EXPECT_FALSE(small.contains(300, 0));
-    EXPECT_EQ(small.stats().child_links, 3u) << "the replaced generation's link is gone, the new one counted";
+    process_tree tiny(limits);
+    tiny.record_start(proc(100, 10, 4, L"A.EXE"), t0);
+    tiny.record_start(proc(200, 20, 100, L"B.EXE"), t0);
+    tiny.record_exit(100, 10, 15, t0);
+    tiny.record_start(proc(300, 0, 200, L"C.EXE"), t0);
+    EXPECT_EQ(tiny.stats().child_links, 3u);
+    tiny.record_start(proc(400, 40, 200, L"D.EXE"), t0 + 1s); // evicts A's tombstone
+    EXPECT_FALSE(tiny.contains(100, 10));
+    EXPECT_EQ(tiny.stats().child_links, 3u) << "B, C and D; A's link is gone";
+    tiny.record_start(proc(300, 30, 200, L"C.EXE"), t0 + 2s); // replaces C without a creation time
+    EXPECT_FALSE(tiny.contains(300, 0));
+    EXPECT_EQ(tiny.stats().child_links, 3u) << "the replaced generation's link is gone, the new one counted";
 }
 
 TEST(ProcessTreeTest, EvictionPrefersTombstonesNoDescendantNeeds)
