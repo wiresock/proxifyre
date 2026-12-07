@@ -1,5 +1,8 @@
 using NUnit.Framework;
+using ProxiFyre.Configuration;
 using ProxiFyreUI.Forms;
+using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -15,7 +18,51 @@ namespace ProxiFyre.Tests
             Assert.That(ProxyRuleEditorForm.CatchAllOrderingWarning(true, true, false, false), Is.Null);
             Assert.That(ProxyRuleEditorForm.CatchAllOrderingWarning(true, true, true, false), Is.Null);
             Assert.That(ProxyRuleEditorForm.CatchAllOrderingWarning(true, true, true, true),
-                Does.Contain("shadow all later enabled rules"));
+                Does.Contain("shadows every rule after it"));
+        }
+
+        [Test]
+        public void TheEditorSaysWhatTheValidatorSaysAboutACatchAllThatIsNotLast()
+        {
+            foreach (var inheritance in new[] { false, true })
+            {
+                Assert.That(ProxyRuleEditorForm.CatchAllOrderingWarning(true, true, true, true, inheritance),
+                    Is.EqualTo("Warning: " + ConfigurationValidator.CatchAllNotLastMessage(inheritance)));
+            }
+
+            // With includeChildren in use the catch-all is applied after every other rule.
+            var withInheritance = ProxyRuleEditorForm.CatchAllOrderingWarning(true, true, true, true, true);
+            Assert.That(withInheritance, Does.Contain("applied after every other rule"));
+            Assert.That(withInheritance, Does.Not.Contain("will shadow all later enabled rules"));
+
+            // The same message the validator reports for the configuration.
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Proxies[0].IncludeChildren = true;
+            var catchAll = TestModels.ValidRule();
+            catchAll.AppNames = new List<string> { string.Empty };
+            configuration.Proxies.Insert(0, catchAll);
+            var issue = new ConfigurationValidator().Validate(configuration).Issues
+                .First(i => i.Code == "CATCH_ALL_NOT_LAST");
+            Assert.That(withInheritance, Is.EqualTo("Warning: " + issue.Message));
+        }
+
+        [Test]
+        public void ADuplicatedRuleDoesNotKeepFlagsIgnoredWhenTheOriginalWasLoaded()
+        {
+            var rule = TestModels.ValidRule();
+            rule.Id = "keep";
+            rule.IgnoredEnabledFlag = "[true]";
+            rule.IgnoredIncludeChildrenFlag = "\"yes\"";
+            rule.IncludeChildren = true;
+
+            var copy = MainForm.CreateRuleCopy(rule);
+
+            Assert.That(copy.Id, Is.Null);
+            Assert.That(copy.IgnoredEnabledFlag, Is.Null);
+            Assert.That(copy.IgnoredIncludeChildrenFlag, Is.Null);
+            Assert.That(copy.IncludeChildren, Is.True, "the effective value is copied");
+            Assert.That(rule.IgnoredIncludeChildrenFlag, Is.EqualTo("\"yes\""), "the original is untouched");
         }
 
         [Test]

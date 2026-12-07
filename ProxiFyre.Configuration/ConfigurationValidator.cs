@@ -332,6 +332,16 @@ namespace ProxiFyre.Configuration
             StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
+        /// Shells and terminal hosts: the programs an includeChildren application starts its helpers
+        /// through. Excluding one of these cuts those helpers off (INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN).
+        /// System processes such as svchost or lsass are not here: a user's application never starts them,
+        /// so excluding them cannot break a chain.
+        /// </summary>
+        private static readonly HashSet<string> ChainShellAndLauncherNames = new HashSet<string>(
+            new[] { "cmd", "powershell", "pwsh", "wt", "windowsterminal", "openconsole", "conhost", "bash", "wsl" },
+            StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
         /// The "includeChildren" flag: an ignored value, a flag without effect, and roots whose
         /// descendants are most of the session.
         /// </summary>
@@ -397,11 +407,25 @@ namespace ProxiFyre.Configuration
         /// Whether the engine applies child-process inheritance: an enabled rule has
         /// includeChildren and at least one non-blank appNames entry.
         /// </summary>
-        private static bool UsesInheritance(IList<ProxyRule> rules)
+        public static bool UsesInheritance(IEnumerable<ProxyRule> rules)
         {
             return rules != null &&
                    rules.Any(rule => rule != null && rule.IncludeChildren && IsEnabled(rule) &&
                                      (rule.AppNames ?? new List<string>()).Any(entry => !string.IsNullOrWhiteSpace(entry)));
+        }
+
+        /// <summary>
+        /// The CATCH_ALL_NOT_LAST message, shared with the rule editor so both say the same.
+        /// While a rule uses includeChildren the engine applies the catch-all after every other
+        /// rule; without child-process tracking (it needs administrator rights) the first match wins.
+        /// </summary>
+        public static string CatchAllNotLastMessage(bool inheritanceActive)
+        {
+            return inheritanceActive
+                ? "This catch-all rule is not last. While a rule uses includeChildren it is applied after every " +
+                  "other rule, but if child-process tracking is unavailable at runtime (it needs administrator " +
+                  "rights) it shadows every rule after it because the first matching proxy wins. Move it last."
+                : "This catch-all rule shadows every rule after it because the first matching proxy wins. Move it last.";
         }
 
         /// <summary>
@@ -410,7 +434,8 @@ namespace ProxiFyre.Configuration
         /// nothing further up is inherited. Excluding a shell or launcher that includeChildren
         /// applications start their helpers through (cmd, powershell, ...) therefore cuts those
         /// helpers off from the application's proxy. Only file-name entries are checked, against the
-        /// names in BroadIncludeChildrenRoots, because the path of an ancestor is not known here.
+        /// names in ChainShellAndLauncherNames (shells and terminal hosts; system processes are not
+        /// started by applications), because the path of an ancestor is not known here.
         /// </summary>
         private static void ValidateIncludeChildrenExclusions(IList<ProxyRule> rules, IList<string> excludes,
             ICollection<ValidationIssue> issues)
@@ -427,7 +452,7 @@ namespace ProxiFyre.Configuration
                 if (entry.IndexOfAny(new[] { '\\', '/', '*', '?' }) >= 0)
                     continue;
 
-                var shell = BroadIncludeChildrenRoots
+                var shell = ChainShellAndLauncherNames
                     .Where(root => (root + ".exe").IndexOf(entry, StringComparison.OrdinalIgnoreCase) >= 0)
                     .OrderBy(root => root, StringComparer.OrdinalIgnoreCase)
                     .FirstOrDefault();
@@ -957,11 +982,7 @@ namespace ProxiFyre.Configuration
             // applies the catch-all after every direct and inherited match, wherever it is; it
             // returns to its position when process tracking is unavailable at runtime.
             var inheritanceActive = UsesInheritance(rules);
-            var catchAllNotLastMessage = inheritanceActive
-                ? "This catch-all rule is not last. While a rule uses includeChildren it is applied after every " +
-                  "other rule, but if child-process tracking is unavailable at runtime (it needs administrator " +
-                  "rights) it shadows every rule after it because the first matching proxy wins. Move it last."
-                : "This catch-all rule shadows every rule after it because the first matching proxy wins. Move it last.";
+            var catchAllNotLastMessage = CatchAllNotLastMessage(inheritanceActive);
 
             var catchAllRules = new List<int>();
             for (var position = 0; position < enabledIndexes.Count; position++)

@@ -18,6 +18,7 @@ namespace ProxiFyreUI.Forms
         private readonly bool _hasLaterRules;
         private readonly bool _hasEnabledLaterRules;
         private readonly bool _isDnsProxy;
+        private readonly bool _otherRulesUseInheritance;
         private bool _initializing;
         private bool _enabledChangedByUser;
         private bool _includeChildrenChangedByUser;
@@ -30,11 +31,14 @@ namespace ProxiFyreUI.Forms
         /// must agree with <see cref="ConfigurationValidator"/>.</param>
         /// <param name="isDnsProxy">DNS is in Proxy mode and routes through this rule, so the
         /// rule must stay enabled (the validator's DNS_PROXY_DISABLED).</param>
+        /// <param name="otherRulesUseInheritance">An enabled rule other than this one uses
+        /// includeChildren, so the engine applies a catch-all after every other rule.</param>
         public ProxyRuleEditorForm(ProxyRule rule, int ruleIndex, IEnumerable<ProxyRule> laterRules,
-            bool isDnsProxy)
+            bool isDnsProxy, bool otherRulesUseInheritance = false)
         {
             _ruleIndex = Math.Max(0, ruleIndex);
             _isDnsProxy = isDnsProxy;
+            _otherRulesUseInheritance = otherRulesUseInheritance;
             var later = (laterRules ?? Enumerable.Empty<ProxyRule>()).ToList();
             _hasLaterRules = later.Count > 0;
             _hasEnabledLaterRules = later.Any(laterRule => laterRule != null && laterRule.Enabled);
@@ -263,8 +267,12 @@ namespace ProxiFyreUI.Forms
                 blocking = true;
             }
 
+            var usesInheritance = _otherRulesUseInheritance ||
+                (enabledCheckBox.Checked && includeChildrenCheckBox.Checked &&
+                 applicationsListBox.Items.Count > 0);
             var catchAllOrderingWarning = CatchAllOrderingWarning(
-                enabledCheckBox.Checked, catchAllCheckBox.Checked, _hasLaterRules, _hasEnabledLaterRules);
+                enabledCheckBox.Checked, catchAllCheckBox.Checked, _hasLaterRules, _hasEnabledLaterRules,
+                usesInheritance);
             if (catchAllOrderingWarning != null)
                 warnings.Add(catchAllOrderingWarning);
             if (catchAllCheckBox.Checked && applicationsListBox.Items.Count > 0)
@@ -391,14 +399,16 @@ namespace ProxiFyreUI.Forms
         /// configuration were run by ProxiFyre 2.7.0 or earlier, which ignore "enabled".
         /// </summary>
         internal static string CatchAllOrderingWarning(bool enabled, bool catchAll, bool hasLaterRules,
-            bool hasEnabledLaterRules)
+            bool hasEnabledLaterRules, bool usesInheritance = false)
         {
             if (!catchAll || !hasLaterRules)
                 return null;
             if (enabled)
             {
+                // The validator's wording, so the editor and the validator never disagree: with
+                // includeChildren in use the engine applies the catch-all last.
                 return hasEnabledLaterRules
-                    ? "Warning: This catch-all rule is not last and will shadow all later enabled rules."
+                    ? "Warning: " + ConfigurationValidator.CatchAllNotLastMessage(usesInheritance)
                     : null;
             }
             return "Warning: " + DisabledCatchAllNotLastMessage;

@@ -678,8 +678,10 @@ namespace ProxiFyreUI.Forms
             // The editor does not change the rule's id, so whether DNS uses the rule is fixed
             // while it is open.
             var isDnsProxy = DnsProxyRuleIndex(configuration) == index;
+            var otherRulesUseInheritance = ConfigurationValidator.UsesInheritance(
+                configuration.Proxies.Where((rule, position) => position != index));
             using (var editor = new ProxyRuleEditorForm(configuration.Proxies[index], index,
-                configuration.Proxies.Skip(index + 1), isDnsProxy))
+                configuration.Proxies.Skip(index + 1), isDnsProxy, otherRulesUseInheritance))
             {
                 editor.Text = "Edit proxy rule";
                 if (ShowConfigurationDialog(editor) != DialogResult.OK)
@@ -703,15 +705,24 @@ namespace ProxiFyreUI.Forms
             var index = SelectedRuleIndex;
             if (index < 0 || _workspace.Configuration?.Proxies == null)
                 return;
-            var clone = new ConfigurationSerializer().CloneRule(
-                _workspace.Configuration.Proxies[index]);
-            // Proxy ids are unique; the copy is a different proxy rule that DNS does not reference.
-            clone.Id = null;
-            // The copy was not read from the file, so an enabled flag ignored there is not its own.
-            clone.IgnoredEnabledFlag = null;
+            var clone = CreateRuleCopy(_workspace.Configuration.Proxies[index]);
             _workspace.Configuration.Proxies.Insert(index + 1, clone);
             MarkConfigurationChanged();
             RefreshRoutingGrid(index + 1);
+        }
+
+        /// <summary>
+        /// A copy of a rule for "Duplicate": a different proxy rule that DNS does not reference, and
+        /// not read from the file, so flags ignored when the original was loaded are not its own.
+        /// </summary>
+        internal static ProxyRule CreateRuleCopy(ProxyRule rule)
+        {
+            var clone = new ConfigurationSerializer().CloneRule(rule);
+            // Proxy ids are unique.
+            clone.Id = null;
+            clone.IgnoredEnabledFlag = null;
+            clone.IgnoredIncludeChildrenFlag = null;
+            return clone;
         }
 
         private void RemoveRuleButton_Click(object sender, EventArgs e)

@@ -293,6 +293,21 @@ namespace ProxiFyre.Tests
             Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN"), Is.Empty);
         }
 
+        [TestCase("svchost")]
+        [TestCase("lsass.exe")]
+        [TestCase("services")]
+        [TestCase("wininit")]
+        [TestCase("explorer")]
+        public void ExcludingASystemProcessDoesNotBreakAChainAndIsNotWarned(string exclusion)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Proxies[0].IncludeChildren = true;
+            configuration.Excludes = new List<string> { exclusion };
+
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN"), Is.Empty);
+        }
+
         [Test]
         public void ExcludingAShellIsNotWarnedWithoutAnActiveIncludeChildrenRule()
         {
