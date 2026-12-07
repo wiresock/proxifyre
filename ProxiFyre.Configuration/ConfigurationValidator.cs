@@ -394,14 +394,6 @@ namespace ProxiFyre.Configuration
         }
 
         /// <summary>
-        /// An exclusion also ends child-process inheritance: the engine walks a process's ancestors
-        /// from the nearest one, and an ancestor that matches an exclusion stops the walk, so
-        /// nothing further up is inherited. Excluding a shell or launcher that includeChildren
-        /// applications start their helpers through (cmd, powershell, ...) therefore cuts those
-        /// helpers off from the application's proxy. Only file-name entries are checked, against the
-        /// names in BroadIncludeChildrenRoots, because the path of an ancestor is not known here.
-        /// </summary>
-        /// <summary>
         /// Whether the engine applies child-process inheritance: an enabled rule has
         /// includeChildren and at least one non-blank appNames entry.
         /// </summary>
@@ -412,6 +404,14 @@ namespace ProxiFyre.Configuration
                                      (rule.AppNames ?? new List<string>()).Any(entry => !string.IsNullOrWhiteSpace(entry)));
         }
 
+        /// <summary>
+        /// An exclusion also ends child-process inheritance: the engine walks a process's ancestors
+        /// from the nearest one, and an ancestor that matches an exclusion stops the walk, so
+        /// nothing further up is inherited. Excluding a shell or launcher that includeChildren
+        /// applications start their helpers through (cmd, powershell, ...) therefore cuts those
+        /// helpers off from the application's proxy. Only file-name entries are checked, against the
+        /// names in BroadIncludeChildrenRoots, because the path of an ancestor is not known here.
+        /// </summary>
         private static void ValidateIncludeChildrenExclusions(IList<ProxyRule> rules, IList<string> excludes,
             ICollection<ValidationIssue> issues)
         {
