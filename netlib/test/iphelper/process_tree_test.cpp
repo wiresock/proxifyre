@@ -1,8 +1,8 @@
 // Process tree for child-process inheritance (process_tree.h).
 //
 // The tree is keyed by (PID, creation time) so that PID reuse cannot attach a child to an
-// unrelated process, keeps exited processes as tombstones for a bounded time so late children
-// still resolve their ancestry, and is bounded in size. These tests drive it with scripted
+// unrelated process, keeps exited processes as tombstones so late children still resolve their
+// ancestry (beyond the TTL for as long as a descendant references them), and is bounded in size. These tests drive it with scripted
 // starts and exits; process_tree_tracker.h feeds the same calls from ETW, a snapshot, and
 // synchronous queries on Windows.
 //
@@ -14,6 +14,8 @@
 
 #include <chrono>
 #include <cstdint>
+#include <optional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -101,15 +103,266 @@ TEST(ProcessTreeTest, DeadIntermediatesStillLinkTheChainWhileTheirTombstonesLast
     tree.record_start(proc(600, 60, 500, L"GIT.EXE"), t0 + 2s);
     EXPECT_EQ(pids(tree.ancestors_of(600)), (std::vector<std::uint32_t>{ 500, 400, 300, 200, 100, 4 }));
 
-    // Once the tombstones expire, the chain is broken at the dead wrapper (fail-direct).
-    tree.expire(t0 + 1s + tree.configured_limits().tombstone_ttl - 1ms);
+    // The TTL passes, but node and git are still running: the wrappers stay, so the running
+    // descendants keep their whole ancestry.
+    const auto ttl = tree.configured_limits().tombstone_ttl;
+    tree.expire(t0 + 1s + ttl);
     EXPECT_EQ(tree.stats().tombstones, 2u);
-    tree.expire(t0 + 1s + tree.configured_limits().tombstone_ttl);
+    EXPECT_EQ(tree.stats().kept_tombstones, 2u);
+    EXPECT_EQ(pids(tree.ancestors_of(600)), (std::vector<std::uint32_t>{ 500, 400, 300, 200, 100, 4 }));
+    tree.expire(t0 + 1s + 50 * ttl);
+    EXPECT_EQ(pids(tree.ancestors_of(500)), (std::vector<std::uint32_t>{ 400, 300, 200, 100, 4 }));
+
+    // Once the descendants exit, the chain drains: each level is released one check after the
+    // level below it is gone.
+    const auto end = t0 + 1s + 51 * ttl;
+    tree.record_exit(600, 60, 70, end);
+    tree.record_exit(500, 50, 71, end);
+    EXPECT_EQ(tree.stats().tombstones, 4u);
+    for (int round = 1; round <= 4 && tree.stats().tombstones != 0; ++round)
+        tree.expire(end + round * ttl);
     EXPECT_EQ(tree.stats().tombstones, 0u);
-    ancestry = tree.ancestors_of(600);
-    EXPECT_EQ(pids(ancestry), (std::vector<std::uint32_t>{ 500 }));
-    EXPECT_EQ(ancestry.stop, ancestry_stop::parent_unknown);
-    EXPECT_EQ(ancestry.missing_parent_pid, 400u);
+    EXPECT_FALSE(tree.contains(400, 40));
+    EXPECT_FALSE(tree.contains(300, 30));
+    EXPECT_TRUE(tree.contains(200, 20)) << "live processes are never expired";
+}
+
+TEST(ProcessTreeTest, ALiveDescendantKeepsItsAncestryAfterTheTtl)
+{
+    // The review's case: CODEX (alive) -> UPDATE (exited at once) -> NODE (alive), 11 minutes
+    // later.
+    process_tree tree;
+    const auto t = process_tree::clock::time_point{};
+    tree.record_start(proc(100, 1000, 1, L"CODEX.EXE"), t);
+    tree.record_start(proc(200, 2000, 100, L"UPDATE.EXE"), t);
+    tree.record_start(proc(300, 3000, 200, L"NODE.EXE"), t);
+    tree.record_exit(200, 2000, 3500, t);
+    ASSERT_EQ(pids(tree.ancestors_of(300)), (std::vector<std::uint32_t>{ 200, 100 }));
+
+    tree.expire(t + 11min);
+    const auto after = tree.ancestors_of(300);
+    EXPECT_EQ(pids(after), (std::vector<std::uint32_t>{ 200, 100 }));
+    EXPECT_EQ(after.stop, ancestry_stop::parent_unknown) << "PID 1 is not in the tree";
+    EXPECT_TRUE(after.ancestors[0].exited);
+}
+
+TEST(ProcessTreeTest, AnExitedRootStillPassesItsLineageOn)
+{
+    // The matched application exits (a launcher); its running child keeps the link to it.
+    process_tree tree;
+    tree.record_start(proc(100, 10, 0, L"LAUNCHER.EXE"), t0);
+    tree.record_start(proc(200, 20, 100, L"APP.EXE"), t0);
+    tree.record_start(proc(300, 30, 200, L"HELPER.EXE"), t0);
+    tree.record_exit(100, 10, 25, t0);
+    tree.expire(t0 + 24h);
+    EXPECT_EQ(pids(tree.ancestors_of(300)), (std::vector<std::uint32_t>{ 200, 100 }));
+    EXPECT_TRUE(tree.contains(100, 10));
+
+    // A tombstone with only an unrelated later holder of its parent ID is not kept for it.
+    tree.record_start(proc(400, 40, 0, L"OTHER.EXE"), t0);
+    tree.record_exit(400, 40, 45, t0);
+    tree.record_start(proc(500, 50, 400, L"LATE.EXE"), t0); // created after 400 exited: not its child
+    tree.expire(t0 + 24h + 1s);
+    EXPECT_FALSE(tree.contains(400, 40));
+}
+
+TEST(ProcessTreeTest, LiveProcessesKeepTheirWholeAncestryUnderExpiryAndPidReuse)
+{
+    // Random starts and exits with reused PIDs, and an expiry after every step with a TTL of
+    // 3 steps: every running process must still resolve the ancestry its history gives it.
+    struct history_entry
+    {
+        std::uint32_t pid;
+        std::uint64_t create;
+        std::optional<std::uint64_t> exit;
+        std::uint32_t parent;
+    };
+    std::mt19937 rng(4242);
+    for (int round = 0; round < 40; ++round)
+    {
+        process_tree::limits limits;
+        limits.tombstone_ttl = 3s;
+        process_tree tree(limits);
+        std::vector<history_entry> history;
+        std::uint64_t clock = 1000;
+        auto now = process_tree::clock::time_point{};
+        const auto alive = [&](const std::uint32_t pid)
+        {
+            for (const auto& h : history)
+                if (h.pid == pid && !h.exit)
+                    return true;
+            return false;
+        };
+        history.push_back({ 10, clock++, std::nullopt, 0 });
+        tree.record_start(proc(10, history.back().create, 0, L"ROOT.EXE"), now);
+        for (int step = 0; step < 300; ++step)
+        {
+            std::vector<std::size_t> live;
+            for (std::size_t i = 0; i < history.size(); ++i)
+                if (!history[i].exit)
+                    live.push_back(i);
+            if (rng() % 10 < 5 && !live.empty())
+            {
+                const auto parent = history[live[rng() % live.size()]].pid;
+                const std::uint32_t pid = 20 + (rng() % 16) * 4;
+                if (!alive(pid))
+                {
+                    history.push_back({ pid, clock++, std::nullopt, parent });
+                    tree.record_start(proc(pid, history.back().create, parent, L"P.EXE"), now);
+                }
+            }
+            else if (live.size() > 1)
+            {
+                auto& h = history[live[1 + rng() % (live.size() - 1)]];
+                h.exit = clock++;
+                tree.record_exit(h.pid, h.create, *h.exit, now);
+            }
+            now += 1s;
+            tree.expire(now);
+
+            for (const auto& h : history)
+            {
+                if (h.exit)
+                    continue;
+                std::vector<std::uint32_t> expected;
+                const history_entry* current = &h;
+                while (current->parent != 0)
+                {
+                    const history_entry* parent = nullptr;
+                    for (const auto& c : history)
+                        if (c.pid == current->parent && c.create <= current->create &&
+                            (!c.exit || *c.exit >= current->create))
+                            parent = &c;
+                    if (parent == nullptr)
+                        break;
+                    expected.push_back(parent->pid);
+                    current = parent;
+                }
+                ASSERT_EQ(pids(tree.ancestors_of(h.pid, h.create)), expected)
+                    << "round " << round << " step " << step << " pid " << h.pid;
+            }
+        }
+        // Once everything but the root has exited, the tree drains back to the root.
+        for (auto& h : history)
+            if (!h.exit && h.pid != 10)
+            {
+                h.exit = clock++;
+                tree.record_exit(h.pid, h.create, *h.exit, now);
+            }
+        for (int i = 0; i < 64 && tree.size() > 1; ++i)
+        {
+            now += 3s;
+            tree.expire(now);
+        }
+        EXPECT_EQ(tree.size(), 1u) << "round " << round;
+    }
+}
+
+TEST(ProcessTreeTest, ATombstoneReferencedOnlyByAnExitedChildIsReleasedAfterIt)
+{
+    process_tree tree;
+    tree.record_start(proc(100, 10, 0, L"A.EXE"), t0);
+    tree.record_start(proc(200, 20, 100, L"B.EXE"), t0);
+    tree.record_exit(100, 10, 30, t0);
+    tree.record_exit(200, 20, 30, t0);
+    const auto ttl = tree.configured_limits().tombstone_ttl;
+    tree.expire(t0 + ttl);
+    EXPECT_FALSE(tree.contains(200, 20));
+    EXPECT_TRUE(tree.contains(100, 10)) << "still referenced when it was checked";
+    tree.expire(t0 + 2 * ttl);
+    EXPECT_FALSE(tree.contains(100, 10));
+    EXPECT_EQ(tree.size(), 0u);
+}
+
+TEST(ProcessTreeTest, EvictionPrefersTombstonesNoDescendantNeeds)
+{
+    process_tree::limits limits;
+    limits.max_nodes = 4;
+    process_tree tree(limits);
+    tree.record_start(proc(100, 10, 0, L"ROOT.EXE"), t0);
+    tree.record_start(proc(200, 20, 100, L"LAUNCHER.EXE"), t0);
+    tree.record_start(proc(300, 30, 200, L"APP.EXE"), t0);
+    tree.record_start(proc(400, 40, 0, L"LONE.EXE"), t0);
+    tree.record_exit(200, 20, 35, t0);        // oldest tombstone, referenced by APP
+    tree.record_exit(400, 40, 45, t0 + 1s);   // unreferenced
+
+    tree.record_start(proc(500, 50, 0, L"NEW.EXE"), t0 + 2s);
+    EXPECT_TRUE(tree.contains(200, 20)) << "the referenced tombstone stays";
+    EXPECT_FALSE(tree.contains(400, 40));
+    EXPECT_EQ(tree.stats().evicted_tombstones, 1u);
+    EXPECT_EQ(tree.stats().evicted_referenced_tombstones, 0u);
+
+    // Only a referenced tombstone is left: the memory bound wins, and it is counted.
+    tree.record_start(proc(600, 60, 0, L"NEWER.EXE"), t0 + 3s);
+    EXPECT_FALSE(tree.contains(200, 20));
+    EXPECT_EQ(tree.stats().evicted_tombstones, 2u);
+    EXPECT_EQ(tree.stats().evicted_referenced_tombstones, 1u);
+    EXPECT_EQ(tree.size(), 4u);
+    EXPECT_EQ(tree.ancestors_of(300).stop, ancestry_stop::parent_unknown);
+}
+
+TEST(ProcessTreeTest, ProcessesMissingFromASnapshotAreMarkedExited)
+{
+    process_tree tree;
+    tree.record_start(proc(100, 10, 0, L"A.EXE"), t0);
+    tree.record_start(proc(200, 20, 100, L"B.EXE"), t0);
+    tree.record_start(proc(300, 30, 100, L"C.EXE"), t0 + 5s); // recorded after the snapshot was taken
+
+    // The snapshot (taken at t0 + 1s) lists 100 only: 200's exit was lost; 300 started later.
+    const auto marked = tree.mark_absent_exited({ 100 }, t0 + 1s, t0 + 6s);
+    EXPECT_EQ(marked, 1u);
+    EXPECT_FALSE(tree.is_live(200, 20));
+    EXPECT_TRUE(tree.contains(200, 20)) << "kept as a tombstone with an unknown exit time";
+    EXPECT_TRUE(tree.is_live(300, 30));
+    EXPECT_TRUE(tree.is_live(100, 10));
+    EXPECT_EQ(tree.stats().absent_exits, 1u);
+    EXPECT_EQ(tree.newest_state(200), process_tree::pid_state::exited);
+
+    tree.expire(t0 + 6s + tree.configured_limits().tombstone_ttl);
+    EXPECT_FALSE(tree.contains(200, 20));
+}
+
+TEST(ProcessTreeTest, AKnownCreationTimeReplacesGenerationsWithoutOne)
+{
+    process_tree tree;
+    // The snapshot could not open 200 (creation time 0) ...
+    tree.record_start(proc(200, 0, 100, L"B.EXE"), t0);
+    tree.record_start(proc(300, 0, 0, L"C.EXE"), t0);
+    tree.record_exit(300, 0, 0, t0);
+    EXPECT_EQ(tree.size(), 2u);
+
+    // ... and a later event or query reports it with its creation time.
+    tree.record_start(proc(200, 20, 100, L"B.EXE"), t0 + 1s);
+    tree.record_start(proc(300, 30, 0, L"C.EXE"), t0 + 1s);
+    EXPECT_EQ(tree.size(), 2u);
+    EXPECT_FALSE(tree.contains(200, 0));
+    EXPECT_FALSE(tree.contains(300, 0));
+    EXPECT_TRUE(tree.is_live(200, 20));
+    EXPECT_EQ(tree.stats().unknown_time_removed, 2u);
+    EXPECT_EQ(tree.stats().tombstones, 0u) << "the removed tombstone's entry is gone too";
+    tree.expire(t0 + 24h);
+    EXPECT_EQ(tree.size(), 2u);
+
+    // A later snapshot that still cannot open it adds no second entry.
+    tree.record_start(proc(200, 0, 100, L"B.EXE"), t0 + 2s);
+    EXPECT_EQ(tree.size(), 2u);
+    EXPECT_FALSE(tree.contains(200, 0));
+}
+
+TEST(ProcessTreeTest, NewestStateAndOwnerCreationTime)
+{
+    process_tree tree;
+    EXPECT_EQ(tree.newest_state(100), process_tree::pid_state::unknown);
+    tree.record_start(proc(100, 10, 0, L"A.EXE"), t0);
+    EXPECT_EQ(tree.newest_state(100), process_tree::pid_state::live);
+    EXPECT_EQ(tree.ancestors_of(100).owner_create_time, 10u);
+    tree.record_exit(100, 10, 15, t0);
+    EXPECT_EQ(tree.newest_state(100), process_tree::pid_state::exited);
+    tree.record_start(proc(100, 20, 0, L"B.EXE"), t0);
+    EXPECT_EQ(tree.newest_state(100), process_tree::pid_state::live);
+    EXPECT_EQ(tree.ancestors_of(100).owner_create_time, 20u);
+    EXPECT_EQ(tree.ancestors_of(100, 10).owner_create_time, 10u);
+    EXPECT_EQ(tree.ancestors_of(999).owner_create_time, 0u);
 }
 
 TEST(ProcessTreeTest, AReusedParentIdIsNotAcceptedAsTheParent)
@@ -320,6 +573,14 @@ TEST(ProcessTreeTest, NtImagePathsAreConvertedToWin32Paths)
     EXPECT_EQ(nt_path_to_win32(L"\\DEVICE\\HARDDISKVOLUME5\\A.EXE", devices), L"");
     EXPECT_EQ(nt_path_to_win32(L"\\DEVICE\\HARDDISKVOLUME3", devices), L"");
     EXPECT_EQ(nt_path_to_win32(L"\\DEVICE\\MUP\\SERVER\\SHARE\\A.EXE", devices), L"\\\\SERVER\\SHARE\\A.EXE");
+    // Mapped network drives: the redirector components are dropped and the UNC form is used.
+    EXPECT_EQ(nt_path_to_win32(L"\\DEVICE\\MUP\\;LANMANREDIRECTOR\\;Z:000000000001A2B3\\SERVER\\SHARE\\A.EXE", devices),
+        L"\\\\SERVER\\SHARE\\A.EXE");
+    EXPECT_EQ(nt_path_to_win32(L"\\DEVICE\\LANMANREDIRECTOR\\;Z:000000000001A2B3\\SERVER\\SHARE\\A.EXE", devices),
+        L"\\\\SERVER\\SHARE\\A.EXE");
+    EXPECT_EQ(nt_path_to_win32(L"\\DEVICE\\LANMANREDIRECTOR\\SERVER\\SHARE\\A.EXE", devices), L"\\\\SERVER\\SHARE\\A.EXE");
+    EXPECT_EQ(nt_path_to_win32(L"\\DEVICE\\MUP\\;LANMANREDIRECTOR", devices), L"");
+    EXPECT_EQ(nt_path_to_win32(L"\\DEVICE\\MUP\\;LANMANREDIRECTOR\\", devices), L"");
     EXPECT_EQ(nt_path_to_win32(L"\\??\\C:\\TOOLS\\A.EXE", devices), L"C:\\TOOLS\\A.EXE");
     EXPECT_EQ(nt_path_to_win32(L"\\??\\UNC\\SERVER\\SHARE\\A.EXE", devices), L"\\\\SERVER\\SHARE\\A.EXE");
     EXPECT_EQ(nt_path_to_win32(L"\\??\\GLOBALROOT\\X", devices), L"");

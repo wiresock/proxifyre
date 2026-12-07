@@ -22,10 +22,20 @@
 //   - A creation time of 0 means unknown; a node with an unknown creation time is never accepted
 //     as a parent, and a walk from one stops at once.
 //
-// Tombstones: an exited process stays in the tree for limits::tombstone_ttl so that its late
-// children (and their children) still resolve their ancestry. The tree is bounded by
-// limits::max_nodes; when it is full the oldest tombstone is evicted first, and a new process is
-// dropped only when every node is a live process.
+// Tombstones: an exited process stays in the tree for limits::tombstone_ttl so that late
+// children still resolve their ancestry. After that it is removed only when no node in the tree
+// (live, or a tombstone that is itself still kept) has it as its validated parent: a running
+// descendant therefore keeps its whole ancestry, at any depth and for as long as it runs, even
+// when the processes in between, or the matched application itself, exited long ago. A kept
+// tombstone is checked again every tombstone_ttl, so a chain drains once its last live
+// descendant has exited.
+//
+// Bounds: the tree holds at most limits::max_nodes nodes. When it is full, the oldest tombstone
+// that no node references is evicted first; only if every tombstone it looks at is referenced is
+// a referenced one evicted (counted as evicted_referenced_tombstones, because a descendant loses
+// part of its ancestry). A new process is dropped only when every node is a live process
+// (dropped_starts). Live nodes whose exit was never reported (lost ETW events) are reclaimed by
+// mark_absent_exited() from a periodic process snapshot.
 
 #include <algorithm>
 #include <chrono>
@@ -36,6 +46,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -78,6 +89,8 @@ namespace iphelper
     {
         std::vector<process_ancestor> ancestors;  ///< nearest first; the process itself is not included
         ancestry_stop stop{ ancestry_stop::owner_unknown };
+        /// The creation time of the process the walk started from (0 when it is not in the tree).
+        std::uint64_t owner_create_time{};
         /// For parent_unknown: the missing parent's PID and the creation time of its child (the
         /// last node reached), so a caller can look the parent up and validate it.
         std::uint32_t missing_parent_pid{};
@@ -96,7 +109,9 @@ namespace iphelper
      *        the Win32 form QueryFullProcessImageNameW returns, or returns an empty string.
      *
      *   - "\??\C:\X" becomes "C:\X" and "\??\UNC\SERVER\X" becomes "\\SERVER\X";
-     *   - "\DEVICE\MUP\SERVER\X" becomes "\\SERVER\X";
+     *   - "\DEVICE\MUP\SERVER\X" becomes "\\SERVER\X", also for a mapped network drive, whose
+     *     path has redirector components ("\DEVICE\MUP\;LANMANREDIRECTOR\;Z:...\SERVER\X" or
+     *     "\DEVICE\LANMANREDIRECTOR\;Z:...\SERVER\X"): the drive letter is not used;
      *   - a path below a mapped device becomes the drive followed by the rest of the path
      *     (the longest matching device wins);
      *   - a path already in Win32 form ("C:\X" or "\\SERVER\X") is returned unchanged.
@@ -107,6 +122,7 @@ namespace iphelper
         constexpr std::wstring_view dos_devices = L"\\??\\";
         constexpr std::wstring_view unc = L"UNC\\";
         constexpr std::wstring_view mup = L"\\DEVICE\\MUP\\";
+        constexpr std::wstring_view lanman = L"\\DEVICE\\LANMANREDIRECTOR\\";
 
         if (nt_path.size() >= 3 && nt_path[1] == L':' && nt_path[2] == L'\\')
             return std::wstring(nt_path);
@@ -123,8 +139,28 @@ namespace iphelper
             return {};
         }
 
-        if (nt_path.starts_with(mup) && nt_path.size() > mup.size())
-            return L"\\\\" + std::wstring(nt_path.substr(mup.size()));
+        // Network redirectors. A mapped drive's files are reported below a component that names
+        // the redirector and the drive's logon session, for example
+        // "\DEVICE\MUP\;LANMANREDIRECTOR\;Z:000000000001A2B3\SERVER\SHARE\X" or
+        // "\DEVICE\LANMANREDIRECTOR\;Z:000000000001A2B3\SERVER\SHARE\X". Drive letters are per
+        // logon session and are not visible to the service, so such a path becomes its UNC form
+        // "\\SERVER\SHARE\X", the form a path entry for a network program should use.
+        for (const std::wstring_view redirector : { mup, lanman })
+        {
+            if (!nt_path.starts_with(redirector))
+                continue;
+            auto rest = nt_path.substr(redirector.size());
+            while (!rest.empty() && rest.front() == L';')
+            {
+                const auto separator = rest.find(L'\\');
+                if (separator == std::wstring_view::npos)
+                    return {};
+                rest = rest.substr(separator + 1);
+            }
+            if (rest.empty())
+                return {};
+            return L"\\\\" + std::wstring(rest);
+        }
 
         const device_drive_mapping* best = nullptr;
         for (const auto& mapping : devices)
@@ -157,7 +193,8 @@ namespace iphelper
 
         struct limits
         {
-            /// How long an exited process is kept for the ancestry of its late descendants.
+            /// How long an exited process is kept at least; afterwards only while a node of the
+            /// tree has it as its parent.
             clock::duration tombstone_ttl{ std::chrono::minutes(10) };
             /// Upper bound of live processes and tombstones together.
             std::size_t max_nodes{ 65536 };
@@ -169,8 +206,15 @@ namespace iphelper
         {
             std::size_t nodes{};
             std::size_t tombstones{};
-            std::uint64_t evicted_tombstones{};  ///< tombstones removed early because the tree was full
-            std::uint64_t dropped_starts{};      ///< starts not recorded because the tree was full of live processes
+            /// Tombstones the last expire() kept past their TTL because a descendant references them.
+            std::size_t kept_tombstones{};
+            std::uint64_t evicted_tombstones{};             ///< tombstones removed early because the tree was full
+            std::uint64_t evicted_referenced_tombstones{};  ///< of those, tombstones a descendant still referenced
+            std::uint64_t dropped_starts{};                 ///< starts not recorded because the tree was full of live processes
+            std::uint64_t absent_exits{};                   ///< live nodes marked exited by mark_absent_exited()
+            std::uint64_t unknown_time_removed{};           ///< generations without a creation time replaced by a known one
+
+            friend bool operator==(const statistics&, const statistics&) = default;
         };
 
         process_tree() = default;
@@ -185,7 +229,9 @@ namespace iphelper
          * exited state (an exit may be reported before a snapshot that still listed the
          * process), and only fields it does not know yet are filled in. Older generations of the
          * PID that are still marked live have exited (their ID was reused), so they become
-         * tombstones.
+         * tombstones. A record with a known creation time also replaces the PID's generations
+         * without one (a snapshot entry whose process could not be opened): such a node can
+         * never be validated as anyone's parent, and the PID now has a known holder.
          */
         void record_start(const process_start_record& record, const clock::time_point now)
         {
@@ -193,14 +239,24 @@ namespace iphelper
             {
                 if (auto* existing = find_generation(it->second, record.create_time))
                 {
-                    if (existing->parent_pid == 0)
+                    if (existing->parent_pid == 0 && record.parent_pid != 0)
+                    {
                         existing->parent_pid = record.parent_pid;
+                        add_child_link(record.parent_pid, record.pid, record.create_time);
+                    }
                     if (existing->name.empty())
                         existing->name = record.name;
                     if (existing->path.empty())
                         existing->path = record.path;
                     return;
                 }
+
+                // A record without a creation time (a process the snapshot could not open) adds
+                // nothing when a live generation with a known creation time exists.
+                if (record.create_time == 0 &&
+                    std::any_of(it->second.begin(), it->second.end(),
+                        [](const node& n) { return !n.exited && n.create_time != 0; }))
+                    return;
 
                 if (record.create_time != 0)
                 {
@@ -209,13 +265,16 @@ namespace iphelper
                         if (!older.exited && older.create_time != 0 && older.create_time < record.create_time)
                             mark_exited(record.pid, older, 0, now);
                     }
+                    remove_unknown_time_generations(record.pid);
                 }
             }
 
             // Eviction may erase any PID's entry, so the generations are looked up afterwards.
-            if (node_count_ >= limits_.max_nodes && !evict_oldest_tombstone())
+            if (node_count_ >= limits_.max_nodes && !evict_one_tombstone())
             {
                 ++dropped_starts_;
+                if (const auto empty = by_pid_.find(record.pid); empty != by_pid_.end() && empty->second.empty())
+                    by_pid_.erase(empty);
                 return;
             }
 
@@ -224,11 +283,14 @@ namespace iphelper
             added.parent_pid = record.parent_pid;
             added.name = record.name;
             added.path = record.path;
+            added.recorded_at = now;
             auto& generations = by_pid_[record.pid];
             const auto position = std::upper_bound(generations.begin(), generations.end(), record.create_time,
                 [](const std::uint64_t time, const node& n) { return time < n.create_time; });
             generations.insert(position, std::move(added));
             ++node_count_;
+            if (record.parent_pid != 0)
+                add_child_link(record.parent_pid, record.pid, record.create_time);
         }
 
         /**
@@ -262,15 +324,58 @@ namespace iphelper
             mark_exited(pid, *target, exit_time, now);
         }
 
-        /// Removes the tombstones older than limits::tombstone_ttl.
+        /**
+         * @brief Removes the tombstones older than limits::tombstone_ttl that no node references
+         *        as its parent. Referenced ones are kept and checked again one TTL later.
+         */
         void expire(const clock::time_point now)
         {
+            std::vector<std::pair<std::uint32_t, std::uint64_t>> kept;
             while (!tombstones_.empty() && tombstones_.begin()->first + limits_.tombstone_ttl <= now)
             {
-                const auto [pid, create_time] = tombstones_.begin()->second;
+                const auto key = tombstones_.begin()->second;
                 tombstones_.erase(tombstones_.begin());
-                erase_node(pid, create_time);
+                if (is_referenced(key.first, key.second))
+                    kept.push_back(key);
+                else
+                    erase_node(key.first, key.second);
             }
+            for (const auto& key : kept)
+                tombstones_.emplace(now, key);
+            kept_tombstones_ = kept.size();
+        }
+
+        /**
+         * @brief Marks as exited every live node whose PID is missing from a process snapshot,
+         *        for exits whose ProcessStop event was lost.
+         *
+         * Only nodes recorded before @p snapshot_taken are considered, so a process that started
+         * after the snapshot was taken and is already recorded is not mistaken for an exited one.
+         * The exit time stays unknown (0), which keeps the node usable as the parent of children
+         * created before it exited.
+         *
+         * @param running The process IDs the snapshot listed.
+         * @return The number of nodes marked exited.
+         */
+        std::size_t mark_absent_exited(const std::unordered_set<std::uint32_t>& running,
+            const clock::time_point snapshot_taken, const clock::time_point now)
+        {
+            std::size_t marked = 0;
+            for (auto& [pid, generations] : by_pid_)
+            {
+                if (pid == 0 || pid == system_pid || running.contains(pid))
+                    continue;
+                for (auto& n : generations)
+                {
+                    if (!n.exited && n.recorded_at < snapshot_taken)
+                    {
+                        mark_exited(pid, n, 0, now);
+                        ++marked;
+                    }
+                }
+            }
+            absent_exits_ += marked;
+            return marked;
         }
 
         /// The creation time of the newest generation (live or exited) of @p pid, if any.
@@ -282,28 +387,47 @@ namespace iphelper
             return it->second.back().create_time;
         }
 
+        /// The state of the newest generation of a PID.
+        enum class pid_state : std::uint8_t
+        {
+            unknown,  ///< no generation
+            live,     ///< the newest generation has not exited
+            exited    ///< the newest generation has exited: a process using the ID now is a new one
+        };
+
+        [[nodiscard]] pid_state newest_state(const std::uint32_t pid) const
+        {
+            const auto it = by_pid_.find(pid);
+            if (it == by_pid_.end() || it->second.empty())
+                return pid_state::unknown;
+            return it->second.back().exited ? pid_state::exited : pid_state::live;
+        }
+
         /// Whether (pid, create_time) is in the tree.
         [[nodiscard]] bool contains(const std::uint32_t pid, const std::uint64_t create_time) const
         {
-            const auto it = by_pid_.find(pid);
-            if (it == by_pid_.end())
-                return false;
-            return std::any_of(it->second.begin(), it->second.end(),
-                [create_time](const node& n) { return n.create_time == create_time; });
+            return find_node(pid, create_time, false) != nullptr;
+        }
+
+        /// Whether (pid, create_time) is in the tree and has not exited.
+        [[nodiscard]] bool is_live(const std::uint32_t pid, const std::uint64_t create_time) const
+        {
+            const node* n = find_node(pid, create_time, false);
+            return n != nullptr && !n->exited;
         }
 
         /**
          * @brief The validated ancestors of a process, nearest first.
          *
          * @param create_time The process's creation time, or 0 for the newest generation of
-         *        @p pid (the router knows a socket owner by its PID only; the owner of a captured
-         *        connection is that PID's current or most recent process).
+         *        @p pid, whether it is live or exited (process_tree_tracker resolves a socket
+         *        owner's live generation first and passes its creation time).
          */
         [[nodiscard]] process_ancestry ancestors_of(const std::uint32_t pid, const std::uint64_t create_time = 0) const
         {
             process_ancestry result;
 
-            const node* current = find_node(pid, create_time);
+            const node* current = find_node(pid, create_time, create_time == 0);
             if (current == nullptr)
             {
                 result.stop = ancestry_stop::owner_unknown;
@@ -311,6 +435,7 @@ namespace iphelper
             }
 
             const std::uint64_t owner_create_time = current->create_time;
+            result.owner_create_time = owner_create_time;
             std::uint32_t current_pid = pid;
             for (;;)
             {
@@ -344,33 +469,15 @@ namespace iphelper
                     return result;
                 }
 
-                const node* parent = nullptr;
-                bool unvalidated = false;
-                bool newer = false;
-                const auto& generations = parent_it->second;
-                for (auto it = generations.rbegin(); it != generations.rend(); ++it)
-                {
-                    if (it->create_time == 0)
-                    {
-                        unvalidated = true;
-                        continue;
-                    }
-                    if (it->create_time <= current->create_time)
-                    {
-                        if (!(it->exited && it->exit_time != 0 && it->exit_time < current->create_time))
-                            parent = &*it;
-                        else
-                            newer = true; // exited before the child was created: not its parent
-                        break;
-                    }
-                    newer = true;
-                }
-                if (parent == nullptr)
+                const auto candidate = select_parent(parent_it->second, current->create_time);
+                if (candidate.parent == nullptr)
                 {
                     // Only generations without a creation time: the parent cannot be validated.
-                    result.stop = unvalidated && !newer ? ancestry_stop::unknown_time : ancestry_stop::pid_reuse;
+                    result.stop = candidate.unvalidated && !candidate.newer ? ancestry_stop::unknown_time
+                                                                            : ancestry_stop::pid_reuse;
                     return result;
                 }
+                const node* parent = candidate.parent;
 
                 const std::uint32_t parent_pid = current->parent_pid;
                 const bool seen = (parent_pid == pid && parent->create_time == owner_create_time) ||
@@ -391,7 +498,8 @@ namespace iphelper
 
         [[nodiscard]] statistics stats() const noexcept
         {
-            return { node_count_, tombstones_.size(), evicted_tombstones_, dropped_starts_ };
+            return { node_count_, tombstones_.size(), kept_tombstones_, evicted_tombstones_,
+                evicted_referenced_tombstones_, dropped_starts_, absent_exits_, unknown_time_removed_ };
         }
 
         [[nodiscard]] std::size_t size() const noexcept { return node_count_; }
@@ -399,12 +507,21 @@ namespace iphelper
         void clear() noexcept
         {
             by_pid_.clear();
+            children_.clear();
             tombstones_.clear();
             node_count_ = 0;
+            kept_tombstones_ = 0;
+            evicted_tombstones_ = 0;
+            evicted_referenced_tombstones_ = 0;
+            dropped_starts_ = 0;
+            absent_exits_ = 0;
+            unknown_time_removed_ = 0;
         }
 
     private:
         static constexpr std::uint32_t system_pid = 4;
+        /// How many of the oldest tombstones eviction inspects for one that no node references.
+        static constexpr std::size_t eviction_scan = 256;
 
         struct node
         {
@@ -415,7 +532,40 @@ namespace iphelper
             bool exited{};
             std::uint64_t exit_time{};
             clock::time_point exited_at{};
+            clock::time_point recorded_at{};
         };
+
+        struct parent_candidate
+        {
+            const node* parent{ nullptr };
+            bool unvalidated{ false };  ///< a generation without a creation time was skipped
+            bool newer{ false };        ///< a generation created after the child (or exited before it) was seen
+        };
+
+        /// The generation of a parent PID that is the parent of a child created at @p child_create_time:
+        /// the newest one created no later than the child that had not exited before it.
+        static parent_candidate select_parent(const std::vector<node>& generations, const std::uint64_t child_create_time)
+        {
+            parent_candidate candidate;
+            for (auto it = generations.rbegin(); it != generations.rend(); ++it)
+            {
+                if (it->create_time == 0)
+                {
+                    candidate.unvalidated = true;
+                    continue;
+                }
+                if (it->create_time <= child_create_time)
+                {
+                    if (!(it->exited && it->exit_time != 0 && it->exit_time < child_create_time))
+                        candidate.parent = &*it;
+                    else
+                        candidate.newer = true; // exited before the child was created: not its parent
+                    break;
+                }
+                candidate.newer = true;
+            }
+            return candidate;
+        }
 
         static node* find_generation(std::vector<node>& generations, const std::uint64_t create_time)
         {
@@ -427,12 +577,15 @@ namespace iphelper
             return nullptr;
         }
 
-        [[nodiscard]] const node* find_node(const std::uint32_t pid, const std::uint64_t create_time) const
+        /// @param newest_if_zero With create_time 0: the newest generation instead of one whose
+        ///        creation time is unknown.
+        [[nodiscard]] const node* find_node(const std::uint32_t pid, const std::uint64_t create_time,
+            const bool newest_if_zero = true) const
         {
             const auto it = by_pid_.find(pid);
             if (it == by_pid_.end() || it->second.empty())
                 return nullptr;
-            if (create_time == 0)
+            if (create_time == 0 && newest_if_zero)
                 return &it->second.back();
             for (const auto& n : it->second)
             {
@@ -465,15 +618,75 @@ namespace iphelper
             tombstones_.emplace(now, std::make_pair(pid, n.create_time));
         }
 
-        bool evict_oldest_tombstone()
+        /// Whether a node of the tree other than the tombstone itself has (pid, create_time) as its
+        /// validated parent.
+        [[nodiscard]] bool is_referenced(const std::uint32_t pid, const std::uint64_t create_time) const
+        {
+            if (create_time == 0)
+                return false; // never accepted as a parent
+            const auto generations = by_pid_.find(pid);
+            if (generations == by_pid_.end())
+                return false;
+            const auto [first, last] = children_.equal_range(pid);
+            for (auto it = first; it != last; ++it)
+            {
+                const auto [child_pid, child_create_time] = it->second;
+                if (child_create_time == 0 || (child_pid == pid && child_create_time == create_time))
+                    continue;
+                const node* child = find_node(child_pid, child_create_time, false);
+                if (child == nullptr || child->parent_pid != pid)
+                    continue;
+                const auto candidate = select_parent(generations->second, child_create_time);
+                if (candidate.parent != nullptr && candidate.parent->create_time == create_time)
+                    return true;
+            }
+            return false;
+        }
+
+        /// Evicts the oldest tombstone that no node references, or the oldest one at all.
+        bool evict_one_tombstone()
         {
             if (tombstones_.empty())
                 return false;
-            const auto [pid, create_time] = tombstones_.begin()->second;
-            tombstones_.erase(tombstones_.begin());
+            auto victim = tombstones_.begin();
+            std::size_t inspected = 0;
+            for (auto it = tombstones_.begin(); it != tombstones_.end() && inspected < eviction_scan; ++it, ++inspected)
+            {
+                if (!is_referenced(it->second.first, it->second.second))
+                {
+                    victim = it;
+                    break;
+                }
+                if (std::next(it) == tombstones_.end() || inspected + 1 == eviction_scan)
+                {
+                    ++evicted_referenced_tombstones_;
+                    victim = tombstones_.begin();
+                    break;
+                }
+            }
+            const auto [pid, create_time] = victim->second;
+            tombstones_.erase(victim);
             erase_node(pid, create_time);
             ++evicted_tombstones_;
             return true;
+        }
+
+        void add_child_link(const std::uint32_t parent_pid, const std::uint32_t pid, const std::uint64_t create_time)
+        {
+            children_.emplace(parent_pid, std::make_pair(pid, create_time));
+        }
+
+        void remove_child_link(const std::uint32_t parent_pid, const std::uint32_t pid, const std::uint64_t create_time)
+        {
+            const auto [first, last] = children_.equal_range(parent_pid);
+            for (auto it = first; it != last; ++it)
+            {
+                if (it->second.first == pid && it->second.second == create_time)
+                {
+                    children_.erase(it);
+                    return;
+                }
+            }
         }
 
         void erase_node(const std::uint32_t pid, const std::uint64_t create_time)
@@ -486,6 +699,8 @@ namespace iphelper
                 [create_time](const node& n) { return n.create_time == create_time && n.exited; });
             if (position != generations.end())
             {
+                if (position->parent_pid != 0)
+                    remove_child_link(position->parent_pid, pid, create_time);
                 generations.erase(position);
                 --node_count_;
             }
@@ -493,11 +708,52 @@ namespace iphelper
                 by_pid_.erase(it);
         }
 
+        /// Removes the generations of @p pid whose creation time is unknown, with their tombstone
+        /// entries and parent links.
+        void remove_unknown_time_generations(const std::uint32_t pid)
+        {
+            const auto it = by_pid_.find(pid);
+            if (it == by_pid_.end())
+                return;
+            auto& generations = it->second;
+            for (auto position = generations.begin(); position != generations.end();)
+            {
+                if (position->create_time != 0)
+                {
+                    ++position;
+                    continue;
+                }
+                if (position->parent_pid != 0)
+                    remove_child_link(position->parent_pid, pid, 0);
+                if (position->exited)
+                {
+                    for (auto entry = tombstones_.begin(); entry != tombstones_.end(); ++entry)
+                    {
+                        if (entry->second.first == pid && entry->second.second == 0)
+                        {
+                            tombstones_.erase(entry);
+                            break;
+                        }
+                    }
+                }
+                position = generations.erase(position);
+                --node_count_;
+                ++unknown_time_removed_;
+            }
+            // The caller inserts a generation right after, so an empty vector is kept.
+        }
+
         limits limits_{};
         std::unordered_map<std::uint32_t, std::vector<node>> by_pid_;
+        /// parent PID -> (PID, creation time) of each node recorded with that parent PID.
+        std::unordered_multimap<std::uint32_t, std::pair<std::uint32_t, std::uint64_t>> children_;
         std::multimap<clock::time_point, std::pair<std::uint32_t, std::uint64_t>> tombstones_;
         std::size_t node_count_{};
+        std::size_t kept_tombstones_{};
         std::uint64_t evicted_tombstones_{};
+        std::uint64_t evicted_referenced_tombstones_{};
         std::uint64_t dropped_starts_{};
+        std::uint64_t absent_exits_{};
+        std::uint64_t unknown_time_removed_{};
     };
 }
