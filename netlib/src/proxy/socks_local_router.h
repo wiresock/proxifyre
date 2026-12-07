@@ -2256,9 +2256,10 @@ namespace proxy
         owner_match_rules match_rules() const noexcept
         {
             return { proxy_to_names_, excluded_list_, bypass_unresolved_processes_, ::GetCurrentProcessId(),
-                inheritance_active_.load(std::memory_order_acquire) && process_tree_tracker_.running()
-                    ? &proxy_include_children_
-                    : nullptr };
+                // Not process_tree_tracker_.running(): after an unexpected session loss the tracker
+                // still answers from what it learned, so decisions do not flip and the catch-all
+                // keeps its place after the inheriting rules.
+                inheritance_active_.load(std::memory_order_acquire) ? &proxy_include_children_ : nullptr };
         }
 
         /**
@@ -2333,9 +2334,10 @@ namespace proxy
                 return select_proxy_port(rules, *process, target_of,
                     [this](const iphelper::network_process& owner, std::vector<inheritance_ancestor>& ancestors)
                     {
-                        const auto ancestry = process_tree_tracker_.ancestors_of(owner.id);
-                        ancestors.reserve(ancestry.ancestors.size());
-                        for (const auto& ancestor : ancestry.ancestors)
+                        // Memoized per (PID, creation time): no tree walk for a known process.
+                        const auto ancestry = process_tree_tracker_.owner_ancestry(owner.id);
+                        ancestors.reserve(ancestry->ancestors.size());
+                        for (const auto& ancestor : ancestry->ancestors)
                             ancestors.push_back({ ancestor.pid, ancestor.name, ancestor.path });
                     },
                     [this, &process](const rule_match& match, const inheritance_ancestor& ancestor)

@@ -21,15 +21,40 @@
 //      image path, and parent ID (NtQueryInformationProcess, ProcessBasicInformation) of the live
 //      process, for the process itself and for missing ancestors that are still alive.
 //
+//   4. A periodic reconcile (every reconcile_interval, and soon after ETW reports lost events):
+//      the same snapshot again, so that processes whose ProcessStart was lost are added and
+//      processes whose ProcessStop was lost are marked exited (process_tree::mark_absent_exited).
+//
+// Socket owners: owner_ancestry() resolves the owner's own generation first. A PID whose newest
+// generation in the tree is live is that process; when it is exited or unknown (the ID may have
+// been reused, or the start was not seen yet) the live process is queried, so a new holder of
+// a PID is never walked as the dead previous holder. The ancestry is then memoized per
+// (PID, creation time): every later connection of the same process gets the same answer
+// without walking the tree, and the answer does not change while the process lives. The memo is
+// bounded (memo_limit) and pruned of exited processes by housekeeping.
+//
+// Single instance: the session name is fixed, and a start stops a session of that name left
+// behind by a crashed engine. A second engine on the same system would stop the first one's
+// live session, so starting also takes the named mutex instance_mutex_name; when it already
+// exists another engine is tracking, and this one runs without inheritance (warning) and does
+// not touch the session. The kernel closes a crashed engine's handle, so a stale session is
+// still found and stopped. (Per-instance session names were not used: stale sessions would
+// then need enumeration and an owner-liveness check, and each leak would hold one of the
+// system's limited ETW sessions until reboot.)
+//
 // Failure handling: if the session cannot be started (no administrator rights, the system-wide
-// session limit, a Windows version that does not keep EVENT_TRACE_INDEPENDENT_SESSION_MODE), or
-// stops unexpectedly, the tracker is not running and the router routes every owner exactly as
-// without includeChildren. The reason is logged as a warning.
+// session limit, a Windows version that does not keep EVENT_TRACE_INDEPENDENT_SESSION_MODE,
+// another engine already tracking), the tracker is not running and the router routes every
+// owner exactly as without includeChildren. If the session stops unexpectedly later, the tree
+// stops learning; the router keeps using what was learned (memoized ancestries, exact
+// (PID, creation time) lookups, no further synchronous recording), so decisions already made
+// do not change. Each reason is logged as a warning.
 
 #include <evntrace.h>
 #include <evntcons.h>
 #include <tdh.h>
 #include <tlhelp32.h>
+#include <sddl.h>
 
 #include <atomic>
 #include <chrono>
@@ -39,10 +64,13 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "process_tree.h"
@@ -50,6 +78,7 @@
 #include "../tools/strings.h"
 
 #pragma comment(lib, "tdh.lib")
+#pragma comment(lib, "advapi32.lib")
 
 namespace iphelper
 {
@@ -60,6 +89,8 @@ namespace iphelper
     public:
         /// Fixed session name: a session left behind by a crashed engine is stopped at start.
         static constexpr const wchar_t* session_name = L"ProxiFyreProcessTree";
+        /// Held while tracking, so a second engine does not stop this one's session.
+        static constexpr const wchar_t* instance_mutex_name = L"Global\\ProxiFyreProcessTree";
 
         struct counters
         {
@@ -68,6 +99,8 @@ namespace iphelper
             std::uint64_t parse_failures{};
             std::uint64_t sync_queries{};
             std::uint64_t sync_failures{};
+            std::uint64_t reconciles{};
+            std::uint64_t memoized{};
             unsigned long events_lost{};
             unsigned long realtime_buffers_lost{};
         };
@@ -95,7 +128,8 @@ namespace iphelper
         process_tree_tracker(process_tree_tracker&&) = delete;
         process_tree_tracker& operator=(process_tree_tracker&&) = delete;
 
-        /// Whether the tree is being maintained; when false the router does not use inheritance.
+        /// Whether the session delivers events. It turns false when the session stops
+        /// unexpectedly; owner_ancestry() then answers from what was learned.
         [[nodiscard]] bool running() const noexcept { return running_.load(std::memory_order_acquire); }
 
         /**
@@ -106,7 +140,7 @@ namespace iphelper
          */
         bool start()
         {
-            if (running())
+            if (started_ && running())
                 return true;
             stop();
 
@@ -120,6 +154,14 @@ namespace iphelper
                 std::scoped_lock lock(negative_mutex_);
                 failed_queries_.clear();
             }
+            {
+                std::unique_lock lock(memo_mutex_);
+                memo_.clear();
+            }
+            logged_stats_ = {};
+
+            if (!acquire_instance_guard())
+                return false;
 
             // A session left behind by an engine that did not stop cleanly would make StartTrace
             // fail with ERROR_ALREADY_EXISTS; the name is fixed so it can be found and stopped.
@@ -132,25 +174,43 @@ namespace iphelper
             }
 
             if (!start_session())
+            {
+                release_instance_guard();
                 return false;
+            }
 
             if (!enable_provider())
             {
                 stop_session();
+                release_instance_guard();
                 return false;
             }
 
             refresh_device_map();
 
+            // Running from before the consumer starts: if ProcessTrace returns at once, the
+            // consumer thread's "stopped unexpectedly" store cannot be overwritten by this one.
+            running_.store(true, std::memory_order_release);
             if (!start_consumer())
             {
+                running_.store(false, std::memory_order_release);
                 stop_session();
+                release_instance_guard();
                 return false;
             }
 
             seed();
 
-            running_.store(true, std::memory_order_release);
+            if (!running())
+            {
+                // The session ended during the start (the consumer logged why).
+                stopping_.store(true);
+                cleanup_session();
+                release_instance_guard();
+                return false;
+            }
+
+            started_ = true;
             housekeeping_thread_ = std::thread(&process_tree_tracker::housekeeping_proc, this);
 
             std::size_t nodes;
@@ -169,6 +229,7 @@ namespace iphelper
         /// Stops tracking and logs the session's counters. Safe to call repeatedly.
         void stop()
         {
+            const bool was_started = std::exchange(started_, false);
             const bool was_running = running_.exchange(false, std::memory_order_acq_rel);
             stopping_.store(true);
             {
@@ -187,56 +248,81 @@ namespace iphelper
                 query_session_counters();
             const auto c = get_counters();
 
-            stop_session();
-            if (consumer_handle_ != invalid_processtrace_handle())
-            {
-                CloseTrace(consumer_handle_);
-                consumer_handle_ = invalid_processtrace_handle();
-            }
-            if (consumer_thread_.joinable())
-                consumer_thread_.join();
+            cleanup_session();
+            release_instance_guard();
 
-            if (was_running)
+            if (was_started)
             {
+                process_tree::statistics t;
+                {
+                    std::shared_lock lock(tree_mutex_);
+                    t = tree_.stats();
+                }
                 NETLIB_LOG(log_level::info,
                     "Process tree tracking stopped: {} process starts, {} stops, {} undecodable events, {} synchronous "
-                    "queries ({} failed), {} ETW events lost, {} real-time buffers lost",
-                    c.starts, c.stops, c.parse_failures, c.sync_queries, c.sync_failures, c.events_lost,
-                    c.realtime_buffers_lost);
+                    "queries ({} failed), {} reconciles, {} ancestries memoized, {} ETW events lost, {} real-time "
+                    "buffers lost; tree: {}",
+                    c.starts, c.stops, c.parse_failures, c.sync_queries, c.sync_failures, c.reconciles, c.memoized,
+                    c.events_lost, c.realtime_buffers_lost, stats_text(t));
             }
         }
 
         /**
-         * @brief The validated ancestors of the live (or most recent) process with ID @p pid.
+         * @brief The validated ancestors of the socket owner with process ID @p pid.
          *
-         * Missing nodes, the process itself or an ancestor that is still alive, are queried
-         * synchronously and recorded before the walk is repeated, at most max_sync_queries times.
+         * The owner's generation is resolved first (see the file comment), then the ancestry of
+         * that (PID, creation time) is taken from the memo or walked. While the session runs,
+         * missing nodes (the owner, or an ancestor that is still alive) are queried synchronously
+         * and recorded before the walk is repeated, at most max_sync_queries times.
+         *
+         * An answer that ends at an unknown parent is memoized only once the owner is older than
+         * memo_settle_time, so a parent whose ProcessStart event was still in flight at the first
+         * connection is picked up by the next one. Every routing decision is cached per
+         * connection by the router, so an answer does not change for a connection either way.
+         *
+         * @return Never null. stop is owner_unknown when the owner could not be identified.
          */
-        [[nodiscard]] process_ancestry ancestors_of(const std::uint32_t pid)
+        [[nodiscard]] std::shared_ptr<const process_ancestry> owner_ancestry(const std::uint32_t pid)
         {
+            const bool live_session = running();
+            const std::uint64_t create_time = resolve_owner(pid, live_session);
+            if (create_time == 0)
+                return unknown_owner();
+
+            const memo_key key{ pid, create_time };
+            {
+                std::shared_lock lock(memo_mutex_);
+                if (const auto it = memo_.find(key); it != memo_.end())
+                    return it->second;
+            }
+
             process_ancestry ancestry;
             for (std::size_t attempt = 0;; ++attempt)
             {
                 {
                     std::shared_lock lock(tree_mutex_);
-                    ancestry = tree_.ancestors_of(pid);
+                    ancestry = tree_.ancestors_of(pid, create_time);
                 }
 
-                std::uint32_t missing = 0;
-                std::uint64_t child_create_time = 0;
-                if (ancestry.stop == ancestry_stop::owner_unknown)
-                    missing = pid;
-                else if (ancestry.stop == ancestry_stop::parent_unknown)
-                {
-                    missing = ancestry.missing_parent_pid;
-                    child_create_time = ancestry.missing_parent_child_create_time;
-                }
-
-                if (missing == 0 || attempt >= max_sync_queries || !running())
-                    return ancestry;
-                if (!query_and_record(missing, child_create_time))
-                    return ancestry;
+                if (ancestry.stop != ancestry_stop::parent_unknown || attempt >= max_sync_queries || !live_session)
+                    break;
+                const auto parent_time = query_and_record(ancestry.missing_parent_pid);
+                if (!parent_time || *parent_time > ancestry.missing_parent_child_create_time)
+                    break; // gone, or the ID now belongs to a process created after the child
             }
+
+            auto answer = std::make_shared<const process_ancestry>(std::move(ancestry));
+            if (answer->stop == ancestry_stop::owner_unknown ||
+                (answer->stop == ancestry_stop::parent_unknown && !settled(create_time)))
+                return answer;
+
+            std::unique_lock lock(memo_mutex_);
+            if (memo_.size() >= memo_limit)
+                return answer; // housekeeping prunes exited owners
+            const auto [it, inserted] = memo_.try_emplace(key, std::move(answer));
+            if (inserted)
+                memoized_.fetch_add(1, std::memory_order_relaxed);
+            return it->second;
         }
 
         [[nodiscard]] counters get_counters() const noexcept
@@ -247,6 +333,8 @@ namespace iphelper
             c.parse_failures = parse_failures_.load(std::memory_order_relaxed);
             c.sync_queries = sync_queries_.load(std::memory_order_relaxed);
             c.sync_failures = sync_failures_.load(std::memory_order_relaxed);
+            c.reconciles = reconciles_.load(std::memory_order_relaxed);
+            c.memoized = memoized_.load(std::memory_order_relaxed);
             c.events_lost = events_lost_.load(std::memory_order_relaxed);
             c.realtime_buffers_lost = realtime_buffers_lost_.load(std::memory_order_relaxed);
             return c;
@@ -267,6 +355,23 @@ namespace iphelper
         static constexpr std::chrono::seconds negative_cache_ttl{ 2 };
         static constexpr std::size_t negative_cache_limit = 4096;
         static constexpr std::chrono::seconds housekeeping_interval{ 30 };
+        static constexpr std::chrono::minutes reconcile_interval{ 5 };
+        static constexpr std::size_t memo_limit = 65536;
+        static constexpr std::uint64_t memo_settle_time = 5ull * 10'000'000; // 5 s in FILETIME ticks
+
+        struct memo_key
+        {
+            std::uint32_t pid;
+            std::uint64_t create_time;
+            friend bool operator==(const memo_key&, const memo_key&) = default;
+        };
+        struct memo_key_hash
+        {
+            std::size_t operator()(const memo_key& k) const noexcept
+            {
+                return std::hash<std::uint64_t>{}(k.create_time ^ (static_cast<std::uint64_t>(k.pid) << 40));
+            }
+        };
         static constexpr std::chrono::seconds device_map_refresh_interval{ 10 };
 
         struct properties_deleter
@@ -287,9 +392,102 @@ namespace iphelper
             return properties_ptr(raw);
         }
 
-        static TRACEHANDLE invalid_processtrace_handle() noexcept
+        /// OpenTrace's failure value. INVALID_PROCESSTRACE_HANDLE is
+        /// (TRACEHANDLE)INVALID_HANDLE_VALUE, all bits set; a 32-bit process on Windows Vista and
+        /// later can also get 0x00000000FFFFFFFF (the 32-bit INVALID_HANDLE_VALUE zero-extended),
+        /// so both are failures there.
+        static bool is_invalid_processtrace_handle(const TRACEHANDLE handle) noexcept
         {
-            return static_cast<TRACEHANDLE>(reinterpret_cast<ULONG_PTR>(INVALID_HANDLE_VALUE));
+            if (handle == static_cast<TRACEHANDLE>(~0ull))
+                return true;
+#ifndef _WIN64
+            if (handle == static_cast<TRACEHANDLE>(0x00000000FFFFFFFFull))
+                return true;
+#endif
+            return false;
+        }
+
+        static std::shared_ptr<const process_ancestry> unknown_owner()
+        {
+            static const auto unknown = std::make_shared<const process_ancestry>();
+            return unknown;
+        }
+
+        /// Whether a process created at @p create_time (FILETIME ticks) is older than memo_settle_time.
+        static bool settled(const std::uint64_t create_time) noexcept
+        {
+            FILETIME now{};
+            GetSystemTimeAsFileTime(&now);
+            const std::uint64_t ticks = filetime_ticks(now);
+            return ticks > create_time && ticks - create_time >= memo_settle_time;
+        }
+
+        static std::string stats_text(const process_tree::statistics& t)
+        {
+            return std::to_string(t.nodes) + " nodes, " + std::to_string(t.tombstones) + " exited (" +
+                std::to_string(t.kept_tombstones) + " kept for running descendants), " +
+                std::to_string(t.evicted_tombstones) + " exited evicted (" +
+                std::to_string(t.evicted_referenced_tombstones) + " still needed by a running descendant), " +
+                std::to_string(t.dropped_starts) + " starts dropped at the size limit, " +
+                std::to_string(t.absent_exits) + " lost exits found by a snapshot, " +
+                std::to_string(t.unknown_time_removed) + " entries without a creation time replaced";
+        }
+
+        bool acquire_instance_guard()
+        {
+            // SYSTEM and Administrators only, so an unprivileged process cannot take the name
+            // first and disable inheritance.
+            PSECURITY_DESCRIPTOR descriptor = nullptr;
+            SECURITY_ATTRIBUTES attributes{ sizeof(attributes), nullptr, FALSE };
+            if (ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;GA;;;SY)(A;;GA;;;BA)", SDDL_REVISION_1,
+                    &descriptor, nullptr))
+                attributes.lpSecurityDescriptor = descriptor;
+            const HANDLE mutex = CreateMutexW(&attributes, FALSE, instance_mutex_name);
+            const DWORD error = GetLastError();
+            if (descriptor != nullptr)
+                LocalFree(descriptor);
+
+            if (mutex == nullptr)
+            {
+                warn_disabled(error == ERROR_ACCESS_DENIED
+                    ? "another ProxiFyre engine is already tracking processes on this system (its guard " +
+                        tools::strings::to_string(instance_mutex_name) + " cannot be opened)"
+                    : "the single-instance guard " + tools::strings::to_string(instance_mutex_name) +
+                        " could not be created (" + status_text(error) + ")");
+                return false;
+            }
+            if (error == ERROR_ALREADY_EXISTS)
+            {
+                // Its existence is the signal (its ownership is not used, so no thread affinity).
+                CloseHandle(mutex);
+                warn_disabled("another ProxiFyre engine is already tracking processes on this system (" +
+                    tools::strings::to_string(instance_mutex_name) + " exists); its ETW session is left alone");
+                return false;
+            }
+            instance_guard_ = mutex;
+            return true;
+        }
+
+        void release_instance_guard() noexcept
+        {
+            if (instance_guard_ != nullptr)
+            {
+                CloseHandle(instance_guard_);
+                instance_guard_ = nullptr;
+            }
+        }
+
+        /// Stops the session, closes the consumer, and joins its thread.
+        void cleanup_session() noexcept
+        {
+            stop_session();
+            if (consumer_open_)
+            {
+                CloseTrace(consumer_handle_);
+                consumer_open_ = false;
+            }
+            if (consumer_thread_.joinable())
+                consumer_thread_.join();
         }
 
         static std::string status_text(const ULONG status)
@@ -421,12 +619,14 @@ namespace iphelper
             logfile.EventRecordCallback = &process_tree_tracker::event_record_callback;
             logfile.Context = this;
 
-            consumer_handle_ = OpenTraceW(&logfile);
-            if (consumer_handle_ == invalid_processtrace_handle())
+            const TRACEHANDLE handle = OpenTraceW(&logfile);
+            if (is_invalid_processtrace_handle(handle))
             {
                 warn_disabled("the ETW session could not be opened for reading (" + status_text(GetLastError()) + ")");
                 return false;
             }
+            consumer_handle_ = handle;
+            consumer_open_ = true;
 
             consumer_thread_ = std::thread([this, handle = consumer_handle_]
             {
@@ -693,10 +893,34 @@ namespace iphelper
             return 0;
         }
 
-        void seed()
+        /// Process ID, parent ID, creation time, and image path of every process (Toolhelp32).
+        bool snapshot_records(std::vector<process_start_record>& records)
         {
             const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if (snapshot == INVALID_HANDLE_VALUE)
+                return false;
+
+            PROCESSENTRY32W entry{};
+            entry.dwSize = sizeof(entry);
+            for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry))
+            {
+                process_start_record record{ entry.th32ProcessID, 0, entry.th32ParentProcessID,
+                    tools::strings::to_upper_invariant(entry.szExeFile), {} };
+                // A process that cannot be opened keeps creation time 0: it is never accepted as a
+                // parent, so a reused ID cannot be mistaken for it. A later event, query, or
+                // snapshot with the creation time replaces it.
+                if (entry.th32ProcessID != 0 && entry.th32ProcessID != 4)
+                    query_process(entry.th32ProcessID, record.create_time, record.path);
+                records.push_back(std::move(record));
+            }
+            CloseHandle(snapshot);
+            return true;
+        }
+
+        void seed()
+        {
+            std::vector<process_start_record> records;
+            if (!snapshot_records(records))
             {
                 NETLIB_LOG(log_level::warning,
                     "Process tree: the process snapshot failed ({}); processes started before ProxiFyre are learned "
@@ -705,54 +929,104 @@ namespace iphelper
                 return;
             }
 
-            std::vector<process_start_record> records;
-            PROCESSENTRY32W entry{};
-            entry.dwSize = sizeof(entry);
-            for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry))
-            {
-                process_start_record record{ entry.th32ProcessID, 0, entry.th32ParentProcessID,
-                    tools::strings::to_upper_invariant(entry.szExeFile), {} };
-                // A process that cannot be opened keeps creation time 0: it is never accepted as a
-                // parent, so a reused ID cannot be mistaken for it.
-                if (entry.th32ProcessID != 0 && entry.th32ProcessID != 4)
-                    query_process(entry.th32ProcessID, record.create_time, record.path);
-                records.push_back(std::move(record));
-            }
-            CloseHandle(snapshot);
-
             const auto now = process_tree::clock::now();
             std::unique_lock lock(tree_mutex_);
             for (const auto& record : records)
                 tree_.record_start(record, now);
         }
 
-        /// Queries a live process that is missing from the tree and records it.
-        bool query_and_record(const std::uint32_t pid, const std::uint64_t child_create_time)
+        /**
+         * @brief Repairs the tree after lost events: records every running process (adding the
+         *        ones whose start was lost) and marks processes recorded before the snapshot
+         *        but no longer running as exited (their stop was lost).
+         */
+        void reconcile()
+        {
+            const auto taken = process_tree::clock::now();
+            std::vector<process_start_record> records;
+            if (!snapshot_records(records))
+                return;
+            reconciles_.fetch_add(1, std::memory_order_relaxed);
+
+            std::unordered_set<std::uint32_t> running;
+            running.reserve(records.size());
+            for (const auto& record : records)
+                running.insert(record.pid);
+
+            std::size_t marked;
+            {
+                const auto now = process_tree::clock::now();
+                std::unique_lock lock(tree_mutex_);
+                for (const auto& record : records)
+                    tree_.record_start(record, now);
+                marked = tree_.mark_absent_exited(running, taken, now);
+            }
+            if (marked != 0)
+                NETLIB_LOG(log_level::debug, "Process tree: a snapshot found {} processes whose exit was not reported",
+                    marked);
+        }
+
+        /**
+         * @brief The creation time of the socket owner @p pid, or 0 when it is not known.
+         *
+         * A live newest generation is the owner. Otherwise, or when the session no longer
+         * delivers exits, Windows is asked: the creation time of the process that holds the ID
+         * now decides which generation is walked. It is recorded only while the session runs.
+         */
+        std::uint64_t resolve_owner(const std::uint32_t pid, const bool live_session)
         {
             if (pid == 0 || pid == 4)
-                return false;
-
-            const auto now = std::chrono::steady_clock::now();
+                return 0;
+            if (live_session)
             {
-                std::scoped_lock lock(negative_mutex_);
-                if (const auto it = failed_queries_.find(pid); it != failed_queries_.end())
+                std::shared_lock lock(tree_mutex_);
+                if (tree_.newest_state(pid) == process_tree::pid_state::live)
                 {
-                    if (now - it->second < negative_cache_ttl)
-                        return false;
-                    failed_queries_.erase(it);
+                    if (const auto time = tree_.newest_create_time(pid); time && *time != 0)
+                        return *time;
                 }
             }
+            else
+            {
+                std::uint64_t time = 0;
+                std::wstring ignored;
+                if (!negative_cached(pid) && query_process(pid, time, ignored))
+                    return time;
+                return 0;
+            }
+            return query_and_record(pid).value_or(0);
+        }
+
+        bool negative_cached(const std::uint32_t pid)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            std::scoped_lock lock(negative_mutex_);
+            if (const auto it = failed_queries_.find(pid); it != failed_queries_.end())
+            {
+                if (now - it->second < negative_cache_ttl)
+                    return true;
+                failed_queries_.erase(it);
+            }
+            return false;
+        }
+
+        /// Queries the live process @p pid and records it; its creation time, or none.
+        std::optional<std::uint64_t> query_and_record(const std::uint32_t pid)
+        {
+            if (pid == 0 || pid == 4 || negative_cached(pid))
+                return std::nullopt;
 
             sync_queries_.fetch_add(1, std::memory_order_relaxed);
             process_start_record record{ pid, 0, 0, {}, {} };
-            if (!query_process(pid, record.create_time, record.path) || record.path.empty())
+            if (!query_process(pid, record.create_time, record.path) || record.path.empty() ||
+                record.create_time == 0)
             {
                 sync_failures_.fetch_add(1, std::memory_order_relaxed);
                 std::scoped_lock lock(negative_mutex_);
                 if (failed_queries_.size() >= negative_cache_limit)
                     failed_queries_.clear();
-                failed_queries_[pid] = now;
-                return false;
+                failed_queries_[pid] = std::chrono::steady_clock::now();
+                return std::nullopt;
             }
             record.name = std::wstring(file_name_of(record.path));
             record.parent_pid = query_parent_pid(pid);
@@ -761,25 +1035,97 @@ namespace iphelper
                 std::unique_lock lock(tree_mutex_);
                 tree_.record_start(record, process_tree::clock::now());
             }
+            return record.create_time;
+        }
 
-            // The ID now belongs to a process created after the child: the real parent is gone.
-            // The new process is still recorded, but the walk cannot continue through it.
-            return child_create_time == 0 || record.create_time <= child_create_time;
+        /// Drops memoized ancestries of owners that are no longer running.
+        void prune_memo()
+        {
+            std::vector<memo_key> keys;
+            {
+                std::shared_lock lock(memo_mutex_);
+                keys.reserve(memo_.size());
+                for (const auto& [key, value] : memo_)
+                    keys.push_back(key);
+            }
+            std::vector<memo_key> gone;
+            {
+                std::shared_lock lock(tree_mutex_);
+                for (const auto& key : keys)
+                {
+                    if (!tree_.is_live(key.pid, key.create_time))
+                        gone.push_back(key);
+                }
+            }
+            if (gone.empty())
+                return;
+            std::unique_lock lock(memo_mutex_);
+            for (const auto& key : gone)
+                memo_.erase(key);
+        }
+
+        /// Logs the tree's statistics when a loss counter changed since the last report.
+        void log_tree_stats()
+        {
+            process_tree::statistics t;
+            {
+                std::shared_lock lock(tree_mutex_);
+                t = tree_.stats();
+            }
+            const auto& last = logged_stats_;
+            const bool lost = t.dropped_starts != last.dropped_starts ||
+                t.evicted_referenced_tombstones != last.evicted_referenced_tombstones;
+            const bool changed = lost || t.evicted_tombstones != last.evicted_tombstones ||
+                t.absent_exits != last.absent_exits || t.unknown_time_removed != last.unknown_time_removed;
+            if (!changed)
+                return;
+            logged_stats_ = t;
+            if (lost)
+            {
+                NETLIB_LOG(log_level::warning,
+                    "Process tree: the size limit of {} entries was reached ({}); some children may go direct",
+                    tree_.configured_limits().max_nodes, stats_text(t));
+            }
+            else
+            {
+                NETLIB_LOG(log_level::info, "Process tree: {}", stats_text(t));
+            }
         }
 
         void housekeeping_proc()
         {
+            auto next_reconcile = std::chrono::steady_clock::now() + reconcile_interval;
+            unsigned long lost_seen = 0;
             std::unique_lock lock(housekeeping_mutex_);
             while (!housekeeping_stop_)
             {
                 if (housekeeping_cv_.wait_for(lock, housekeeping_interval, [this] { return housekeeping_stop_; }))
                     break;
                 lock.unlock();
+                try
                 {
-                    std::unique_lock tree_lock(tree_mutex_);
-                    tree_.expire(process_tree::clock::now());
+                    query_session_counters();
+                    const unsigned long lost = events_lost_.load(std::memory_order_relaxed) +
+                        realtime_buffers_lost_.load(std::memory_order_relaxed);
+                    const auto now = std::chrono::steady_clock::now();
+                    if (running() && (now >= next_reconcile || lost != lost_seen))
+                    {
+                        reconcile();
+                        next_reconcile = now + reconcile_interval;
+                    }
+                    lost_seen = lost;
+                    {
+                        std::unique_lock tree_lock(tree_mutex_);
+                        tree_.expire(process_tree::clock::now());
+                    }
+                    if (running())
+                        prune_memo();
+                    log_tree_stats();
                 }
-                query_session_counters();
+                catch (...)
+                {
+                    // std::bad_alloc: the next round tries again.
+                }
                 lock.lock();
             }
         }
@@ -791,6 +1137,8 @@ namespace iphelper
             parse_failures_.store(0);
             sync_queries_.store(0);
             sync_failures_.store(0);
+            reconciles_.store(0);
+            memoized_.store(0);
             events_lost_.store(0);
             realtime_buffers_lost_.store(0);
         }
@@ -805,8 +1153,15 @@ namespace iphelper
         std::unordered_map<std::uint32_t, std::chrono::steady_clock::time_point> failed_queries_;
         std::mutex negative_mutex_;
 
+        std::unordered_map<memo_key, std::shared_ptr<const process_ancestry>, memo_key_hash> memo_;
+        mutable std::shared_mutex memo_mutex_;
+        process_tree::statistics logged_stats_{}; ///< housekeeping thread only (and start())
+
+        HANDLE instance_guard_{ nullptr };
         TRACEHANDLE session_handle_{ 0 };
-        TRACEHANDLE consumer_handle_{ invalid_processtrace_handle() };
+        TRACEHANDLE consumer_handle_{ 0 };
+        bool consumer_open_{ false };
+        bool started_{ false };
         std::thread consumer_thread_;
         bool event_id_filter_{ true };
 
@@ -822,6 +1177,8 @@ namespace iphelper
         std::atomic<std::uint64_t> parse_failures_{ 0 };
         std::atomic<std::uint64_t> sync_queries_{ 0 };
         std::atomic<std::uint64_t> sync_failures_{ 0 };
+        std::atomic<std::uint64_t> reconciles_{ 0 };
+        std::atomic<std::uint64_t> memoized_{ 0 };
         std::atomic<unsigned long> events_lost_{ 0 };
         std::atomic<unsigned long> realtime_buffers_lost_{ 0 };
     };
