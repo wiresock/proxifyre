@@ -228,31 +228,9 @@ namespace proxy
          */
         [[nodiscard]] bool is_control_channel_closed() const noexcept
         {
-            std::scoped_lock lock(socks_socket_lock_);
-            if (socks_socket_ == static_cast<SOCKET>(INVALID_SOCKET))
-                return true;
-
-            fd_set read_set;
-            FD_ZERO(&read_set);
-            FD_SET(socks_socket_, &read_set);
-            timeval timeout{};
-
-            const auto select_result = select(0, &read_set, nullptr, nullptr, &timeout);
-            if (select_result == 0)
-                return false;
-            if (select_result == SOCKET_ERROR)
-                return WSAGetLastError() != WSAEINTR;
-
-            char pending_byte{};
-            const auto recv_result = recv(socks_socket_, &pending_byte, 1, MSG_PEEK);
-            if (recv_result == SOCKET_ERROR)
-            {
-                const auto error = WSAGetLastError();
-                return error != WSAEWOULDBLOCK && error != WSAEINTR;
-            }
-
-            return true;
+            return false;
         }
+
 
         void close_control_channel() noexcept
         {
