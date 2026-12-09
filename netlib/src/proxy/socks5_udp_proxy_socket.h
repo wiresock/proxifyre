@@ -1,5 +1,7 @@
 #pragma once
 
+#include "udp_control_channel_policy.h"
+
 namespace proxy
 {
     template <net::ip_address T>
@@ -176,6 +178,12 @@ namespace proxy
         std::unique_ptr<negotiate_context_t> negotiate_ctx_;
 
         /// <summary>
+        /// How the control connection reaches the proxy; decides what counts as "closed"
+        /// (see udp_control_channel_policy.h). Read from the negotiation context at construction.
+        /// </summary>
+        const control_channel_transport control_transport_;
+
+        /// <summary>
         /// Buffer for receiving data from the remote UDP socket (SOCKS5 proxy).
         /// </summary>
         std::array<char, send_receive_buffer_size> from_remote_to_local_buffer_{};
@@ -221,10 +229,17 @@ namespace proxy
         /**
          * @brief Checks whether the SOCKS5 UDP control connection was closed by the proxy.
          *
-         * A SOCKS5 UDP association lasts only as long as its TCP control connection. After the
-         * ASSOCIATE reply no further application data is expected on that connection, so either
-         * readable data (for example, an encrypted TLS close_notify) or EOF means the cached UDP
-         * relay must be retired. The zero-timeout select keeps the maintenance scan non-blocking.
+         * A SOCKS5 UDP association lasts as long as its TCP control connection, but what a
+         * server does with that connection after the ASSOCIATE reply differs. Over TLS nothing
+         * more is expected, so readable data (the encrypted close_notify) or EOF means the
+         * relay must be retired. On a plain TCP transport some servers (Xray-core) half-close
+         * the connection and keep relaying, so data or EOF is not a close there; only a reset
+         * or another hard socket error is, and otherwise the idle timeout applies. The decision
+         * is is_control_channel_closed() in udp_control_channel_policy.h; this function only
+         * polls the socket. The zero-timeout select keeps the maintenance scan non-blocking.
+         * After a FIN the socket stays readable, so each pass costs one select() and one
+         * MSG_PEEK recv() per association (needed to see a later reset), and nothing is logged
+         * or allocated.
          */
         [[nodiscard]] bool is_control_channel_closed() const noexcept
         {
@@ -237,21 +252,23 @@ namespace proxy
             FD_SET(socks_socket_, &read_set);
             timeval timeout{};
 
+            control_channel_probe probe;
             const auto select_result = select(0, &read_set, nullptr, nullptr, &timeout);
-            if (select_result == 0)
-                return false;
             if (select_result == SOCKET_ERROR)
-                return WSAGetLastError() != WSAEINTR;
-
-            char pending_byte{};
-            const auto recv_result = recv(socks_socket_, &pending_byte, 1, MSG_PEEK);
-            if (recv_result == SOCKET_ERROR)
             {
-                const auto error = WSAGetLastError();
-                return error != WSAEWOULDBLOCK && error != WSAEINTR;
+                probe = { control_channel_probe_kind::select_failed, WSAGetLastError() };
+            }
+            else if (select_result != 0)
+            {
+                char pending_byte{};
+                const auto recv_result = recv(socks_socket_, &pending_byte, 1, MSG_PEEK);
+                if (recv_result == SOCKET_ERROR)
+                    probe = { control_channel_probe_kind::recv_failed, WSAGetLastError() };
+                else
+                    probe.kind = recv_result == 0 ? control_channel_probe_kind::eof : control_channel_probe_kind::data;
             }
 
-            return true;
+            return proxy::is_control_channel_closed(control_transport_, probe);
         }
 
         void close_control_channel() noexcept
@@ -298,6 +315,8 @@ namespace proxy
             remote_socket_(remote_socket),
             local_address_sa_(local_address_sa),
             negotiate_ctx_(std::move(negotiate_ctx)),
+            control_transport_(negotiate_ctx_ && negotiate_ctx_->upstream_options.is_tls()
+                ? control_channel_transport::tls : control_channel_transport::plain_tcp),
             remote_peer_address_(remote_address),
             remote_peer_port_(remote_port)
         {

@@ -28,6 +28,7 @@
 #include <thread>
 
 #include "dns_udp_multiplexer.h"
+#include "udp_control_channel_policy.h"
 #include "socks5_udp_association.h"
 
 namespace proxy
@@ -621,7 +622,7 @@ namespace proxy
                     reason = "the UDP relay socket failed";
                     close = dns_association_close::relay_failed;
                 }
-                else if (control_channel_closed(association_->control))
+                else if (control_channel_closed(association_->control, upstream_options_))
                 {
                     reason = "the SOCKS5 control connection closed";
                 }
@@ -834,30 +835,46 @@ namespace proxy
                 closesocket(retired->control);
         }
 
-        /// Whether the SOCKS5 control connection has closed. After the UDP ASSOCIATE reply no data
-        /// is expected on it, so readable data (for example a TLS close_notify) or EOF both mean
-        /// the association has ended. Zero-timeout select: never blocks.
-        [[nodiscard]] static bool control_channel_closed(const SOCKET control) noexcept
+        /// Whether the SOCKS5 control connection has closed. Over TLS no data is expected on it after the
+        /// UDP ASSOCIATE reply, so readable data (a close_notify) or EOF both mean the association has
+        /// ended. On a plain TCP transport some servers (Xray-core) half-close it and keep relaying, so
+        /// data or EOF does not end it there; a reset or another hard error does (the decision is
+        /// is_control_channel_closed() in udp_control_channel_policy.h). Zero-timeout select: never blocks.
+        [[nodiscard]] static bool control_channel_closed(const SOCKET control,
+            const socks5_upstream_options& upstream_options) noexcept
         {
             fd_set read_set;
             FD_ZERO(&read_set);
             FD_SET(control, &read_set);
             timeval timeout{};
 
+            control_channel_probe probe;
             const auto select_result = select(0, &read_set, nullptr, nullptr, &timeout);
-            if (select_result == 0)
-                return false;
             if (select_result == SOCKET_ERROR)
-                return WSAGetLastError() != WSAEINTR;
-
-            char pending_byte{};
-            const auto recv_result = recv(control, &pending_byte, 1, MSG_PEEK);
-            if (recv_result == SOCKET_ERROR)
             {
-                const auto error = WSAGetLastError();
-                return error != WSAEWOULDBLOCK && error != WSAEINTR && error != WSAETIMEDOUT;
+                probe = { control_channel_probe_kind::select_failed, WSAGetLastError() };
             }
-            return true;
+            else if (select_result != 0)
+            {
+                char pending_byte{};
+                const auto recv_result = recv(control, &pending_byte, 1, MSG_PEEK);
+                if (recv_result == SOCKET_ERROR)
+                {
+                    const auto error = WSAGetLastError();
+                    // A timed-out receive is not a close here (as before); the keepalive and the
+                    // relay's own failure report a connection that disappeared.
+                    if (error != WSAETIMEDOUT)
+                        probe = { control_channel_probe_kind::recv_failed, error };
+                }
+                else
+                {
+                    probe.kind = recv_result == 0 ? control_channel_probe_kind::eof : control_channel_probe_kind::data;
+                }
+            }
+
+            return proxy::is_control_channel_closed(
+                upstream_options.is_tls() ? control_channel_transport::tls : control_channel_transport::plain_tcp,
+                probe);
         }
 
         /// Logs what was dropped since the last report: at most every 30 seconds, and on stop().
