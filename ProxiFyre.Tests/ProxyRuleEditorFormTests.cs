@@ -3,6 +3,7 @@ using ProxiFyre.Configuration;
 using ProxiFyreUI.Forms;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -172,6 +173,41 @@ namespace ProxiFyre.Tests
                 Find<CheckBox>(alone, "includeChildrenCheckBox").Checked = true;
                 Assert.That(Find<Label>(alone, "validationLabel").Text, Does.Not.Contain("redundant"));
             }
+        }
+
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void AddingARuleCountsIncludeChildrenOnTheExistingRules()
+        {
+            // Existing rule 1: "codex" with includeChildren. The new rule ["", "node"] sends codex's
+            // node child to its own proxy, so its "node" entry is not redundant.
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Proxies[0].IncludeChildren = true;
+
+            using (var editor = MainForm.CreateAddRuleEditor(configuration))
+            {
+                Assert.That(editor.Text, Is.EqualTo("Add proxy rule"));
+                SetCatchAllWithNode(editor);
+                Assert.That(Find<Label>(editor, "validationLabel").Text, Does.Not.Contain("redundant"));
+            }
+
+            configuration.Proxies[0].IncludeChildren = false;
+            using (var editor = MainForm.CreateAddRuleEditor(configuration))
+            {
+                SetCatchAllWithNode(editor);
+                Assert.That(Find<Label>(editor, "validationLabel").Text, Does.Contain("redundant"));
+            }
+        }
+
+        /// Makes the edited rule ["", "node"]; adding the entry the way the buttons do revalidates.
+        private static void SetCatchAllWithNode(ProxyRuleEditorForm editor)
+        {
+            Find<CheckBox>(editor, "catchAllCheckBox").Checked = true;
+            var addApplications = typeof(ProxyRuleEditorForm).GetMethod("AddApplications",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(addApplications, Is.Not.Null);
+            addApplications.Invoke(editor, new object[] { new[] { "node" } });
         }
 
         private static T Find<T>(Form form, string name) where T : Control

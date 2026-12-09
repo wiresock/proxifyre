@@ -653,10 +653,8 @@ namespace ProxiFyreUI.Forms
             if (ConfigurationMutationBlocked || !EnsureWorkspaceAvailable())
                 return;
             var configuration = _workspace.Configuration;
-            var count = configuration.Proxies.Count;
-            using (var editor = new ProxyRuleEditorForm(null, count, null, false))
+            using (var editor = CreateAddRuleEditor(configuration))
             {
-                editor.Text = "Add proxy rule";
                 if (ShowConfigurationDialog(editor) != DialogResult.OK)
                     return;
                 if (!CanCommitDialogMutation(configuration))
@@ -665,6 +663,19 @@ namespace ProxiFyreUI.Forms
                 MarkConfigurationChanged();
                 RefreshRoutingGrid(configuration.Proxies.Count - 1);
             }
+        }
+
+        /// <summary>
+        /// The editor for a new rule. It follows every existing rule, so it has no later rules; the
+        /// existing rules decide whether inheritance is in use (the redundant-entries and catch-all
+        /// ordering warnings), as on the Edit path.
+        /// </summary>
+        internal static ProxyRuleEditorForm CreateAddRuleEditor(ProxiFyreConfiguration configuration)
+        {
+            var editor = new ProxyRuleEditorForm(null, configuration.Proxies.Count, null, false,
+                ConfigurationValidator.UsesInheritance(configuration.Proxies));
+            editor.Text = "Add proxy rule";
+            return editor;
         }
 
         private void EditRuleButton_Click(object sender, EventArgs e)
