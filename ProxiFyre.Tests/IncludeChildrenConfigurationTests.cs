@@ -335,7 +335,8 @@ namespace ProxiFyre.Tests
         public void NamedEntriesBesideTheCatchAllAreRedundantOnlyWithoutIncludeChildren()
         {
             StringAssert.Contains("redundant", ConfigurationValidator.NamedEntriesBesideCatchAllMessage(false));
-            // With includeChildren a named entry is an inheritance root; the catch-all entry never is.
+            // While a rule (this one or another) uses includeChildren, named entries count: they are
+            // inheritance roots here, or direct matches that win over an ancestor's rule.
             Assert.That(ConfigurationValidator.NamedEntriesBesideCatchAllMessage(true), Is.Null);
         }
 

@@ -152,6 +152,28 @@ namespace ProxiFyre.Tests
             }
         }
 
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void NamedEntriesBesideTheCatchAllAreRedundantOnlyWhileNoRuleUsesIncludeChildren()
+        {
+            // Rule 2 of: rule 1 "codex" with includeChildren, rule 2 ["", "node"]. The "node" entry
+            // sends codex's node child to rule 2, so it is not redundant.
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "", "node" };
+            rule.IncludeChildren = false;
+
+            using (var alone = new ProxyRuleEditorForm(rule, 1, null, false, false))
+            using (var besideInheritance = new ProxyRuleEditorForm(rule, 1, null, false, true))
+            {
+                Assert.That(Find<Label>(alone, "validationLabel").Text, Does.Contain("redundant"));
+                Assert.That(Find<Label>(besideInheritance, "validationLabel").Text, Does.Not.Contain("redundant"));
+
+                // includeChildren on the edited rule itself also makes the entries count.
+                Find<CheckBox>(alone, "includeChildrenCheckBox").Checked = true;
+                Assert.That(Find<Label>(alone, "validationLabel").Text, Does.Not.Contain("redundant"));
+            }
+        }
+
         private static T Find<T>(Form form, string name) where T : Control
         {
             var matches = form.Controls.Find(name, true);

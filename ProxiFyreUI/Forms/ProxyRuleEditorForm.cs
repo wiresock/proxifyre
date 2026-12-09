@@ -277,9 +277,11 @@ namespace ProxiFyreUI.Forms
                 warnings.Add(catchAllOrderingWarning);
             if (catchAllCheckBox.Checked && applicationsListBox.Items.Count > 0)
             {
-                // With includeChildren the named entries are inheritance roots, so not redundant.
+                // While inheritance is in use, on this rule or another enabled one, named entries are
+                // not redundant: on this rule they are inheritance roots, and a direct match of a
+                // named entry wins over an ancestor's includeChildren rule.
                 var namedEntriesMessage = ConfigurationValidator.NamedEntriesBesideCatchAllMessage(
-                    includeChildrenCheckBox.Checked);
+                    _otherRulesUseInheritance || includeChildrenCheckBox.Checked);
                 if (namedEntriesMessage != null)
                     warnings.Add("Warning: " + namedEntriesMessage);
             }

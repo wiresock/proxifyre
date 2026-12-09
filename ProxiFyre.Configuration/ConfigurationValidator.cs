@@ -452,13 +452,16 @@ namespace ProxiFyre.Configuration
 
         /// <summary>
         /// The message for named entries beside the catch-all in one rule, or null when they are
-        /// not redundant. With includeChildren they still count: the catch-all entry is never an
-        /// inheritance root, while a named entry makes its application's descendants use this
-        /// rule before a farther ancestor's includeChildren rule is considered.
+        /// not redundant. While inheritance is in use (this rule or another enabled rule has
+        /// includeChildren) they still count: on this rule a named entry is an inheritance root
+        /// (the catch-all entry never is), and on any rule a named entry is a direct match, which
+        /// wins over an ancestor's includeChildren rule, while the catch-all acts after
+        /// inheritance. Example: rule 1 "codex" with includeChildren, rule 2 ["", "node"]: the
+        /// "node" entry sends codex's node child to rule 2.
         /// </summary>
-        public static string NamedEntriesBesideCatchAllMessage(bool includeChildren)
+        public static string NamedEntriesBesideCatchAllMessage(bool usesInheritance)
         {
-            return includeChildren
+            return usesInheritance
                 ? null
                 : "Named application entries in a catch-all rule are redundant because the empty match reaches every remaining application.";
         }
