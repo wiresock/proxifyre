@@ -73,6 +73,7 @@ namespace ProxiFyre.Configuration
             ValidateCatchAllOrdering(configuration.Proxies, issues);
             ValidateIncludeChildrenExclusions(configuration.Proxies, configuration.Excludes, issues);
             ValidateApplicationOverlap(configuration.Proxies, issues);
+            ValidateIncludeChildrenMayBeShadowed(configuration.Proxies, issues);
             ValidateProxyIds(configuration.Proxies, configuration.Dns, issues);
             ValidateDns(configuration.Dns, configuration.Proxies, issues);
             return new ValidationResult(issues);
@@ -1228,6 +1229,114 @@ namespace ProxiFyre.Configuration
             }
 
             return NameMatchesOverlap(left, right);
+        }
+
+        /// <summary>
+        /// INCLUDE_CHILDREN_MAY_BE_SHADOWED: an earlier enabled rule has a folder, path or pattern
+        /// entry that may match the application of a later enabled includeChildren rule. Whether it
+        /// does depends on where the application is installed, which the validator cannot know, so
+        /// APP_MATCH_SHADOWED stays silent. If the earlier rule does match the application, it
+        /// routes it, and only the rule that routes a process passes its children on: they do not
+        /// inherit from the later includeChildren rule.
+        /// </summary>
+        private static void ValidateIncludeChildrenMayBeShadowed(IList<ProxyRule> rules,
+            ICollection<ValidationIssue> issues)
+        {
+            var previous = new List<ApplicationMatch>();
+            for (var ruleIndex = 0; ruleIndex < rules.Count; ruleIndex++)
+            {
+                var rule = rules[ruleIndex];
+                if (!IsEnabled(rule) || rule.AppNames == null)
+                    continue;
+
+                if (RuleUsesInheritance(rule))
+                {
+                    for (var appIndex = 0; appIndex < rule.AppNames.Count; appIndex++)
+                    {
+                        var value = rule.AppNames[appIndex];
+                        if (string.IsNullOrWhiteSpace(value) || EntryCannotMatch(value))
+                            continue;
+                        if (previous.Any(item => MatchesOverlap(item.Value, value)))
+                            continue; // reported as APP_MATCH_SHADOWED
+                        var earlier = previous.FirstOrDefault(item =>
+                            PathEntryMayContainApplication(item.Value, value));
+                        if (earlier == null)
+                            continue;
+                        var earlierEntry = earlier.Value;
+                        issues.Add(Warning(
+                            "INCLUDE_CHILDREN_MAY_BE_SHADOWED",
+                            "'" + Abbreviate(earlierEntry, 64) + "' in earlier rule " + (earlier.RuleIndex + 1) +
+                            " is a folder, path or pattern that may contain this application ('" +
+                            Abbreviate(value.Trim(), 64) + "'). If the application is installed there, that rule " +
+                            "routes it, and its child processes do not inherit from this rule's includeChildren. " +
+                            "Put includeChildren rules before folder rules.",
+                            RulePath(ruleIndex) + ".appNames[" + appIndex + "]",
+                            ruleIndex));
+                    }
+                }
+
+                foreach (var value in rule.AppNames)
+                {
+                    if (!string.IsNullOrWhiteSpace(value) && !EntryCannotMatch(value))
+                        previous.Add(new ApplicationMatch(ruleIndex, value));
+                }
+            }
+        }
+
+        /// <summary>
+        /// Whether the path-form entry <paramref name="earlier"/> (a folder, a full path or a path
+        /// pattern) may match a process that the entry <paramref name="application"/> matches,
+        /// depending on where that application is installed. True when the entry's file-name part
+        /// can be that application, or when the entry is a folder or ends in a "**" wildcard that
+        /// reaches any file below it. False when the file-name part names another program (for
+        /// example "C:\Tools\chrome.exe" or "C:\Games\*.dll").
+        /// </summary>
+        private static bool PathEntryMayContainApplication(string earlier, string application)
+        {
+            earlier = ApplicationMatchPattern.Normalize(earlier.Trim());
+            application = ApplicationMatchPattern.Normalize(application.Trim());
+            if (!ApplicationMatchPattern.IsPathForm(earlier) || application.Length == 0)
+                return false;
+            if (ApplicationMatchPattern.IsPathForm(application))
+                return false; // two path entries: APP_MATCH_SHADOWED compares them
+            var name = application;
+            if (IsFolderLike(earlier))
+                return true;
+
+            var last = FileNameOf(earlier);
+            // A name entry without an extension also matches "name.<extension>" ("codex" matches
+            // codex.exe), so a wildcard file-name part that some such name satisfies counts. A
+            // literal extension other than ".exe" ("*.dll", "setup.msi") names no program.
+            var extension = last.LastIndexOf('.');
+            var literalOtherExtension = extension > 0 &&
+                !ApplicationMatchPattern.HasWildcard(last.Substring(extension)) &&
+                !string.Equals(last.Substring(extension), ".exe", StringComparison.OrdinalIgnoreCase);
+            if (literalOtherExtension)
+                return false;
+            if (ApplicationMatchPattern.HasWildcard(last))
+            {
+                if (ApplicationMatchPattern.SegmentMatches(last, name))
+                    return true;
+                return name.IndexOf('.') < 0 && SegmentMatchesStartOf(last, name + ".");
+            }
+            return string.Equals(last, name, StringComparison.OrdinalIgnoreCase) ||
+                   (name.IndexOf('.') < 0 && last.StartsWith(name + ".", StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>
+        /// A folder entry ("C:\Tools\", "\Steam"), or a pattern whose last segment is "**"
+        /// ("C:\Tools\**", "C:\Tools\**\"), which matches every file below the folder.
+        /// </summary>
+        private static bool IsFolderLike(string entry)
+        {
+            if (entry.EndsWith(@"\", StringComparison.Ordinal))
+                return true;
+            if (ApplicationMatchPattern.IsPathPattern(entry))
+                return ApplicationMatchPattern.IsAnyFolderSegment(FileNameOf(entry));
+            // A plain path without an extension in its last segment is a folder; the engine finds it
+            // as a substring of the path, so it reaches the files below it.
+            var last = FileNameOf(entry);
+            return last.IndexOf('.') < 0;
         }
 
         /// <summary>

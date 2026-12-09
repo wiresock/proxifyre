@@ -199,7 +199,7 @@ namespace ProxiFyreUI.Forms
                 var rowIndex = routingGrid.Rows.Add(
                     rule != null && rule.Enabled,
                     index + 1,
-                    FormatApplications(rule?.AppNames) + FormatIncludeChildren(rule),
+                    string.Empty, // the Applications cell, set by ApplyRoutingRowState
                     rule?.Socks5ProxyEndpoint ?? string.Empty,
                     FormatAuthentication(rule),
                     FormatTransport(rule?.Socks5Transport),
@@ -260,6 +260,10 @@ namespace ProxiFyreUI.Forms
             }
             var warnings = messages.Distinct().ToArray();
             row.Cells[warningsColumn.Index].Value = string.Join("; ", warnings);
+            // "(+ child processes)" depends on the enabled state, which the check box in the grid
+            // changes without rebuilding the grid.
+            row.Cells[applicationsColumn.Index].Value =
+                FormatApplications(rule?.AppNames) + FormatIncludeChildren(rule);
             row.DefaultCellStyle.ForeColor = rule != null && !rule.Enabled ? SystemColors.GrayText : Color.Empty;
             row.DefaultCellStyle.BackColor = warnings.Length > 0 ? Color.FromArgb(255, 249, 222) : Color.Empty;
         }

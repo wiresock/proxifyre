@@ -1,6 +1,7 @@
 using NUnit.Framework;
 using ProxiFyre.Configuration;
 using ProxiFyreUI.Forms;
+using ProxiFyreUI.Infrastructure;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -172,6 +173,43 @@ namespace ProxiFyre.Tests
                 // includeChildren on the edited rule itself also makes the entries count.
                 Find<CheckBox>(alone, "includeChildrenCheckBox").Checked = true;
                 Assert.That(Find<Label>(alone, "validationLabel").Text, Does.Not.Contain("redundant"));
+            }
+        }
+
+        [Test]
+        [Apartment(System.Threading.ApartmentState.STA)]
+        public void TogglingARuleInTheGridUpdatesTheChildProcessesMarker()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Proxies[0].IncludeChildren = true;
+            var workspace = new ProxiFyreUI.Infrastructure.ConfigurationWorkspace();
+            typeof(ProxiFyreUI.Infrastructure.ConfigurationWorkspace)
+                .GetProperty("Configuration", BindingFlags.Public | BindingFlags.Instance)
+                .SetValue(workspace, configuration);
+
+            using (var form = new MainForm(new UiSettingsStore(), new EngineLocator(),
+                new ProxiFyreServiceController(), workspace, new LogTailer(), new DiagnosticsBuilder()))
+            {
+                var grid = (DataGridView)typeof(MainForm)
+                    .GetField("routingGrid", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
+                var refreshGrid = typeof(MainForm).GetMethod("RefreshRoutingGrid",
+                    BindingFlags.NonPublic | BindingFlags.Instance, null, new[] { typeof(int) }, null);
+                var refreshStates = typeof(MainForm).GetMethod("RefreshRoutingRowStates",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+                refreshGrid.Invoke(form, new object[] { -1 });
+                var cell = grid.Rows[0].Cells["applicationsColumn"];
+                Assert.That(cell.Value, Is.EqualTo("codex (+ child processes)"));
+
+                // The grid's Enabled check box changes the rule and refreshes the row states only.
+                configuration.Proxies[0].Enabled = false;
+                refreshStates.Invoke(form, null);
+                Assert.That(cell.Value, Is.EqualTo("codex"), "disabled: the flag has no effect");
+                Assert.That(grid.Rows[0].Cells[0].Value, Is.EqualTo(false));
+
+                configuration.Proxies[0].Enabled = true;
+                refreshStates.Invoke(form, null);
+                Assert.That(cell.Value, Is.EqualTo("codex (+ child processes)"), "enabled again");
             }
         }
 

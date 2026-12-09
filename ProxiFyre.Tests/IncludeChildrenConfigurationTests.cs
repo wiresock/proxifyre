@@ -309,6 +309,84 @@ namespace ProxiFyre.Tests
             Assert.That(ConfigurationValidator.RuleUsesInheritance(null), Is.False);
         }
 
+        private static ProxiFyreConfiguration FolderThenIncludeChildren(string folder, string application,
+            bool includeChildren = true)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { folder };
+            var second = TestModels.ValidRule();
+            second.AppNames = new List<string> { application };
+            second.IncludeChildren = includeChildren;
+            configuration.Proxies.Add(second);
+            return configuration;
+        }
+
+        [TestCase(@"C:\Tools\**")]
+        [TestCase(@"C:\Tools\")]
+        [TestCase(@"C:\Tools")]
+        [TestCase(@"C:\Tools\*")]
+        [TestCase(@"C:\Tools\codex\")]
+        [TestCase(@"**\codex\**")]
+        [TestCase(@"D:\Games\**")]
+        [TestCase("C:/Tools/**")]
+        public void AnEarlierFolderThatMayContainTheApplicationIsWarned(string folder)
+        {
+            var issue = IssuesWithCode(FolderThenIncludeChildren(folder, "codex"),
+                "INCLUDE_CHILDREN_MAY_BE_SHADOWED").Single();
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            Assert.That(issue.Path, Is.EqualTo("proxies[1].appNames[0]"));
+            StringAssert.Contains(folder, issue.Message);
+            StringAssert.Contains("earlier rule 1", issue.Message);
+            StringAssert.Contains("Put includeChildren rules before folder rules.", issue.Message);
+        }
+
+        [TestCase(@"C:\Tools\chrome.exe")]
+        [TestCase(@"C:\Games\*.dll")]
+        [TestCase(@"**\chrome.exe")]
+        [TestCase(@"C:\Tools\firefox\setup.msi")]
+        public void AnEarlierEntryThatNamesAnotherProgramIsNotWarned(string folder)
+        {
+            Assert.That(IssuesWithCode(FolderThenIncludeChildren(folder, "codex"),
+                "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty);
+        }
+
+        [Test]
+        public void TheFolderWarningNeedsTheFlagAndEnabledRules()
+        {
+            Assert.That(IssuesWithCode(FolderThenIncludeChildren(@"C:\Tools\**", "codex", false),
+                "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty, "no includeChildren");
+
+            var disabledLater = FolderThenIncludeChildren(@"C:\Tools\**", "codex");
+            disabledLater.Proxies[1].Enabled = false;
+            Assert.That(IssuesWithCode(disabledLater, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty, "later rule disabled");
+
+            var disabledEarlier = FolderThenIncludeChildren(@"C:\Tools\**", "codex");
+            disabledEarlier.Proxies[0].Enabled = false;
+            Assert.That(IssuesWithCode(disabledEarlier, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty, "earlier rule disabled");
+
+            var reversed = TestModels.ValidConfiguration();
+            reversed.Proxies[0].AppNames = new List<string> { "codex" };
+            reversed.Proxies[0].IncludeChildren = true;
+            var folder = TestModels.ValidRule();
+            folder.AppNames = new List<string> { @"C:\Tools\**" };
+            reversed.Proxies.Add(folder);
+            Assert.That(IssuesWithCode(reversed, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty,
+                "a folder rule after the includeChildren rule shadows nothing of it");
+
+            var catchAllOnly = FolderThenIncludeChildren(@"C:\Tools\**", "");
+            Assert.That(IssuesWithCode(catchAllOnly, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty, "catch-all only");
+        }
+
+        [TestCase(@"C:\Tools\codex.exe")]
+        [TestCase(@"**\codex.*")]
+        [TestCase(@"C:\**")]
+        public void ACertainOverlapIsReportedOnceAsShadowed(string earlier)
+        {
+            var configuration = FolderThenIncludeChildren(earlier, "codex");
+            Assert.That(IssuesWithCode(configuration, "APP_MATCH_SHADOWED"), Is.Not.Empty);
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty);
+        }
+
         [Test]
         public void AShadowedRuleWithTheFlagSaysItsChildrenAreNotRoutedByIt()
         {
