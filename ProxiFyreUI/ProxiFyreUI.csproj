@@ -57,6 +57,7 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="Infrastructure\ApplicationConstants.cs" />
+    <Compile Include="Infrastructure\DarkThemeHelper.cs" />
     <Compile Include="Infrastructure\ConfigurationApplyCoordinator.cs" />
     <Compile Include="Infrastructure\ConfigurationWorkspace.cs" />
     <Compile Include="Infrastructure\DiagnosticsBuilder.cs" />

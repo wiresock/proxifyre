@@ -1,3 +1,4 @@
+using ProxiFyreUI.Infrastructure;
 using System;
 using System.Windows.Forms;
 
@@ -8,6 +9,7 @@ namespace ProxiFyreUI.Forms
         public InputDialog(string title, string prompt, string initialValue = "")
         {
             InitializeComponent();
+            DarkThemeHelper.ApplyIfSystemDark(this);
             Text = title;
             promptLabel.Text = prompt;
             valueTextBox.Text = initialValue ?? string.Empty;

@@ -38,6 +38,7 @@ namespace ProxiFyreUI.Forms
             _hasLaterRules = later.Count > 0;
             _hasEnabledLaterRules = later.Any(laterRule => laterRule != null && laterRule.Enabled);
             InitializeComponent();
+            DarkThemeHelper.ApplyIfSystemDark(this);
             applicationsListBox.DoubleClick += ApplicationsListBox_DoubleClick;
             _initializing = true;
             LoadRule(rule ?? CreateDefaultRule());
@@ -275,8 +276,8 @@ namespace ProxiFyreUI.Forms
                 : warnings;
             validationLabel.Text = string.Join(Environment.NewLine, lines.Concat(infos).Distinct());
             validationLabel.ForeColor = blocking || allowInvalidCertificateCheckBox.Checked
-                ? System.Drawing.Color.DarkRed
-                : System.Drawing.SystemColors.ControlText;
+                ? DarkThemeHelper.ErrorTextColor
+                : DarkThemeHelper.DefaultTextColor;
             okButton.Enabled = !blocking;
         }
 

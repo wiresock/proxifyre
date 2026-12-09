@@ -18,6 +18,7 @@ namespace ProxiFyreUI.Forms
         {
             _processCatalog = processCatalog ?? new ProcessCatalog();
             InitializeComponent();
+            DarkThemeHelper.ApplyIfSystemDark(this);
         }
 
         public IReadOnlyList<string> SelectedEntries
