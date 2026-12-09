@@ -31,7 +31,7 @@ namespace
 
     constexpr control_channel_probe quiet{};
     constexpr control_channel_probe data{ control_channel_probe_kind::data, 0 };
-    constexpr control_channel_probe eof{ control_channel_probe_kind::eof, 0 };
+    constexpr control_channel_probe peer_eof{ control_channel_probe_kind::eof, 0 };
 
     constexpr control_channel_probe recv_error(const int error)
     {
@@ -56,7 +56,7 @@ TEST(UdpControlChannel, AnIdleControlConnectionIsOpenOnBothTransports)
 TEST(UdpControlChannel, AGracefulEofKeepsAPlainAssociation)
 {
     // Xray-core: FIN after ASSOCIATE, UDP relay still working (issue #202).
-    EXPECT_FALSE(is_control_channel_closed(plain, eof));
+    EXPECT_FALSE(is_control_channel_closed(plain, peer_eof));
 }
 
 TEST(UdpControlChannel, ReadableDataKeepsAPlainAssociation)
@@ -66,7 +66,7 @@ TEST(UdpControlChannel, ReadableDataKeepsAPlainAssociation)
 
 TEST(UdpControlChannel, EofRetiresATlsAssociation)
 {
-    EXPECT_TRUE(is_control_channel_closed(tls, eof));
+    EXPECT_TRUE(is_control_channel_closed(tls, peer_eof));
 }
 
 TEST(UdpControlChannel, ReadableDataRetiresATlsAssociation)
@@ -124,8 +124,8 @@ TEST(UdpControlChannel, TheTransientErrorSetMatchesTheWinsockCodes)
 
 TEST(UdpControlChannel, ThePolicyIsUsableInConstantExpressions)
 {
-    static_assert(!is_control_channel_closed(plain, eof));
-    static_assert(is_control_channel_closed(tls, eof));
+    static_assert(!is_control_channel_closed(plain, peer_eof));
+    static_assert(is_control_channel_closed(tls, peer_eof));
     static_assert(is_control_channel_closed(plain, recv_error(wsaeconnreset)));
     SUCCEED();
 }
