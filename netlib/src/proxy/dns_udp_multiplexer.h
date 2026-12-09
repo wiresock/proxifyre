@@ -871,6 +871,12 @@ namespace proxy
         {
             return now - health_.opened_at();
         }
+        /// Time of the last datagram received from the relay since the association opened, if any.
+        [[nodiscard]] std::optional<time_point> last_relay_datagram() const noexcept
+        {
+            return health_.last_datagram();
+        }
+
         /// See dns_association_health::on_open_failed().
         bool on_open_failed(const time_point now) noexcept { return health_.on_open_failed(now); }
         void on_opened(const time_point now) noexcept { health_.on_opened(now); }

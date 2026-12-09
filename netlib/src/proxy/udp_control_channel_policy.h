@@ -1,21 +1,21 @@
 #pragma once
 
+#include <chrono>
+#include <optional>
+
 // Decides whether the TCP control connection of a SOCKS5 UDP association counts as closed.
 //
 // A UDP association lasts as long as the TCP connection that carried UDP ASSOCIATE (RFC 1928),
-// but servers differ in what they do with that connection afterwards. Some (Xray-core on a
-// plain TCP transport) half-close it, sending FIN, while keeping the UDP relay working; reading
+// but servers differ in what they do with that connection afterwards. Some servers on a
+// plain TCP transport half-close it, sending FIN, while keeping the UDP relay working; reading
 // EOF from them says nothing about the relay. Over TLS the situation is different: after the
 // handshake and ASSOCIATE nothing more is expected on the connection, so any readable record
 // (the encrypted close_notify, for example) or EOF means the proxy ended the session.
 //
-//   plain TCP  data or EOF: still open.  Only a reset or another hard socket error ends the
-//              association (otherwise the idle timeout does).
-//   TLS        data, EOF, or a hard socket error: closed.
-//
-// The function takes the outcome of a zero-timeout select() and MSG_PEEK recv() on the socket,
-// so it has no Windows dependency and is tested without a socket (see
-// netlib/test/proxy/udp_control_channel_test.cpp). socks5_udp_proxy_socket.h performs the calls.
+//   plain TCP  FIN: remembered, not a close by itself. The association is retired when no datagram
+//              has been received from the relay for control_eof_grace after the FIN (or after the
+//              last such datagram). A reset before any FIN retires it at once.
+//   TLS        data, EOF, or a hard socket error: closed at once.
 
 namespace proxy
 {
@@ -56,22 +56,101 @@ namespace proxy
         return error == control_error_interrupted || error == control_error_would_block;
     }
 
+    /// Winsock WSAETIMEDOUT: a receive with SO_RCVTIMEO that got nothing.
+    inline constexpr int control_error_timed_out = 10060;
+
     /**
-     * @brief Whether the control connection counts as closed, so the association must be retired.
+     * @brief What one poll of the control connection says about it.
      */
-    [[nodiscard]] constexpr bool is_control_channel_closed(const control_channel_transport transport,
+    enum class control_channel_observation
+    {
+        quiet,      ///< nothing to read: no change
+        graceful,   ///< readable data, or EOF: the peer closed its sending side (FIN) or sent something
+        reset,      ///< a hard socket error: reset, abort, lost network, invalid socket
+        transient   ///< interrupted, would block, or timed out: no change
+    };
+
+    [[nodiscard]] constexpr control_channel_observation observe_control_channel(
         const control_channel_probe& probe) noexcept
     {
-        if (probe.kind == control_channel_probe_kind::quiet)
-            return false;
+        switch (probe.kind)
+        {
+        case control_channel_probe_kind::quiet:
+            return control_channel_observation::quiet;
+        case control_channel_probe_kind::data:
+        case control_channel_probe_kind::eof:
+            return control_channel_observation::graceful;
+        case control_channel_probe_kind::recv_failed:
+            return is_transient_control_error(probe.error) || probe.error == control_error_timed_out
+                ? control_channel_observation::transient
+                : control_channel_observation::reset;
+        case control_channel_probe_kind::select_failed:
+            // select() is not documented to fail with WSAEWOULDBLOCK; only an interruption is retried.
+            return probe.error == control_error_interrupted
+                ? control_channel_observation::transient
+                : control_channel_observation::reset;
+        }
+        return control_channel_observation::reset;
+    }
 
-        if (probe.kind == control_channel_probe_kind::data || probe.kind == control_channel_probe_kind::eof)
-            return transport == control_channel_transport::tls;
+    /// How long after the control connection's FIN a plain TCP association is kept while no
+    /// datagram arrives from the relay (and how long after the last one that did).
+    inline constexpr std::chrono::seconds control_eof_grace{ 5 };
 
-        if (probe.kind == control_channel_probe_kind::recv_failed)
-            return !is_transient_control_error(probe.error);
+    /**
+     * @brief What is remembered about one control connection between polls.
+     *
+     * One per association, owned by the caller. Not thread-safe: the caller polls from one thread.
+     */
+    struct control_channel_state
+    {
+        bool graceful_close_seen{ false };  ///< a FIN (or data) was read on a plain TCP control connection
+        std::chrono::steady_clock::time_point graceful_close_at{};
+    };
 
-        // select_failed: only an interruption is retried on the next pass.
-        return probe.error != control_error_interrupted;
+    /**
+     * @brief Whether the UDP association must be retired, from the transport, this poll's result,
+     *        and when a datagram was last received from the relay.
+     *
+     * TLS: unchanged and strict. Readable data (the encrypted close_notify), EOF, or a hard socket
+     * error retires the association at once.
+     *
+     * Plain TCP: a server may half-close the control connection (FIN) and keep relaying, so a FIN is
+     * not a close by itself. It is remembered (the first time it is seen). From then on the
+     * association is retired only when no datagram has been received from the relay for
+     * control_eof_grace after the FIN, or after the last such datagram when one came later. A reset
+     * before any FIN retires it at once; a reset after a FIN follows the same grace rule, so a
+     * keepalive probe that finds a fully closed connection does not tear down a relay that still
+     * answers. Transient errors and a quiet connection change nothing (before a FIN).
+     *
+     * @param last_relay_datagram When a datagram was last received from the relay (not sent to it);
+     *        none when none was received since the association opened.
+     */
+    [[nodiscard]] inline bool is_control_channel_closed(const control_channel_transport transport,
+        const control_channel_probe& probe, control_channel_state& state,
+        const std::optional<std::chrono::steady_clock::time_point> last_relay_datagram,
+        const std::chrono::steady_clock::time_point now) noexcept
+    {
+        const auto observation = observe_control_channel(probe);
+
+        if (transport == control_channel_transport::tls)
+        {
+            return observation == control_channel_observation::graceful ||
+                observation == control_channel_observation::reset;
+        }
+
+        if (observation == control_channel_observation::graceful && !state.graceful_close_seen)
+        {
+            state.graceful_close_seen = true;
+            state.graceful_close_at = now;
+        }
+
+        if (!state.graceful_close_seen)
+            return observation == control_channel_observation::reset;
+
+        auto reference = state.graceful_close_at;
+        if (last_relay_datagram && *last_relay_datagram > reference)
+            reference = *last_relay_datagram;
+        return now - reference >= control_eof_grace;
     }
 }

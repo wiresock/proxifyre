@@ -1,5 +1,7 @@
 #pragma once
 
+#include <limits>
+
 #include "udp_control_channel_policy.h"
 
 namespace proxy
@@ -152,6 +154,15 @@ namespace proxy
         /// this socket after negotiation, so the maintenance thread polls it for peer closure.
         mutable std::mutex socks_socket_lock_;
 
+        /// FIN/grace bookkeeping of the control connection (udp_control_channel_policy.h). Guarded by
+        /// socks_socket_lock_.
+        mutable control_channel_state control_channel_state_;
+
+        /// steady_clock ticks of the last datagram received from the relay, or no_relay_datagram.
+        /// Written by the completion thread, read by the maintenance thread.
+        static constexpr std::int64_t no_relay_datagram = (std::numeric_limits<std::int64_t>::min)();
+        std::atomic<std::int64_t> last_relay_datagram_ticks_{ no_relay_datagram };
+
         /// <summary>
         /// Shared pointer to the packet pool for efficient allocation and reuse of network packet buffers.
         /// </summary>
@@ -232,14 +243,14 @@ namespace proxy
          * A SOCKS5 UDP association lasts as long as its TCP control connection, but what a
          * server does with that connection after the ASSOCIATE reply differs. Over TLS nothing
          * more is expected, so readable data (the encrypted close_notify) or EOF means the
-         * relay must be retired. On a plain TCP transport some servers (Xray-core) half-close
-         * the connection and keep relaying, so data or EOF is not a close there; only a reset
-         * or another hard socket error is, and otherwise the idle timeout applies. The decision
-         * is is_control_channel_closed() in udp_control_channel_policy.h; this function only
-         * polls the socket. The zero-timeout select keeps the maintenance scan non-blocking.
-         * After a FIN the socket stays readable, so each pass costs one select() and one
-         * MSG_PEEK recv() per association (needed to see a later reset), and nothing is logged
-         * or allocated.
+         * relay must be retired. On a plain TCP transport some servers half-close the connection
+         * and keep relaying, so a FIN is remembered, and the association is retired only when no
+         * datagram has been received from the relay for control_eof_grace after it (or after the
+         * last such datagram). The decision is is_control_channel_closed() in
+         * udp_control_channel_policy.h; this function only polls the socket. The zero-timeout
+         * select keeps the maintenance scan non-blocking. After a FIN the socket stays readable,
+         * so each pass costs one select() and one MSG_PEEK recv() per association (needed to see
+         * a later reset), and nothing is logged or allocated.
          */
         [[nodiscard]] bool is_control_channel_closed() const noexcept
         {
@@ -268,7 +279,17 @@ namespace proxy
                     probe.kind = recv_result == 0 ? control_channel_probe_kind::eof : control_channel_probe_kind::data;
             }
 
-            return proxy::is_control_channel_closed(control_transport_, probe);
+            return proxy::is_control_channel_closed(control_transport_, probe, control_channel_state_,
+                last_relay_datagram(), std::chrono::steady_clock::now());
+        }
+
+        /// When a datagram was last received from the relay (not sent to it), if any.
+        [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> last_relay_datagram() const noexcept
+        {
+            const auto ticks = last_relay_datagram_ticks_.load(std::memory_order_acquire);
+            if (ticks == no_relay_datagram)
+                return std::nullopt;
+            return std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(ticks));
         }
 
         void close_control_channel() noexcept
@@ -320,6 +341,25 @@ namespace proxy
             remote_peer_address_(remote_address),
             remote_peer_port_(remote_port)
         {
+            enable_control_keepalive();
+        }
+
+        /// Keepalive on the control connection (first probe after 60 s idle, then every 10 s), the
+        /// same as the DNS relay's: a connection that disappeared silently (NAT timeout, server
+        /// crash) ends with a reset, which the policy sees. Nothing is ever sent on this socket by
+        /// the relay itself, so without it no reset would arrive. SIO_KEEPALIVE_VALS (<mstcpip.h>)
+        /// works on every supported Windows version.
+        void enable_control_keepalive() const noexcept
+        {
+            if (socks_socket_ == static_cast<SOCKET>(INVALID_SOCKET))
+                return;
+            tcp_keepalive values{};
+            values.onoff = 1;
+            values.keepalivetime = 60 * 1000;
+            values.keepaliveinterval = 10 * 1000;
+            DWORD bytes_returned = 0;
+            WSAIoctl(socks_socket_, SIO_KEEPALIVE_VALS, &values, sizeof(values), nullptr, 0, &bytes_returned,
+                nullptr, nullptr);
         }
 
         /**
@@ -631,6 +671,11 @@ namespace proxy
         void process_receive_buffer_complete(const uint32_t io_size, per_io_context_t* io_context)
         {
             timestamp_ = std::chrono::steady_clock::now();
+            if (!io_context->is_local && io_size > 0)
+            {
+                // A datagram from the relay shows the relay is alive (the post-FIN grace rule).
+                last_relay_datagram_ticks_.store(timestamp_.time_since_epoch().count(), std::memory_order_release);
+            }
 
             NETLIB_DEBUG("process_receive_buffer_complete: Processing {} bytes from {} socket ({}:{})",
                 io_size, io_context->is_local ? "local" : "remote",

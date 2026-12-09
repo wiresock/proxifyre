@@ -219,6 +219,9 @@ namespace proxy
             std::thread reader;
             std::atomic_bool retiring{ false };
             std::atomic_bool failed{ false };
+            /// FIN/grace bookkeeping of the control connection (udp_control_channel_policy.h), used
+            /// under lock_.
+            control_channel_state control_state;
         };
 
         struct waiting_query
@@ -622,7 +625,7 @@ namespace proxy
                     reason = "the UDP relay socket failed";
                     close = dns_association_close::relay_failed;
                 }
-                else if (control_channel_closed(association_->control, upstream_options_))
+                else if (control_channel_closed(association_->control, upstream_options_, association_->control_state, now))
                 {
                     reason = "the SOCKS5 control connection closed";
                 }
@@ -837,11 +840,14 @@ namespace proxy
 
         /// Whether the SOCKS5 control connection has closed. Over TLS no data is expected on it after the
         /// UDP ASSOCIATE reply, so readable data (a close_notify) or EOF both mean the association has
-        /// ended. On a plain TCP transport some servers (Xray-core) half-close it and keep relaying, so
-        /// data or EOF does not end it there; a reset or another hard error does (the decision is
-        /// is_control_channel_closed() in udp_control_channel_policy.h). Zero-timeout select: never blocks.
-        [[nodiscard]] static bool control_channel_closed(const SOCKET control,
-            const socks5_upstream_options& upstream_options) noexcept
+        /// ended. On a plain TCP transport a FIN is remembered, and the association is retired only
+        /// when no datagram has been received from the relay for control_eof_grace after it (or after
+        /// the last such datagram); a reset after a FIN follows the same rule. The decision is
+        /// is_control_channel_closed() in udp_control_channel_policy.h, shared with the per-port UDP
+        /// sockets, including the WSAETIMEDOUT exception. Zero-timeout select: never blocks.
+        [[nodiscard]] bool control_channel_closed(const SOCKET control,
+            const socks5_upstream_options& upstream_options, control_channel_state& state,
+            const std::chrono::steady_clock::time_point now) noexcept
         {
             fd_set read_set;
             FD_ZERO(&read_set);
@@ -860,11 +866,7 @@ namespace proxy
                 const auto recv_result = recv(control, &pending_byte, 1, MSG_PEEK);
                 if (recv_result == SOCKET_ERROR)
                 {
-                    const auto error = WSAGetLastError();
-                    // A timed-out receive is not a close here (as before); the keepalive and the
-                    // relay's own failure report a connection that disappeared.
-                    if (error != WSAETIMEDOUT)
-                        probe = { control_channel_probe_kind::recv_failed, error };
+                    probe = { control_channel_probe_kind::recv_failed, WSAGetLastError() };
                 }
                 else
                 {
@@ -874,7 +876,7 @@ namespace proxy
 
             return proxy::is_control_channel_closed(
                 upstream_options.is_tls() ? control_channel_transport::tls : control_channel_transport::plain_tcp,
-                probe);
+                probe, state, session_.last_relay_datagram(), now);
         }
 
         /// Logs what was dropped since the last report: at most every 30 seconds, and on stop().

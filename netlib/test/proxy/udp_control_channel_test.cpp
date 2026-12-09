@@ -1,10 +1,12 @@
 // When the TCP control connection of a SOCKS5 UDP association counts as closed
 // (udp_control_channel_policy.h).
 //
-// Xray-core on a plain TCP transport half-closes the control connection (FIN) after UDP ASSOCIATE
-// and keeps the UDP relay working, so a plain association must survive data and EOF there. Over
-// TLS the same signals mean the proxy ended the session (the encrypted close_notify), so the
-// strict check stays. A reset or another hard socket error ends either.
+// Over TLS the session ends with the control connection, so any readable record (the encrypted
+// close_notify), EOF or hard error retires the association at once. On a plain TCP transport a
+// server may half-close the control connection (FIN) and keep relaying: the FIN is remembered, and
+// the association is retired only when no datagram has been received from the relay for
+// control_eof_grace after the FIN, or after the last such datagram. A reset before any FIN retires
+// it at once; a reset after a FIN follows the same grace rule.
 //
 // The header has no Windows dependencies, so this file also builds outside the Windows test
 // project (see netlib/test/portable/run-portable-tests.sh).
@@ -12,22 +14,29 @@
 #include "pch.h"
 #include "../../src/proxy/udp_control_channel_policy.h"
 
+#include <chrono>
+#include <optional>
+
 namespace
 {
     using proxy::control_channel_probe;
     using proxy::control_channel_probe_kind;
+    using proxy::control_channel_state;
     using proxy::control_channel_transport;
     using proxy::is_control_channel_closed;
+    using namespace std::chrono_literals;
+
+    using clock = std::chrono::steady_clock;
+    using time_point = clock::time_point;
 
     // Winsock error codes (winerror.h values, spelled out so the test needs no Winsock).
     constexpr int wsaeintr = 10004;
     constexpr int wsaewouldblock = 10035;
+    constexpr int wsaenetreset = 10052;
     constexpr int wsaeconnaborted = 10053;
     constexpr int wsaeconnreset = 10054;
-    constexpr int wsaenetreset = 10052;
-    constexpr int wsaenotsock = 10038;
-    constexpr int wsaenetdown = 10050;
     constexpr int wsaetimedout = 10060;
+    constexpr int wsaenotsock = 10038;
 
     constexpr control_channel_probe quiet{};
     constexpr control_channel_probe data{ control_channel_probe_kind::data, 0 };
@@ -45,87 +54,138 @@ namespace
 
     constexpr auto plain = control_channel_transport::plain_tcp;
     constexpr auto tls = control_channel_transport::tls;
+
+    const time_point t0{};
+
+    /// One association's control-channel bookkeeping and the datagrams its relay delivered.
+    struct association
+    {
+        control_channel_transport transport;
+        control_channel_state state{};
+        std::optional<time_point> last_relay{};
+
+        bool poll(const control_channel_probe& probe, const time_point now)
+        {
+            return is_control_channel_closed(transport, probe, state, last_relay, now);
+        }
+
+        void relay_datagram(const time_point now) { last_relay = now; }
+    };
 }
 
 TEST(UdpControlChannel, AnIdleControlConnectionIsOpenOnBothTransports)
 {
-    EXPECT_FALSE(is_control_channel_closed(plain, quiet));
-    EXPECT_FALSE(is_control_channel_closed(tls, quiet));
+    association a{ plain }, b{ tls };
+    EXPECT_FALSE(a.poll(quiet, t0));
+    EXPECT_FALSE(b.poll(quiet, t0 + 1h));
 }
 
-TEST(UdpControlChannel, AGracefulEofKeepsAPlainAssociation)
+TEST(UdpControlChannel, TlsStaysStrict)
 {
-    // Xray-core: FIN after ASSOCIATE, UDP relay still working (issue #202).
-    EXPECT_FALSE(is_control_channel_closed(plain, peer_eof));
-}
-
-TEST(UdpControlChannel, ReadableDataKeepsAPlainAssociation)
-{
-    EXPECT_FALSE(is_control_channel_closed(plain, data));
-}
-
-TEST(UdpControlChannel, EofRetiresATlsAssociation)
-{
-    EXPECT_TRUE(is_control_channel_closed(tls, peer_eof));
-}
-
-TEST(UdpControlChannel, ReadableDataRetiresATlsAssociation)
-{
-    // The encrypted close_notify is the only thing a TLS proxy sends on an idle control connection.
-    EXPECT_TRUE(is_control_channel_closed(tls, data));
-}
-
-TEST(UdpControlChannel, AResetRetiresTheAssociationOnBothTransports)
-{
-    for (const int error : { wsaeconnreset, wsaeconnaborted, wsaenetreset })
+    for (const auto& probe : { peer_eof, data })
     {
-        EXPECT_TRUE(is_control_channel_closed(plain, recv_error(error))) << error;
-        EXPECT_TRUE(is_control_channel_closed(tls, recv_error(error))) << error;
+        association a{ tls };
+        a.relay_datagram(t0); // even a relay that keeps answering does not save a TLS association
+        EXPECT_TRUE(a.poll(probe, t0));
     }
+    association r{ tls };
+    EXPECT_TRUE(r.poll(recv_error(wsaeconnreset), t0));
 }
 
-TEST(UdpControlChannel, OtherHardSocketErrorsRetireTheAssociationOnBothTransports)
+TEST(UdpControlChannel, AFinOnPlainTcpStartsTheGraceAndRetiresWhenTheRelayStaysSilent)
 {
-    for (const int error : { wsaenotsock, wsaenetdown, wsaetimedout })
-    {
-        EXPECT_TRUE(is_control_channel_closed(plain, recv_error(error))) << error;
-        EXPECT_TRUE(is_control_channel_closed(tls, recv_error(error))) << error;
-    }
+    association a{ plain };
+    EXPECT_FALSE(a.poll(peer_eof, t0));
+    EXPECT_FALSE(a.poll(peer_eof, t0 + 4s));
+    EXPECT_TRUE(a.poll(peer_eof, t0 + 5s)) << "grace over, nothing received from the relay";
 }
 
-TEST(UdpControlChannel, ATransientReceiveErrorIsNotAClose)
+TEST(UdpControlChannel, ReadableDataOnPlainTcpIsTreatedLikeAFin)
 {
-    for (const int error : { wsaeintr, wsaewouldblock })
-    {
-        EXPECT_FALSE(is_control_channel_closed(plain, recv_error(error))) << error;
-        EXPECT_FALSE(is_control_channel_closed(tls, recv_error(error))) << error;
-    }
+    association a{ plain };
+    EXPECT_FALSE(a.poll(data, t0));
+    EXPECT_TRUE(a.poll(quiet, t0 + 5s));
 }
 
-TEST(UdpControlChannel, AFailedSelectRetiresTheAssociationUnlessItWasInterrupted)
+TEST(UdpControlChannel, RelayDatagramsAfterTheFinKeepTheAssociation)
 {
-    for (const auto transport : { plain, tls })
+    // The Xray-like case: the control connection is half-closed, the relay keeps working.
+    association a{ plain };
+    EXPECT_FALSE(a.poll(peer_eof, t0));
+    for (int second = 1; second <= 60; ++second)
     {
-        EXPECT_TRUE(is_control_channel_closed(transport, select_error(wsaenotsock)));
-        EXPECT_TRUE(is_control_channel_closed(transport, select_error(wsaenetdown)));
-        EXPECT_FALSE(is_control_channel_closed(transport, select_error(wsaeintr)));
+        a.relay_datagram(t0 + std::chrono::seconds(second));
+        EXPECT_FALSE(a.poll(peer_eof, t0 + std::chrono::seconds(second))) << second;
     }
+    // The relay goes silent: retired a grace after its last datagram.
+    EXPECT_FALSE(a.poll(peer_eof, t0 + 64s));
+    EXPECT_TRUE(a.poll(peer_eof, t0 + 65s));
 }
 
-TEST(UdpControlChannel, TheTransientErrorSetMatchesTheWinsockCodes)
+TEST(UdpControlChannel, ADatagramReceivedBeforeTheFinDoesNotExtendTheGrace)
+{
+    association a{ plain };
+    a.relay_datagram(t0 - 1s);
+    EXPECT_FALSE(a.poll(peer_eof, t0));
+    EXPECT_TRUE(a.poll(quiet, t0 + 5s));
+}
+
+TEST(UdpControlChannel, TheGraceIsCountedFromTheFirstFinOnly)
+{
+    association a{ plain };
+    EXPECT_FALSE(a.poll(peer_eof, t0));
+    EXPECT_FALSE(a.poll(peer_eof, t0 + 3s)); // still readable: not a new FIN
+    EXPECT_TRUE(a.poll(peer_eof, t0 + 5s));
+}
+
+TEST(UdpControlChannel, AResetBeforeAnyFinRetiresAPlainAssociationAtOnce)
+{
+    for (const int error : { wsaeconnreset, wsaeconnaborted, wsaenetreset, wsaenotsock })
+    {
+        association a{ plain };
+        a.relay_datagram(t0); // traffic does not matter before a FIN
+        EXPECT_TRUE(a.poll(recv_error(error), t0)) << error;
+    }
+    association s{ plain };
+    EXPECT_TRUE(s.poll(select_error(wsaenotsock), t0));
+}
+
+TEST(UdpControlChannel, AResetAfterAFinFollowsTheGraceRule)
+{
+    // A keepalive probe finds a fully closed connection: the relay still answers, so keep it.
+    association a{ plain };
+    EXPECT_FALSE(a.poll(peer_eof, t0));
+    a.relay_datagram(t0 + 30s);
+    EXPECT_FALSE(a.poll(recv_error(wsaeconnreset), t0 + 31s));
+    EXPECT_FALSE(a.poll(recv_error(wsaeconnreset), t0 + 34s));
+    EXPECT_TRUE(a.poll(recv_error(wsaeconnreset), t0 + 35s)) << "relay silent for the grace period";
+}
+
+TEST(UdpControlChannel, TransientErrorsChangeNothing)
+{
+    for (const int error : { wsaeintr, wsaewouldblock, wsaetimedout })
+    {
+        association a{ plain }, b{ tls };
+        EXPECT_FALSE(a.poll(recv_error(error), t0)) << error;
+        EXPECT_FALSE(b.poll(recv_error(error), t0)) << error;
+    }
+    association a{ plain }, b{ tls };
+    EXPECT_FALSE(a.poll(select_error(wsaeintr), t0));
+    EXPECT_FALSE(b.poll(select_error(wsaeintr), t0));
+}
+
+TEST(UdpControlChannel, ATransientErrorDoesNotStartTheGrace)
+{
+    association a{ plain };
+    EXPECT_FALSE(a.poll(recv_error(wsaetimedout), t0));
+    EXPECT_FALSE(a.state.graceful_close_seen);
+    EXPECT_FALSE(a.poll(quiet, t0 + 1h));
+}
+
+TEST(UdpControlChannel, TheErrorCodesMatchWinsock)
 {
     EXPECT_EQ(proxy::control_error_interrupted, wsaeintr);
     EXPECT_EQ(proxy::control_error_would_block, wsaewouldblock);
-    EXPECT_TRUE(proxy::is_transient_control_error(wsaeintr));
-    EXPECT_TRUE(proxy::is_transient_control_error(wsaewouldblock));
-    EXPECT_FALSE(proxy::is_transient_control_error(wsaeconnreset));
-    EXPECT_FALSE(proxy::is_transient_control_error(0));
-}
-
-TEST(UdpControlChannel, ThePolicyIsUsableInConstantExpressions)
-{
-    static_assert(!is_control_channel_closed(plain, peer_eof));
-    static_assert(is_control_channel_closed(tls, peer_eof));
-    static_assert(is_control_channel_closed(plain, recv_error(wsaeconnreset)));
-    SUCCEED();
+    EXPECT_EQ(proxy::control_error_timed_out, wsaetimedout);
+    EXPECT_EQ(proxy::control_eof_grace, 5s);
 }
