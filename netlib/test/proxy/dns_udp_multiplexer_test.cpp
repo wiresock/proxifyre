@@ -285,6 +285,12 @@ TEST(DnsQueryTable, ClearForgetsEverythingIncludingRetransmissionIndex)
 
 // --- Association health -----------------------------------------------------------------------
 
+TEST(DnsAssociationHealth, TheControlCloseIsLabelledGraceExpiredOnlyWhenAFinWasSeen)
+{
+    EXPECT_EQ(proxy::dns_control_close_reason(true), proxy::dns_association_close::grace_expired);
+    EXPECT_EQ(proxy::dns_control_close_reason(false), proxy::dns_association_close::normal);
+}
+
 TEST(DnsAssociationHealth, FailedOpensBackOffExponentiallyUpTo30Seconds)
 {
     proxy::dns_association_health<> health;
@@ -324,10 +330,10 @@ TEST(DnsAssociationHealth, AssociationClosingSoonAfterOpeningBacksOff)
     EXPECT_TRUE(health.may_open(t0 + 5s));
 }
 
-TEST(DnsAssociationHealth, AGraceRetireAfterAnswersDoesNotBackOffEvenWhenYoung)
+TEST(DnsAssociationHealth, AGraceRetireAfterANonEmptyRelayDatagramDoesNotBackOffEvenWhenYoung)
 {
     // Plain TCP server that sends FIN right after UDP ASSOCIATE: the association is retired when
-    // the post-FIN grace (5 s) runs out, well before the 30 s minimum age. If it delivered answers,
+    // the post-FIN grace (5 s) runs out, well before the 30 s minimum age. If it received a non-empty datagram from the relay,
     // the next query must reopen it at once instead of waiting 1 s.
     proxy::dns_association_health<> health{ 3, 30s };
     health.on_opened(t0);
@@ -337,7 +343,7 @@ TEST(DnsAssociationHealth, AGraceRetireAfterAnswersDoesNotBackOffEvenWhenYoung)
     EXPECT_TRUE(health.may_open(t0 + 8s));
 }
 
-TEST(DnsAssociationHealth, AGraceRetireWithoutAnswersKeepsTheBackoff)
+TEST(DnsAssociationHealth, AGraceRetireWithoutARelayDatagramKeepsTheBackoff)
 {
     proxy::dns_association_health<> health{ 3, 30s };
     health.on_opened(t0);
@@ -347,7 +353,7 @@ TEST(DnsAssociationHealth, AGraceRetireWithoutAnswersKeepsTheBackoff)
     EXPECT_TRUE(health.may_open(t0 + 9s));
 }
 
-TEST(DnsAssociationHealth, AYoungCloseThatIsNotAGraceRetireStillBacksOffAfterAnswers)
+TEST(DnsAssociationHealth, AYoungCloseThatIsNotAGraceRetireStillBacksOffAfterARelayDatagram)
 {
     proxy::dns_association_health<> health{ 3, 30s };
     health.on_opened(t0);

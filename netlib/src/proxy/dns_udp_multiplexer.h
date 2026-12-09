@@ -539,6 +539,15 @@ namespace proxy
         relay_failed  ///< its UDP relay socket failed
     };
 
+    /// How a closure caused by the SOCKS5 control connection is labelled: grace_expired when a FIN
+    /// (or data) was remembered on a plain TCP control connection, so the association was retired
+    /// because the post-FIN grace ran out; normal for any other control-connection close (a reset
+    /// before any FIN, or a TLS close).
+    [[nodiscard]] constexpr dns_association_close dns_control_close_reason(const bool graceful_close_seen) noexcept
+    {
+        return graceful_close_seen ? dns_association_close::grace_expired : dns_association_close::normal;
+    }
+
     /// What a closure of the shared association should be reported as.
     enum class dns_association_report : uint8_t
     {
@@ -557,6 +566,8 @@ namespace proxy
      *   arriving meanwhile are dropped (Proxy mode never sends DNS directly). An association that
      *   closes less than @p minimum_age after opening, or is retired because it stopped
      *   answering, also delays the next attempt: from the shortest delay again if it worked,
+     *   except that it is not delayed at all when the association received a non-empty datagram
+     *   from the relay and was retired because the post-FIN grace ran out,
      *   growing if it delivered nothing or died within seconds (see on_closed()), so a server
      *   that accepts UDP ASSOCIATE and then fails is not reconnected in a tight loop. The
      *   backoff also resets when an association proves itself: a datagram arrives from the
@@ -636,7 +647,9 @@ namespace proxy
          * - A normal close (control connection or relay socket) of an association at least the
          *   minimum age old resets the backoff: the next query reopens at once.
          * - Otherwise (it was retired for unanswered queries, or it closed younger than the
-         *   minimum age) the next attempt backs off. If the association worked, that is,
+         *   minimum age) the next attempt backs off, unless it was retired because the post-FIN
+         *   grace ran out and it received a non-empty datagram from the relay: then the next query
+         *   reopens at once. If the association worked, that is,
          *   something arrived from the relay and it lived at least minimum_working_life, the
          *   closure is a new outage and the backoff restarts at its shortest delay, so a relay
          *   that keeps answering after every reopen (one whose UDP path dies on idle, or a server
@@ -656,13 +669,15 @@ namespace proxy
             const auto age = now - opened_at_;
             const bool delivered = last_datagram_.has_value();
             const bool silent = close == dns_association_close::silent;
-            // A grace retire after a FIN of an association that delivered answers is not a sign of
-            // a failing server: the relay answered and only the control connection was half-closed.
+            // A grace retire after a FIN of an association that received a non-empty datagram from
+            // the relay is not a sign of a failing server: the relay sent something and only the
+            // control connection was half-closed. (Any non-empty datagram counts, malformed or
+            // unmatched ones too.)
             // Backing off would drop the queries that arrive in the next second.
-            const bool grace_after_answers =
+            const bool grace_after_relay_datagram =
                 close == dns_association_close::grace_expired && delivered;
 
-            if ((!silent && age >= minimum_age_) || grace_after_answers)
+            if ((!silent && age >= minimum_age_) || grace_after_relay_datagram)
                 failures_ = 0;
             else
             {
