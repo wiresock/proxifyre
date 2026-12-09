@@ -1948,13 +1948,24 @@ namespace proxy
          * @brief Sets whether the descendants of the processes that @p proxy_id's application
          *        names match are routed through that proxy too (the rule's "includeChildren").
          *
-         * Must be called before start(): start() decides whether process-tree tracking runs.
+         * Must be called before start(): start() decides whether process-tree tracking runs, so
+         * a change while the router runs could not start or stop it. Such a call is rejected
+         * (logged) and changes nothing; stop() and start() again to apply new flags.
          * This function is thread-safe.
-         * @return false when @p proxy_id is out of range.
+         * @return false when @p proxy_id is out of range or the router is running.
          */
         bool set_proxy_include_children(const size_t proxy_id, const bool include_children)
         {
             std::scoped_lock lock(lock_);
+
+            // start() sets is_active_ before it reads the flags under lock_, so a call that sees it
+            // clear is applied by that start().
+            if (is_active_.load(std::memory_order_acquire))
+            {
+                NETLIB_LOG(log_level::error,
+                    "set_proxy_include_children: includeChildren cannot be changed while the router runs; stop it first");
+                return false;
+            }
 
             if (proxy_id >= proxy_servers_.size())
             {
@@ -2357,8 +2368,9 @@ namespace proxy
                 return select_proxy_port(rules, *process, target_of,
                     [this](const iphelper::network_process& owner, std::vector<inheritance_ancestor>& ancestors)
                     {
-                        // Memoized per (PID, creation time): no tree walk for a known process.
-                        const auto ancestry = process_tree_tracker_.owner_ancestry(owner.id);
+                        // Memoized per (PID, creation time): no tree walk for a known process. The
+                        // row's creation time keeps a later holder of a reused ID from owning it.
+                        const auto ancestry = process_tree_tracker_.owner_ancestry(owner.id, owner.created);
                         ancestors.reserve(ancestry->ancestors.size());
                         for (const auto& ancestor : ancestry->ancestors)
                             ancestors.push_back({ ancestor.pid, ancestor.name, ancestor.path });
@@ -2441,7 +2453,47 @@ namespace proxy
                 std::scoped_lock lock(inherited_logged_lock_);
                 inherited_logged_.clear();
             }
-            inheritance_active_.store(process_tree_tracker_.start(), std::memory_order_release);
+
+            // A tracking failure, including an exception (std::bad_alloc in the seed, a thread that
+            // cannot be created), turns off includeChildren for this run only: the router starts
+            // and every rule keeps matching processes directly, as in 2.9.0.
+            bool started = false;
+            try
+            {
+                started = process_tree_tracker_.start();
+            }
+            catch (const std::exception& e)
+            {
+                NETLIB_LOG(log_level::error, "Process tree tracking failed to start: {}", e.what());
+                stop_tracker_after_failure();
+            }
+            catch (...)
+            {
+                NETLIB_LOG(log_level::error, "Process tree tracking failed to start: unknown exception");
+                stop_tracker_after_failure();
+            }
+
+            if (!started)
+            {
+                NETLIB_LOG(log_level::error,
+                    "includeChildren is disabled for this run because process tracking could not start (see the "
+                    "message above): child processes are not routed through their parent's proxy, and the catch-all "
+                    "keeps its position in the rule order. Every other rule works as configured.");
+            }
+            inheritance_active_.store(started, std::memory_order_release);
+        }
+
+        /// Tears down whatever a failed process_tree_tracker::start() brought up. Never throws.
+        void stop_tracker_after_failure() noexcept
+        {
+            try
+            {
+                process_tree_tracker_.stop();
+            }
+            catch (...)
+            {
+                // Nothing more can be done; tracking stays off.
+            }
         }
 
         /// Stops process-tree tracking (idempotent). Called without lock_.

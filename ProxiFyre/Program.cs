@@ -180,8 +180,10 @@ namespace ProxiFyre
                         LoggerInstance.Warn(
                             $"Failed to enable includeChildren for {appSettings.Socks5ProxyEndpoint}; descendants of its applications are not routed through it.");
                     else if (_logLevel >= LogLevel.Info)
+                        // Only that the flag is set: whether descendants are routed depends on the
+                        // engine's process tracking, which logs that it is running, or an error.
                         LoggerInstance.Info(
-                            $"includeChildren: descendants of the applications associated to {appSettings.Socks5ProxyEndpoint} are routed through the same proxy.");
+                            $"includeChildren is set for {appSettings.Socks5ProxyEndpoint}; its applications' descendants use it while process tracking runs (see the engine log).");
                 }
             }
 

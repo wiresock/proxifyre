@@ -12,7 +12,8 @@
 //      Microsoft-Windows-Kernel-Process {22FB2CD6-0E7B-422B-A0C7-2FAD1FD0E716}, keyword
 //      WINEVENT_KEYWORD_PROCESS (0x10), events 1 (ProcessStart) and 2 (ProcessStop). Events are
 //      decoded with TDH by property name, so no field offset is assumed. ProcessStart's NT image
-//      path is converted to the Win32 form with the drive-letter device map.
+//      path is converted to the Win32 form with the drive-letter device map; a path the map
+//      cannot convert (a volume mounted moments ago) is asked from the new process itself.
 //   2. A seed taken after the session is running: a Toolhelp32 process snapshot (process and
 //      parent IDs) with each process's creation time (GetProcessTimes) and full image path
 //      (QueryFullProcessImageNameW).
@@ -34,7 +35,14 @@
 // that exited within exited_owner_grace is the owner of its socket row (a short-lived helper
 // that connects and exits); a confirmation that fails for any other reason than a protected
 // process leaves the owner unknown (resolve_owner_generation()). After the session was lost the owner is
-// always identified with GetProcessTimes (one syscall per new connection, not per packet). The ancestry is then memoized per
+// always identified with GetProcessTimes (one syscall per new connection, not per packet). A
+// process created after the socket row (liCreateTimestamp) is not its owner: the ID was reused,
+// and the tree's generation at the row's creation, if any, is taken instead.
+// Ancestors: an ancestor the tree still holds as live, or as exited without an exit time, is
+// confirmed with one GetProcessTimes call when the ancestry is walked; if another process held
+// its ID when the child was created, that process is recorded and the walk repeated, so a
+// ProcessStop in flight or lost cannot attach a child to the previous holder of its parent's ID.
+// The ancestry is then memoized per
 // (PID, creation time): every later connection of the same process gets the same answer
 // without walking the tree, and the answer does not change while the process lives. The memo is
 // bounded (memo_limit) and pruned of exited processes by housekeeping.
@@ -58,7 +66,8 @@
 // owner exactly as without includeChildren. If the session stops unexpectedly later, the tree
 // stops learning; the router keeps using what was learned (memoized ancestries, exact
 // (PID, creation time) lookups, no further synchronous recording), so decisions already made
-// do not change. Each reason is logged as a warning.
+// do not change. Each reason is logged as a warning; the router then logs an error that
+// includeChildren is off for the run.
 
 #include <evntrace.h>
 #include <evntcons.h>
@@ -289,19 +298,30 @@ namespace iphelper
          * The owner's generation is resolved first (see the file comment), then the ancestry of
          * that (PID, creation time) is taken from the memo or walked. While the session runs,
          * missing nodes (the owner, or an ancestor that is still alive) are queried synchronously
-         * and recorded before the walk is repeated, at most max_sync_queries times.
+         * and recorded before the walk is repeated, at most max_sync_queries times. So is a
+         * parent ID whose only generations in the tree cannot be the parent (pid_reuse): the real
+         * parent can be a newer holder of the ID whose ProcessStart is still in flight.
          *
-         * An answer that ends at an unknown parent is memoized only once the owner is older than
-         * memo_settle_time, so a parent whose ProcessStart event was still in flight at the first
-         * connection is picked up by the next one. Every routing decision is cached per
-         * connection by the router, so an answer does not change for a connection either way.
+         * Each ancestor whose exit the tree has not seen with a time, and that is the newest
+         * generation of its ID, is confirmed with one GetProcessTimes call (at most
+         * max_ancestor_confirmations per walk): if another process held the ID when the child was
+         * created, the ancestor's exit was in flight or lost, so that process is recorded and the
+         * walk repeated (confirm_ancestor()).
          *
+         * An answer that ends at an unknown or reused parent is memoized only once the owner is
+         * older than memo_settle_time, so a parent whose ProcessStart event was still in flight
+         * at the first connection is picked up by the next one. Every routing decision is cached
+         * per connection by the router, so an answer does not change for a connection either way.
+         *
+         * @param row_created The socket row's creation timestamp (liCreateTimestamp), or 0: a
+         *        process created after it does not own the row (resolve_owner()).
          * @return Never null. stop is owner_unknown when the owner could not be identified.
          */
-        [[nodiscard]] std::shared_ptr<const process_ancestry> owner_ancestry(const std::uint32_t pid)
+        [[nodiscard]] std::shared_ptr<const process_ancestry> owner_ancestry(const std::uint32_t pid,
+            const std::int64_t row_created = 0)
         {
             const bool live_session = running();
-            const std::uint64_t create_time = resolve_owner(pid, live_session);
+            const std::uint64_t create_time = resolve_owner(pid, live_session, row_created);
             if (create_time == 0)
                 return unknown_owner();
 
@@ -313,15 +333,28 @@ namespace iphelper
             }
 
             process_ancestry ancestry;
-            for (std::size_t attempt = 0;; ++attempt)
+            std::size_t queries = 0;
+            std::size_t confirmations = 0;
+            std::vector<std::pair<std::uint32_t, std::uint64_t>> confirmed;
+            for (;;)
             {
                 {
                     std::shared_lock lock(tree_mutex_);
                     ancestry = tree_.ancestors_of(pid, create_time);
                 }
-
-                if (ancestry.stop != ancestry_stop::parent_unknown || attempt >= max_sync_queries || !live_session)
+                if (!live_session)
                     break;
+
+                if (confirm_ancestors(ancestry, confirmed, confirmations))
+                    continue; // a newer holder of an ancestor's ID was recorded: walk again
+
+                const bool missing = ancestry.stop == ancestry_stop::parent_unknown;
+                const bool reused = ancestry.stop == ancestry_stop::pid_reuse;
+                if ((!missing && !reused) || queries >= max_sync_queries)
+                    break;
+                ++queries;
+                if (reused && tree_contains_holder(ancestry.missing_parent_pid))
+                    break; // the ID's current holder is already known: querying adds nothing
                 const auto parent_time = query_and_record(ancestry.missing_parent_pid);
                 if (!parent_time || *parent_time > ancestry.missing_parent_child_create_time)
                     break; // gone, or the ID now belongs to a process created after the child
@@ -329,7 +362,8 @@ namespace iphelper
 
             auto answer = std::make_shared<const process_ancestry>(std::move(ancestry));
             if (answer->stop == ancestry_stop::owner_unknown ||
-                (answer->stop == ancestry_stop::parent_unknown && !settled(create_time)))
+                ((answer->stop == ancestry_stop::parent_unknown || answer->stop == ancestry_stop::pid_reuse) &&
+                    !settled(create_time)))
                 return answer;
 
             std::unique_lock lock(memo_mutex_);
@@ -368,6 +402,8 @@ namespace iphelper
         static constexpr ULONG filter_type_event_id = 0x80000200;     // EVENT_FILTER_TYPE_EVENT_ID
         static constexpr ULONG flush_timer_ms = 50;
         static constexpr std::size_t max_sync_queries = 8;
+        /// GetProcessTimes calls one walk may spend confirming ancestors (ancestor_needs_confirmation()).
+        static constexpr std::size_t max_ancestor_confirmations = 16;
         /// How long after its exit the newest generation of a PID is still taken as the owner of a
         /// socket row when no process holds the ID (see resolve_owner_generation()).
         static constexpr process_tree::clock::duration exited_owner_grace = std::chrono::seconds(60);
@@ -846,6 +882,8 @@ namespace iphelper
                 image = tools::strings::to_upper_invariant(std::move(image));
                 start.path = to_win32_path(image);
                 start.name = std::wstring(file_name_of(image));
+                if (start.path.empty())
+                    start.path = query_started_path(pid, start.create_time);
             }
 
             std::unique_lock lock(tree_mutex_);
@@ -914,6 +952,22 @@ namespace iphelper
         // -------------------------------------------------------------------------------------
         // Snapshot seed and synchronous queries
         // -------------------------------------------------------------------------------------
+
+        /**
+         * @brief The Win32 image path of a process that just started, asked from the process
+         *        itself, for an NT path the device map does not convert: a volume mounted within
+         *        device_map_refresh_interval of the last refresh (the map is not rebuilt for it),
+         *        or one without a drive letter. Empty when the process cannot be opened or the ID
+         *        holds another process.
+         */
+        static std::wstring query_started_path(const DWORD pid, const std::uint64_t create_time)
+        {
+            std::uint64_t actual = 0;
+            std::wstring path;
+            if (create_time == 0 || !query_process(pid, actual, path) || actual != create_time)
+                return {};
+            return path;
+        }
 
         /// Creation time and Win32 image path of a live process; false when it cannot be opened.
         static bool query_process(const DWORD pid, std::uint64_t& create_time, std::wstring& path)
@@ -1058,6 +1112,55 @@ namespace iphelper
         }
 
         /**
+         * @brief Confirms the walk's ancestors that the tree may hold stale (see
+         *        ancestor_needs_confirmation()), nearest first, each (PID, creation time) once per
+         *        owner_ancestry() call and at most max_ancestor_confirmations in total.
+         * @return true when another process held an ancestor's ID when its child was created and
+         *         was recorded, so the walk must be repeated.
+         */
+        bool confirm_ancestors(const process_ancestry& ancestry,
+            std::vector<std::pair<std::uint32_t, std::uint64_t>>& confirmed, std::size_t& confirmations)
+        {
+            std::uint64_t child_create_time = ancestry.owner_create_time;
+            for (const auto& ancestor : ancestry.ancestors)
+            {
+                const std::uint64_t child = child_create_time;
+                child_create_time = ancestor.create_time;
+                if (!ancestor_needs_confirmation(ancestor))
+                    continue;
+                const std::pair key{ ancestor.pid, ancestor.create_time };
+                if (std::find(confirmed.begin(), confirmed.end(), key) != confirmed.end())
+                    continue;
+                if (confirmations >= max_ancestor_confirmations)
+                    return false;
+                ++confirmations;
+                confirmed.push_back(key);
+
+                std::uint64_t holder = 0;
+                const DWORD error = query_create_time(ancestor.pid, holder);
+                if (confirm_ancestor(ancestor.create_time, child, error, holder) != ancestor_confirmation::replaced)
+                    continue;
+                // The ancestor exited before its child was created (its ProcessStop is in flight or
+                // was lost); the process holding the ID now is the parent. Recording it marks the
+                // stale generation exited.
+                if (const auto recorded = query_and_record(ancestor.pid); recorded && *recorded == holder)
+                    return true;
+                return false; // the holder could not be recorded: keep the answer as it is
+            }
+            return false;
+        }
+
+        /// Whether the process holding @p pid now is already in the tree (one GetProcessTimes call).
+        bool tree_contains_holder(const std::uint32_t pid)
+        {
+            std::uint64_t holder = 0;
+            if (query_create_time(pid, holder) != ERROR_SUCCESS || holder == 0)
+                return false;
+            std::shared_lock lock(tree_mutex_);
+            return tree_.contains(pid, holder);
+        }
+
+        /**
          * @brief The creation time of the socket owner @p pid, or 0 when it is not known.
          *
          * While the session runs: a newest generation that is live in the tree is the owner,
@@ -1071,13 +1174,34 @@ namespace iphelper
          * unknown newest generation, or another holder, is queried and recorded. After the session was lost, exits are not seen, so the creation time
          * always comes from Windows (again one syscall per new connection); a short cache is not
          * trusted, so a reused PID cannot be walked as the previous holder.
+         *
+         * A socket row created before the process found this way (holder_postdates_row()) belongs
+         * to an earlier holder of the ID: the tree's generation at the row's creation, or unknown.
          */
-        std::uint64_t resolve_owner(const std::uint32_t pid, const bool live_session)
+        std::uint64_t resolve_owner(const std::uint32_t pid, const bool live_session, const std::int64_t row_created)
         {
             if (pid == 0 || pid == 4)
                 return 0;
-            if (!live_session)
-                return resolve_owner_unmonitored(pid);
+            const std::uint64_t owner = live_session ? resolve_owner_holder(pid) : resolve_owner_unmonitored(pid);
+            if (owner == 0 || !holder_postdates_row(owner, row_created, now_filetime()))
+                return owner;
+            // The process holding the ID was created after the socket row: the row's owner exited
+            // and its ID was reused before the row's first packet was routed. The tree's generation
+            // that existed when the row was created owns it; without one the owner is unknown.
+            std::shared_lock lock(tree_mutex_);
+            return tree_.generation_at(pid, static_cast<std::uint64_t>(row_created)).value_or(0);
+        }
+
+        static std::uint64_t now_filetime() noexcept
+        {
+            FILETIME now{};
+            GetSystemTimeAsFileTime(&now);
+            return filetime_ticks(now);
+        }
+
+        /// The creation time of the process the tree or Windows takes as holding @p pid (see resolve_owner()).
+        std::uint64_t resolve_owner_holder(const std::uint32_t pid)
+        {
 
             auto state = process_tree::pid_state::unknown;
             bool recent_exit = false;

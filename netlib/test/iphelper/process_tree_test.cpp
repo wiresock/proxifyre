@@ -752,3 +752,148 @@ TEST(ImagePathQueryTest, AnotherErrorStopsAtOnceAndAPathBeyondTheLimitIsRefused)
         }).empty());
     EXPECT_EQ(largest, iphelper::image_path_max_size);
 }
+
+TEST(ProcessTreeTest, EvictionNeverRemovesTheParentOfTheProcessBeingRecorded)
+{
+    process_tree::limits limits;
+    limits.max_nodes = 4;
+    process_tree tree(limits);
+    tree.record_start(proc(100, 10, 0, L"CODEX.EXE"), t0);
+    tree.record_start(proc(200, 20, 0, L"OTHER.EXE"), t0);
+    tree.record_start(proc(300, 30, 0, L"LIVE.EXE"), t0);
+    tree.record_start(proc(400, 40, 0, L"LIVE2.EXE"), t0);
+    tree.record_exit(100, 10, 50, t0);       // the oldest tombstone, referenced by nothing yet
+    tree.record_exit(200, 20, 50, t0 + 1s);  // a newer one, also unreferenced
+
+    // A child of codex, created before codex exited, is recorded into a full tree (its start was
+    // late, or it came from a snapshot): codex's tombstone would be the first victim.
+    tree.record_start(proc(500, 45, 100, L"NODE.EXE"), t0 + 2s);
+    EXPECT_TRUE(tree.contains(100, 10)) << "the new process's parent is kept";
+    EXPECT_FALSE(tree.contains(200, 20)) << "another tombstone makes room";
+    EXPECT_EQ(tree.stats().evicted_referenced_tombstones, 0u);
+    EXPECT_EQ(pids(tree.ancestors_of(500)), (std::vector<std::uint32_t>{ 100 }));
+
+    // Only the parent's tombstone is left besides live processes: the start is dropped rather
+    // than recorded without its ancestry.
+    process_tree single(limits);
+    single.record_start(proc(100, 10, 0, L"CODEX.EXE"), t0);
+    single.record_start(proc(300, 30, 0, L"LIVE.EXE"), t0);
+    single.record_start(proc(400, 40, 0, L"LIVE2.EXE"), t0);
+    single.record_start(proc(600, 60, 0, L"LIVE3.EXE"), t0);
+    single.record_exit(100, 10, 50, t0);
+    single.record_start(proc(500, 45, 100, L"NODE.EXE"), t0 + 1s);
+    EXPECT_TRUE(single.contains(100, 10));
+    EXPECT_FALSE(single.contains(500, 45));
+    EXPECT_EQ(single.stats().dropped_starts, 1u);
+
+    // A process without a parent there still evicts the oldest tombstone, as before.
+    single.record_start(proc(700, 70, 0, L"LONE.EXE"), t0 + 2s);
+    EXPECT_FALSE(single.contains(100, 10));
+    EXPECT_TRUE(single.contains(700, 70));
+}
+
+TEST(ProcessTreeTest, AReusedParentReportsItsIdSoTheCallerCanQueryTheHolder)
+{
+    process_tree tree;
+    tree.record_start(proc(300, 30, 0, L"OLD.EXE"), t0);
+    tree.record_exit(300, 30, 40, t0);
+    tree.record_start(proc(500, 50, 300, L"NODE.EXE"), t0); // its real parent 300 (created 45) is not known yet
+
+    auto ancestry = tree.ancestors_of(500);
+    ASSERT_EQ(ancestry.stop, ancestry_stop::pid_reuse);
+    EXPECT_EQ(ancestry.missing_parent_pid, 300u);
+    EXPECT_EQ(ancestry.missing_parent_child_create_time, 50u);
+
+    // The tracker queries the holder of 300 and records it: the walk then succeeds.
+    tree.record_start(proc(300, 45, 0, L"LAUNCHER.EXE"), t0);
+    ancestry = tree.ancestors_of(500);
+    EXPECT_EQ(ancestry.stop, ancestry_stop::root);
+    ASSERT_EQ(pids(ancestry), (std::vector<std::uint32_t>{ 300 }));
+    EXPECT_EQ(ancestry.ancestors[0].create_time, 45u);
+}
+
+TEST(ProcessTreeTest, AncestorsCarryTheirExitTimeAndWhetherTheyAreTheNewestGeneration)
+{
+    process_tree tree;
+    tree.record_start(proc(100, 10, 0, L"ROOT.EXE"), t0);
+    tree.record_start(proc(200, 20, 100, L"CODEX.EXE"), t0);
+    tree.record_start(proc(300, 30, 200, L"NODE.EXE"), t0);
+    tree.record_exit(200, 20, 35, t0);
+    tree.record_start(proc(200, 90, 0, L"LATER.EXE"), t0); // the ID is reused after node started
+    // ROOT's exit is learned without a time (a snapshot no longer lists it).
+    tree.mark_absent_exited({ 200, 300 }, t0 + 1s, t0 + 1s);
+
+    const auto ancestry = tree.ancestors_of(300);
+    ASSERT_EQ(pids(ancestry), (std::vector<std::uint32_t>{ 200, 100 }));
+    EXPECT_TRUE(ancestry.ancestors[0].exited);
+    EXPECT_EQ(ancestry.ancestors[0].exit_time, 35u);
+    EXPECT_FALSE(ancestry.ancestors[0].newest) << "a newer generation of 200 exists";
+    EXPECT_TRUE(ancestry.ancestors[1].exited);
+    EXPECT_EQ(ancestry.ancestors[1].exit_time, 0u);
+    EXPECT_TRUE(ancestry.ancestors[1].newest);
+
+    EXPECT_FALSE(iphelper::ancestor_needs_confirmation(ancestry.ancestors[0])) << "bounded by a newer generation";
+    EXPECT_TRUE(iphelper::ancestor_needs_confirmation(ancestry.ancestors[1])) << "exited at an unknown time";
+
+    iphelper::process_ancestor live{ 1, 10, L"A.EXE", {}, false, 0, true };
+    EXPECT_TRUE(iphelper::ancestor_needs_confirmation(live)) << "its exit may be in flight";
+    live.newest = false;
+    EXPECT_FALSE(iphelper::ancestor_needs_confirmation(live));
+    iphelper::process_ancestor known_exit{ 1, 10, L"A.EXE", {}, true, 50, true };
+    EXPECT_FALSE(iphelper::ancestor_needs_confirmation(known_exit)) << "the walk already checked the exit time";
+}
+
+TEST(ProcessTreeTest, ConfirmingAnAncestorFindsAHolderThatStartedBetweenItAndTheChild)
+{
+    using iphelper::ancestor_confirmation;
+    using iphelper::confirm_ancestor;
+    constexpr std::uint32_t ok = 0;
+
+    // Codex (created 10) exited, its stop event in flight; a launcher (created 40) took its ID
+    // and started the child (created 50).
+    EXPECT_EQ(confirm_ancestor(10, 50, ok, 40), ancestor_confirmation::replaced);
+    EXPECT_EQ(confirm_ancestor(10, 50, ok, 50), ancestor_confirmation::replaced) << "equal times are accepted as parent";
+    // The same process holds the ID: confirmed.
+    EXPECT_EQ(confirm_ancestor(10, 50, ok, 10), ancestor_confirmation::keep);
+    // A holder created after the child: the ID was reused later, the ancestor stands.
+    EXPECT_EQ(confirm_ancestor(10, 50, ok, 60), ancestor_confirmation::keep);
+    // No holder, a protected one, or any failure: nothing better than the tree.
+    EXPECT_EQ(confirm_ancestor(10, 50, iphelper::owner_error_invalid_parameter, 0), ancestor_confirmation::keep);
+    EXPECT_EQ(confirm_ancestor(10, 50, iphelper::owner_error_access_denied, 0), ancestor_confirmation::keep);
+    EXPECT_EQ(confirm_ancestor(10, 50, ok, 0), ancestor_confirmation::keep);
+}
+
+TEST(ProcessTreeTest, TheGenerationAtATimeFollowsTheParentRule)
+{
+    process_tree tree;
+    tree.record_start(proc(300, 100, 0, L"OLD.EXE"), t0);
+    tree.record_exit(300, 100, 200, t0);
+    tree.record_start(proc(300, 300, 0, L"NEW.EXE"), t0);
+
+    EXPECT_EQ(tree.generation_at(300, 150), std::optional<std::uint64_t>(100));
+    EXPECT_FALSE(tree.generation_at(300, 250)) << "the old one had exited, the new one did not exist yet";
+    EXPECT_EQ(tree.generation_at(300, 400), std::optional<std::uint64_t>(300));
+    EXPECT_FALSE(tree.generation_at(300, 50));
+    EXPECT_FALSE(tree.generation_at(300, 0));
+    EXPECT_FALSE(tree.generation_at(999, 150));
+}
+
+TEST(ProcessTreeTest, AHolderCreatedAfterTheSocketRowDoesNotOwnIt)
+{
+    using iphelper::filetime_ticks_per_second;
+    using iphelper::holder_postdates_row;
+    constexpr std::uint64_t now = 134'000'000'000'000'000ull; // 2025
+    constexpr std::int64_t row = static_cast<std::int64_t>(now - 10 * filetime_ticks_per_second);
+
+    EXPECT_TRUE(holder_postdates_row(now - 5 * filetime_ticks_per_second, row, now)) << "created after the row";
+    EXPECT_FALSE(holder_postdates_row(now - 20 * filetime_ticks_per_second, row, now)) << "the row's real owner";
+    EXPECT_FALSE(holder_postdates_row(static_cast<std::uint64_t>(row), row, now)) << "same instant";
+
+    // A timestamp that is not a usable FILETIME never rejects an owner.
+    EXPECT_FALSE(holder_postdates_row(now, 0, now));
+    EXPECT_FALSE(holder_postdates_row(now, -1, now));
+    EXPECT_FALSE(holder_postdates_row(now, 123456789, now)) << "before 2000: not a FILETIME";
+    EXPECT_FALSE(holder_postdates_row(now, static_cast<std::int64_t>(now + 3600 * filetime_ticks_per_second), now))
+        << "in the future";
+    EXPECT_FALSE(holder_postdates_row(0, row, now)) << "unknown holder";
+}

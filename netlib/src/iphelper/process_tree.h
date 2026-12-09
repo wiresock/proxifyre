@@ -33,7 +33,8 @@
 // Bounds: the tree holds at most limits::max_nodes nodes. When it is full, the oldest tombstone
 // that no node references is evicted first; only if every tombstone it looks at is referenced is
 // a referenced one evicted (counted as evicted_referenced_tombstones, because a descendant loses
-// part of its ancestry). A new process is dropped only when every node is a live process
+// part of its ancestry). The tombstone a new process takes as its parent is never evicted to make
+// room for that process. A new process is dropped only when no other tombstone is left
 // (dropped_starts). Live nodes whose exit was never reported (lost ETW events) are reclaimed by
 // mark_absent_exited() from a periodic process snapshot.
 
@@ -72,6 +73,11 @@ namespace iphelper
         std::wstring name;
         std::wstring path;
         bool exited{};
+        /// FILETIME ticks of the exit; 0 while live, or when the exit was learned without a time
+        /// (a lost ProcessStop found by a snapshot, or a newer generation of the ID recorded first).
+        std::uint64_t exit_time{};
+        /// No newer generation of the PID was in the tree when the walk took this ancestor.
+        bool newest{};
     };
 
     /// Why an ancestry walk stopped.
@@ -93,8 +99,10 @@ namespace iphelper
         ancestry_stop stop{ ancestry_stop::owner_unknown };
         /// The creation time of the process the walk started from (0 when it is not in the tree).
         std::uint64_t owner_create_time{};
-        /// For parent_unknown: the missing parent's PID and the creation time of its child (the
-        /// last node reached), so a caller can look the parent up and validate it.
+        /// For parent_unknown and pid_reuse: the parent's PID and the creation time of its child
+        /// (the last node reached), so a caller can look the parent up and validate it. For
+        /// pid_reuse the tree has generations of that ID, but none that can be the parent: the
+        /// real parent may be a newer holder of the ID whose ProcessStart is still in flight.
         std::uint32_t missing_parent_pid{};
         std::uint64_t missing_parent_child_create_time{};
     };
@@ -272,8 +280,11 @@ namespace iphelper
                 }
             }
 
-            // Eviction may erase any PID's entry, so the generations are looked up afterwards.
-            if (node_count_ >= limits_.max_nodes && !evict_one_tombstone())
+            // Eviction may erase any PID's entry, so the generations are looked up afterwards. The
+            // tombstone the new process will take as its parent is not referenced by anything yet
+            // (the child's link is added below), so it is protected explicitly: evicting it would
+            // cut the new process off from its ancestry at once.
+            if (node_count_ >= limits_.max_nodes && !evict_one_tombstone(parent_key_of(record)))
             {
                 ++dropped_starts_;
                 if (const auto empty = by_pid_.find(record.pid); empty != by_pid_.end() && empty->second.empty())
@@ -442,6 +453,25 @@ namespace iphelper
             return newest.create_time;
         }
 
+        /**
+         * @brief The creation time of the generation of @p pid that existed at @p time (FILETIME
+         *        ticks): the newest one created no later than @p time that had not exited before
+         *        it, the same rule that selects a parent. None when no such generation is known.
+         *
+         * Used for a socket row whose creation timestamp predates the process that holds the ID
+         * now: the row belongs to an earlier holder.
+         */
+        [[nodiscard]] std::optional<std::uint64_t> generation_at(const std::uint32_t pid, const std::uint64_t time) const
+        {
+            const auto it = by_pid_.find(pid);
+            if (it == by_pid_.end() || time == 0)
+                return std::nullopt;
+            const auto candidate = select_parent(it->second, time);
+            if (candidate.parent == nullptr)
+                return std::nullopt;
+            return candidate.parent->create_time;
+        }
+
         /// Whether (pid, create_time) is in the tree.
         [[nodiscard]] bool contains(const std::uint32_t pid, const std::uint64_t create_time) const
         {
@@ -514,6 +544,11 @@ namespace iphelper
                     // Only generations without a creation time: the parent cannot be validated.
                     result.stop = candidate.unvalidated && !candidate.newer ? ancestry_stop::unknown_time
                                                                             : ancestry_stop::pid_reuse;
+                    if (result.stop == ancestry_stop::pid_reuse)
+                    {
+                        result.missing_parent_pid = current->parent_pid;
+                        result.missing_parent_child_create_time = current->create_time;
+                    }
                     return result;
                 }
                 const node* parent = candidate.parent;
@@ -528,8 +563,8 @@ namespace iphelper
                     return result;
                 }
 
-                result.ancestors.push_back(
-                    process_ancestor{ parent_pid, parent->create_time, parent->name, parent->path, parent->exited });
+                result.ancestors.push_back(process_ancestor{ parent_pid, parent->create_time, parent->name,
+                    parent->path, parent->exited, parent->exit_time, parent == &parent_it->second.back() });
                 current = parent;
                 current_pid = parent_pid;
             }
@@ -736,26 +771,49 @@ namespace iphelper
             return false;
         }
 
-        /// Evicts the oldest tombstone that no node references, or the oldest one at all.
-        bool evict_one_tombstone()
+        using node_key = std::pair<std::uint32_t, std::uint64_t>;
+
+        /// The (PID, creation time) of the tombstone a process being recorded will take as its
+        /// parent, if it has one: such a tombstone must survive the eviction that makes room
+        /// for the process.
+        [[nodiscard]] std::optional<node_key> parent_key_of(const process_start_record& record) const
         {
-            if (tombstones_.empty())
-                return false;
-            auto victim = tombstones_.begin();
+            if (record.parent_pid == 0 || record.create_time == 0 || record.parent_pid == record.pid)
+                return std::nullopt;
+            const auto it = by_pid_.find(record.parent_pid);
+            if (it == by_pid_.end())
+                return std::nullopt;
+            const auto candidate = select_parent(it->second, record.create_time);
+            if (candidate.parent == nullptr || !candidate.parent->exited)
+                return std::nullopt;
+            return node_key{ record.parent_pid, candidate.parent->create_time };
+        }
+
+        /// Evicts the oldest tombstone that no node references, or the oldest one at all, never
+        /// @p keep. False when there is nothing to evict.
+        bool evict_one_tombstone(const std::optional<node_key>& keep = std::nullopt)
+        {
+            auto victim = tombstones_.end();
+            auto oldest = tombstones_.end();
             std::size_t inspected = 0;
             for (auto it = tombstones_.begin(); it != tombstones_.end() && inspected < eviction_scan; ++it, ++inspected)
             {
+                if (keep && it->second == *keep)
+                    continue;
                 if (!is_referenced(it->second.first, it->second.second))
                 {
                     victim = it;
                     break;
                 }
-                if (std::next(it) == tombstones_.end() || inspected + 1 == eviction_scan)
-                {
-                    ++evicted_referenced_tombstones_;
-                    victim = tombstones_.begin();
-                    break;
-                }
+                if (oldest == tombstones_.end())
+                    oldest = it;
+            }
+            if (victim == tombstones_.end())
+            {
+                if (oldest == tombstones_.end())
+                    return false; // no tombstone, or only the protected one
+                ++evicted_referenced_tombstones_;
+                victim = oldest;
             }
             const auto [pid, create_time] = victim->second;
             tombstones_.erase(victim);
@@ -896,6 +954,78 @@ namespace iphelper
         if (error == owner_error_access_denied)
             return live ? owner_resolution::use_tree : owner_resolution::query_new;
         return live ? owner_resolution::unknown : owner_resolution::query_new;
+    }
+
+    /**
+     * @brief Whether an ancestor taken from the tree must be confirmed with Windows before a
+     *        descendant inherits from it.
+     *
+     * The tree accepts as a parent a generation whose exit it has not seen (a ProcessStop still
+     * in flight, or lost) and one marked exited without an exit time. In both cases the ID may
+     * have been given to another process before the child was created, and that process,
+     * whose ProcessStart may also still be in flight, is then the real parent. Only the newest
+     * generation of an ID can be stale this way: a newer one bounds the older one's life.
+     */
+    [[nodiscard]] inline bool ancestor_needs_confirmation(const process_ancestor& ancestor) noexcept
+    {
+        return ancestor.newest && ancestor.create_time != 0 && (!ancestor.exited || ancestor.exit_time == 0);
+    }
+
+    /// The outcome of asking Windows who holds an ancestor's process ID (see confirm_ancestor()).
+    enum class ancestor_confirmation : std::uint8_t
+    {
+        keep,     ///< the tree's ancestor stands (confirmed, or nothing better is known)
+        replaced  ///< another process held the ID when the child was created: record it and walk again
+    };
+
+    /**
+     * @brief Decides whether an ancestor stands, from the creation time of the process that holds
+     *        its ID now.
+     *
+     * @param ancestor_create_time The ancestor's creation time in the tree.
+     * @param child_create_time    The creation time of the ancestor's child in the walk.
+     * @param error                ERROR_SUCCESS, or the OpenProcess/GetProcessTimes error.
+     * @param holder_create_time   On success: the creation time of the process holding the ID.
+     *
+     * A holder created after the ancestor and no later than the child means the ancestor had
+     * exited before the child was created, so the holder is the child's parent. A holder created
+     * after the child says nothing against the ancestor (the ID was reused later), and a failed
+     * query (no holder, or a protected one) gives nothing better than the tree.
+     */
+    [[nodiscard]] inline ancestor_confirmation confirm_ancestor(const std::uint64_t ancestor_create_time,
+        const std::uint64_t child_create_time, const std::uint32_t error, const std::uint64_t holder_create_time) noexcept
+    {
+        if (error != 0 || holder_create_time == 0)
+            return ancestor_confirmation::keep;
+        if (holder_create_time > ancestor_create_time && holder_create_time <= child_create_time)
+            return ancestor_confirmation::replaced;
+        return ancestor_confirmation::keep;
+    }
+
+    /// FILETIME ticks of 2000-01-01 00:00 UTC; a socket timestamp before it is not a FILETIME.
+    inline constexpr std::uint64_t filetime_year_2000 = 125911584000000000ull;
+    /// FILETIME ticks per second.
+    inline constexpr std::uint64_t filetime_ticks_per_second = 10'000'000ull;
+
+    /**
+     * @brief Whether a socket row's creation timestamp shows that the process created at
+     *        @p holder_create_time cannot own it.
+     *
+     * The owner-module tables report when the connection or endpoint was created
+     * (liCreateTimestamp, FILETIME). A process created after that holds the row's PID only
+     * because the owner exited and Windows gave the ID to it. A timestamp that is 0, before
+     * 2000, or later than @p now_filetime plus a minute is not trusted, so the check never
+     * rejects an owner on a value it cannot interpret.
+     */
+    [[nodiscard]] inline bool holder_postdates_row(const std::uint64_t holder_create_time, const std::int64_t row_created,
+        const std::uint64_t now_filetime) noexcept
+    {
+        if (row_created <= 0 || holder_create_time == 0)
+            return false;
+        const auto row = static_cast<std::uint64_t>(row_created);
+        if (row < filetime_year_2000 || row > now_filetime + 60 * filetime_ticks_per_second)
+            return false;
+        return holder_create_time > row;
     }
 
     /// Where a growing path buffer starts and stops (the limits owner_module_resolver uses).
