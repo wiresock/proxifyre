@@ -844,7 +844,7 @@ namespace proxy
         /// when no datagram has been received from the relay for control_eof_grace after it (or after
         /// the last such datagram); a reset after a FIN follows the same rule. The decision is
         /// is_control_channel_closed() in udp_control_channel_policy.h, shared with the per-port UDP
-        /// sockets, including the WSAETIMEDOUT exception. Zero-timeout select: never blocks.
+        /// sockets. A WSAETIMEDOUT (keepalive gave up) is a hard error there, as on main. Zero-timeout select: never blocks.
         [[nodiscard]] bool control_channel_closed(const SOCKET control,
             const socks5_upstream_options& upstream_options, control_channel_state& state,
             const std::chrono::steady_clock::time_point now) noexcept

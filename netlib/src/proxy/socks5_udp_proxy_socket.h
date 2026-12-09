@@ -142,8 +142,10 @@ namespace proxy
         /// <summary>
         /// Timestamp of the last processed packet for this session.
         /// Used to determine session activity and for idle timeout checks.
+        /// Stored as steady_clock ticks: written by the I/O completion threads and read by the
+        /// removal scan, so it is atomic.
         /// </summary>
-        std::chrono::steady_clock::time_point timestamp_;
+        std::atomic<std::int64_t> timestamp_ticks_;
 
         /// <summary>
         /// SOCKS5 TCP control connection socket used for UDP association with the proxy server.
@@ -283,6 +285,13 @@ namespace proxy
                 last_relay_datagram(), std::chrono::steady_clock::now());
         }
 
+        /// When a packet was last processed in either direction.
+        [[nodiscard]] std::chrono::steady_clock::time_point last_activity() const noexcept
+        {
+            return std::chrono::steady_clock::time_point(
+                std::chrono::steady_clock::duration(timestamp_ticks_.load(std::memory_order_relaxed)));
+        }
+
         /// When a datagram was last received from the relay (not sent to it), if any.
         [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> last_relay_datagram() const noexcept
         {
@@ -329,7 +338,7 @@ namespace proxy
             const log_level log_level = log_level::error,
             std::shared_ptr<std::ostream> log_stream = nullptr)
             : logger(log_level, std::move(log_stream)),
-            timestamp_{ std::chrono::steady_clock::now() },
+            timestamp_ticks_{ std::chrono::steady_clock::now().time_since_epoch().count() },
             socks_socket_(socks_socket),
             packet_pool_(packet_pool),
             local_socket_(local_socket),
@@ -573,7 +582,7 @@ namespace proxy
             const auto explicitly_closed = ready_for_removal_.load();
             const auto control_channel_closed = !explicitly_closed && is_control_channel_closed();
             if (!explicitly_closed && !control_channel_closed &&
-                (std::chrono::steady_clock::now() - timestamp_ <= 5min))
+                (std::chrono::steady_clock::now() - last_activity() <= 5min))
                 return false;
 
             if (control_channel_closed)
@@ -670,11 +679,12 @@ namespace proxy
          */
         void process_receive_buffer_complete(const uint32_t io_size, per_io_context_t* io_context)
         {
-            timestamp_ = std::chrono::steady_clock::now();
+            const auto received_at = std::chrono::steady_clock::now().time_since_epoch().count();
+            timestamp_ticks_.store(received_at, std::memory_order_relaxed);
             if (!io_context->is_local && io_size > 0)
             {
                 // A datagram from the relay shows the relay is alive (the post-FIN grace rule).
-                last_relay_datagram_ticks_.store(timestamp_.time_since_epoch().count(), std::memory_order_release);
+                last_relay_datagram_ticks_.store(received_at, std::memory_order_release);
             }
 
             NETLIB_DEBUG("process_receive_buffer_complete: Processing {} bytes from {} socket ({}:{})",

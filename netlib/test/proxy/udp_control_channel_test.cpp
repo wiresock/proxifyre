@@ -161,9 +161,9 @@ TEST(UdpControlChannel, AResetAfterAFinFollowsTheGraceRule)
     EXPECT_TRUE(a.poll(recv_error(wsaeconnreset), t0 + 35s)) << "relay silent for the grace period";
 }
 
-TEST(UdpControlChannel, TransientErrorsChangeNothing)
+TEST(UdpControlChannel, InterruptedAndWouldBlockChangeNothing)
 {
-    for (const int error : { wsaeintr, wsaewouldblock, wsaetimedout })
+    for (const int error : { wsaeintr, wsaewouldblock })
     {
         association a{ plain }, b{ tls };
         EXPECT_FALSE(a.poll(recv_error(error), t0)) << error;
@@ -174,12 +174,64 @@ TEST(UdpControlChannel, TransientErrorsChangeNothing)
     EXPECT_FALSE(b.poll(select_error(wsaeintr), t0));
 }
 
+TEST(UdpControlChannel, ATimedOutConnectionIsAHardErrorBeforeAnyFin)
+{
+    // recv() runs only after select() reported the socket readable, so WSAETIMEDOUT there is the
+    // connection failing (an aborted keepalive), not a receive timeout. Same as on main.
+    association tls_association{ tls };
+    EXPECT_TRUE(tls_association.poll(recv_error(wsaetimedout), t0));
+
+    association plain_association{ plain };
+    plain_association.relay_datagram(t0);
+    EXPECT_TRUE(plain_association.poll(recv_error(wsaetimedout), t0));
+}
+
+TEST(UdpControlChannel, ATimedOutConnectionAfterAFinFollowsTheGraceRule)
+{
+    association a{ plain };
+    EXPECT_FALSE(a.poll(peer_eof, t0));
+    a.relay_datagram(t0 + 10s);
+    EXPECT_FALSE(a.poll(recv_error(wsaetimedout), t0 + 12s)) << "the relay still answers";
+    EXPECT_TRUE(a.poll(recv_error(wsaetimedout), t0 + 15s));
+}
+
+TEST(UdpControlChannel, AKeepaliveFailureEndsAnAssociationThatKeepsSending)
+{
+    // The black-hole scenario: the control connection died silently, keepalive aborted it, and the
+    // application keeps sending (outbound traffic is not a sign of life). Every scan reports the
+    // timeout, and the association must go at the first scan.
+    association a{ plain };
+    for (int scan = 0; scan < 3; ++scan)
+        a.poll(quiet, t0 + std::chrono::seconds(scan));
+    EXPECT_TRUE(a.poll(recv_error(wsaetimedout), t0 + 110s));
+}
+
 TEST(UdpControlChannel, ATransientErrorDoesNotStartTheGrace)
 {
     association a{ plain };
-    EXPECT_FALSE(a.poll(recv_error(wsaetimedout), t0));
+    EXPECT_FALSE(a.poll(recv_error(wsaewouldblock), t0));
     EXPECT_FALSE(a.state.graceful_close_seen);
     EXPECT_FALSE(a.poll(quiet, t0 + 1h));
+}
+
+TEST(UdpControlChannel, AFinAndAResetInOneScanRetireAtOnce)
+{
+    // The peek reports only the reset, so the FIN is never seen. Documented limit; rare, because
+    // the client never writes on the control connection.
+    association a{ plain };
+    a.relay_datagram(t0);
+    EXPECT_TRUE(a.poll(recv_error(wsaeconnreset), t0));
+}
+
+TEST(UdpControlChannel, OnlyRelayDatagramsKeepAPostFinAssociation)
+{
+    // Datagrams sent to the relay are not passed to the policy at all: a flow the relay never
+    // answers is retired a grace after the FIN, however much the application sends.
+    association a{ plain };
+    EXPECT_FALSE(a.poll(peer_eof, t0));
+    for (int second = 1; second < 5; ++second)
+        EXPECT_FALSE(a.poll(peer_eof, t0 + std::chrono::seconds(second)));
+    EXPECT_TRUE(a.poll(peer_eof, t0 + 5s));
 }
 
 TEST(UdpControlChannel, TheErrorCodesMatchWinsock)

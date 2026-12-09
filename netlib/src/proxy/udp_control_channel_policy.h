@@ -56,7 +56,10 @@ namespace proxy
         return error == control_error_interrupted || error == control_error_would_block;
     }
 
-    /// Winsock WSAETIMEDOUT: a receive with SO_RCVTIMEO that got nothing.
+    /// Winsock WSAETIMEDOUT. Not transient here: the control socket is polled with a zero-timeout
+    /// select() and recv() only runs once it reports the socket readable, so the call cannot wait
+    /// and SO_RCVTIMEO (5 s on this socket) cannot expire. A WSAETIMEDOUT at that point is the
+    /// connection itself having failed, typically an aborted keepalive or retransmission timeout.
     inline constexpr int control_error_timed_out = 10060;
 
     /**
@@ -67,7 +70,7 @@ namespace proxy
         quiet,      ///< nothing to read: no change
         graceful,   ///< readable data, or EOF: the peer closed its sending side (FIN) or sent something
         reset,      ///< a hard socket error: reset, abort, lost network, invalid socket
-        transient   ///< interrupted, would block, or timed out: no change
+        transient   ///< interrupted or would block: no change
     };
 
     [[nodiscard]] constexpr control_channel_observation observe_control_channel(
@@ -81,7 +84,7 @@ namespace proxy
         case control_channel_probe_kind::eof:
             return control_channel_observation::graceful;
         case control_channel_probe_kind::recv_failed:
-            return is_transient_control_error(probe.error) || probe.error == control_error_timed_out
+            return is_transient_control_error(probe.error)
                 ? control_channel_observation::transient
                 : control_channel_observation::reset;
         case control_channel_probe_kind::select_failed:
@@ -122,6 +125,12 @@ namespace proxy
      * before any FIN retires it at once; a reset after a FIN follows the same grace rule, so a
      * keepalive probe that finds a fully closed connection does not tear down a relay that still
      * answers. Transient errors and a quiet connection change nothing (before a FIN).
+     *
+     * Limits: only datagrams received from the relay refresh the grace, so a flow the relay never
+     * answers (one-way RTP, syslog) or answers less often than control_eof_grace is re-associated
+     * about every control_eof_grace plus one scan after a FIN. A FIN and a reset that arrive within
+     * one scan are seen as a reset only, so the association is retired at once (the client never
+     * writes on the control connection, which makes this rare, and the cost is one re-association).
      *
      * @param last_relay_datagram When a datagram was last received from the relay (not sent to it);
      *        none when none was received since the association opened.
