@@ -342,6 +342,28 @@ namespace ProxiFyre.Configuration
             StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
+        /// Where Windows and common installers put the shells and terminal hosts of
+        /// ChainShellAndLauncherNames, for path-form exclusions (a folder, a full path, or a path
+        /// pattern). The drive is replaced by the entry's own drive letter, if it names one.
+        /// </summary>
+        private static readonly string[] ChainShellAndLauncherPaths =
+        {
+            @"C:\Windows\System32\cmd.exe",
+            @"C:\Windows\SysWOW64\cmd.exe",
+            @"C:\Windows\System32\conhost.exe",
+            @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+            @"C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe",
+            @"C:\Program Files\PowerShell\7\pwsh.exe",
+            @"C:\Windows\System32\wsl.exe",
+            @"C:\Windows\System32\bash.exe",
+            @"C:\Program Files\Git\bin\bash.exe",
+            @"C:\Program Files\Git\usr\bin\bash.exe",
+            @"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.0.0.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe",
+            @"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.0.0.0_x64__8wekyb3d8bbwe\OpenConsole.exe",
+            @"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.0.0.0_x64__8wekyb3d8bbwe\wt.exe"
+        };
+
+        /// <summary>
         /// The "includeChildren" flag: an ignored value, a flag without effect, and roots whose
         /// descendants are most of the session.
         /// </summary>
@@ -429,13 +451,28 @@ namespace ProxiFyre.Configuration
         }
 
         /// <summary>
+        /// The message for named entries beside the catch-all in one rule, or null when they are
+        /// not redundant. With includeChildren they still count: the catch-all entry is never an
+        /// inheritance root, while a named entry makes its application's descendants use this
+        /// rule before a farther ancestor's includeChildren rule is considered.
+        /// </summary>
+        public static string NamedEntriesBesideCatchAllMessage(bool includeChildren)
+        {
+            return includeChildren
+                ? null
+                : "Named application entries in a catch-all rule are redundant because the empty match reaches every remaining application.";
+        }
+
+        /// <summary>
         /// An exclusion also ends child-process inheritance: the engine walks a process's ancestors
         /// from the nearest one, and an ancestor that matches an exclusion stops the walk, so
         /// nothing further up is inherited. Excluding a shell or launcher that includeChildren
         /// applications start their helpers through (cmd, powershell, ...) therefore cuts those
-        /// helpers off from the application's proxy. Only file-name entries are checked, against the
+        /// helpers off from the application's proxy. File-name entries are checked against the
         /// names in ChainShellAndLauncherNames (shells and terminal hosts; system processes are not
-        /// started by applications), because the path of an ancestor is not known here.
+        /// started by applications); path-form entries (a folder such as C:\Windows\System32\, a
+        /// full path, or a path pattern) against the usual locations of those programs,
+        /// ChainShellAndLauncherPaths, matched as the engine matches an exclusion.
         /// </summary>
         private static void ValidateIncludeChildrenExclusions(IList<ProxyRule> rules, IList<string> excludes,
             ICollection<ValidationIssue> issues)
@@ -449,13 +486,20 @@ namespace ProxiFyre.Configuration
                 if (string.IsNullOrWhiteSpace(entry))
                     continue;
                 entry = entry.Trim();
-                if (entry.IndexOfAny(new[] { '\\', '/', '*', '?' }) >= 0)
-                    continue;
-
-                var shell = ChainShellAndLauncherNames
-                    .Where(root => (root + ".exe").IndexOf(entry, StringComparison.OrdinalIgnoreCase) >= 0)
-                    .OrderBy(root => root, StringComparer.OrdinalIgnoreCase)
-                    .FirstOrDefault();
+                string shell;
+                if (ApplicationMatchPattern.IsPathForm(entry))
+                {
+                    shell = ShellPathMatchedByExclusion(entry);
+                }
+                else
+                {
+                    if (ApplicationMatchPattern.HasWildcard(entry))
+                        continue; // a file name with a wildcard never matches
+                    shell = ChainShellAndLauncherNames
+                        .Where(root => (root + ".exe").IndexOf(entry, StringComparison.OrdinalIgnoreCase) >= 0)
+                        .OrderBy(root => root, StringComparer.OrdinalIgnoreCase)
+                        .FirstOrDefault();
+                }
                 if (shell == null)
                     continue;
 
@@ -466,6 +510,34 @@ namespace ProxiFyre.Configuration
                     "includeChildren application further up. Exclude the specific programs instead.",
                     "excludes[" + index + "]"));
             }
+        }
+
+        /// <summary>
+        /// The file name (lower-case, without ".exe") of the first shell or terminal host in
+        /// ChainShellAndLauncherPaths that a path-form exclusion matches, or null. A path pattern
+        /// must match the whole path; any other path-form entry is a substring of it. Each
+        /// location is tried on the entry's drive when the entry starts with one.
+        /// </summary>
+        private static string ShellPathMatchedByExclusion(string entry)
+        {
+            var normalized = ApplicationMatchPattern.Normalize(entry);
+            var pattern = ApplicationMatchPattern.IsPathPattern(normalized);
+            var drive = normalized.Length >= 2 && normalized[1] == ':' && char.IsLetter(normalized[0])
+                ? normalized.Substring(0, 2)
+                : null;
+            foreach (var location in ChainShellAndLauncherPaths)
+            {
+                var path = drive == null ? location : drive + location.Substring(2);
+                var matches = pattern
+                    ? ApplicationMatchPattern.IsMatch(normalized, path)
+                    : path.IndexOf(normalized, StringComparison.OrdinalIgnoreCase) >= 0;
+                if (!matches)
+                    continue;
+                // Not System.IO.Path: these are Windows paths on any platform the validator runs on.
+                var name = path.Substring(path.LastIndexOf('\\') + 1);
+                return name.Substring(0, name.Length - ".exe".Length).ToLowerInvariant();
+            }
+            return null;
         }
 
         /// <summary>

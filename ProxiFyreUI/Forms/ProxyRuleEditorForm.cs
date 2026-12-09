@@ -276,7 +276,13 @@ namespace ProxiFyreUI.Forms
             if (catchAllOrderingWarning != null)
                 warnings.Add(catchAllOrderingWarning);
             if (catchAllCheckBox.Checked && applicationsListBox.Items.Count > 0)
-                warnings.Add("Warning: Named application entries in a catch-all rule are redundant because the empty match reaches every remaining application.");
+            {
+                // With includeChildren the named entries are inheritance roots, so not redundant.
+                var namedEntriesMessage = ConfigurationValidator.NamedEntriesBesideCatchAllMessage(
+                    includeChildrenCheckBox.Checked);
+                if (namedEntriesMessage != null)
+                    warnings.Add("Warning: " + namedEntriesMessage);
+            }
             if (allowInvalidCertificateCheckBox.Checked)
                 warnings.Add(string.IsNullOrWhiteSpace(normalizedPin)
                     ? "SECURITY WARNING: Normal certificate validation is disabled and no certificate pin authenticates the server."

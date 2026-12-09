@@ -288,9 +288,55 @@ namespace ProxiFyre.Tests
             var configuration = TestModels.ValidConfiguration();
             configuration.Proxies[0].AppNames = new List<string> { "codex" };
             configuration.Proxies[0].IncludeChildren = true;
-            configuration.Excludes = new List<string> { "chrome", "", @"C:\Windows\System32\", "C:/Tools/**", "*cmd*" };
+            configuration.Excludes = new List<string>
+            {
+                "chrome", "", "C:/Tools/**", "*cmd*", @"C:\Program Files\Google\", @"C:\Windows\System32\notepad.exe",
+                @"C:\Windows\*.exe", @"D:\Games\**", @"\\server\share\"
+            };
 
             Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN"), Is.Empty);
+        }
+
+        [TestCase(@"C:\Windows\System32\", "cmd")]
+        [TestCase(@"c:/windows/system32", "cmd")]
+        [TestCase(@"\System32\", "cmd")]
+        [TestCase(@"D:\Windows\System32\", "cmd")]
+        [TestCase(@"C:\Windows\**", "cmd")]
+        [TestCase(@"C:\Windows\System32\WindowsPowerShell\", "powershell")]
+        [TestCase(@"C:\Windows\System32\conhost.exe", "conhost")]
+        [TestCase(@"C:\Program Files\PowerShell\", "pwsh")]
+        [TestCase(@"C:\Program Files\PowerShell\*\pwsh.exe", "pwsh")]
+        [TestCase(@"\Git\usr\bin\", "bash")]
+        [TestCase(@"C:\Program Files\WindowsApps\**", "windowsterminal")]
+        public void PathExclusionsCoveringAShellBreakTheChainAndAreWarned(string exclusion, string shell)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Proxies[0].IncludeChildren = true;
+            configuration.Excludes = new List<string> { "unrelated", exclusion };
+
+            var issue = IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN").Single();
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            Assert.That(issue.Path, Is.EqualTo("excludes[1]"));
+            StringAssert.Contains(shell + ".exe", issue.Message);
+        }
+
+        [Test]
+        public void PathExclusionsCoveringAShellAreNotWarnedWithoutAnActiveIncludeChildrenRule()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Excludes = new List<string> { @"C:\Windows\System32\" };
+
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN"), Is.Empty);
+        }
+
+        [Test]
+        public void NamedEntriesBesideTheCatchAllAreRedundantOnlyWithoutIncludeChildren()
+        {
+            StringAssert.Contains("redundant", ConfigurationValidator.NamedEntriesBesideCatchAllMessage(false));
+            // With includeChildren a named entry is an inheritance root; the catch-all entry never is.
+            Assert.That(ConfigurationValidator.NamedEntriesBesideCatchAllMessage(true), Is.Null);
         }
 
         [TestCase("svchost")]
