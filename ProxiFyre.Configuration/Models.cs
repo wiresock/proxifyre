@@ -93,7 +93,7 @@ namespace ProxiFyre.Configuration
         public List<string> AppNames { get; set; }
 
         /// <summary>
-        /// When true, the descendants (at any depth) of every process this rule's appNames match
+        /// When true, the descendants (up to 256 process levels) of every process this rule's appNames match
         /// directly are routed through the same proxy, including executables outside the
         /// application's folder. Inheritance follows process instances, not names. Written only
         /// when true; omitted, null, or false means off, so existing configurations are unchanged.

@@ -356,7 +356,7 @@ namespace Socksifier
         /// routed through that proxy too (the rule's includeChildren). Must be called before Start().
         /// </summary>
         /// <param name="proxy">The proxy handle.</param>
-        /// <param name="includeChildren">True to route descendants at any depth.</param>
+        /// <param name="includeChildren">True to route descendants up to 256 process levels.</param>
         /// <returns>True if the setting was applied, otherwise false.</returns>
         bool SetIncludeChildren(IntPtr proxy, bool includeChildren);
 

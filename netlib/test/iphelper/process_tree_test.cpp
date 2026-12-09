@@ -959,3 +959,45 @@ TEST(ProcessTreeTest, OnlyFailuresThatCanRecurForTheSameProcessAreNegativelyCach
     EXPECT_TRUE(negative_cache_query_failure(0)) << "opened, but no usable path or time";
     EXPECT_TRUE(negative_cache_query_failure(31));
 }
+
+TEST(ProcessTreeTest, TheDefaultDepthLimitIs256Ancestors)
+{
+    EXPECT_EQ(process_tree::limits{}.max_depth, 256u);
+    process_tree tree;
+    // A chain of 300 processes, PIDs 100 .. 399, each started by the previous one; codex is a root.
+    tree.record_start(proc(100, 100, 0, L"CODEX.EXE"), t0);
+    for (std::uint32_t pid = 101; pid < 400; ++pid)
+        tree.record_start(proc(pid, pid, pid - 1, L"P.EXE"), t0);
+
+    // A descendant 256 process levels below codex still reaches it (and the walk sees the root).
+    auto at_limit = tree.ancestors_of(100 + 256);
+    EXPECT_EQ(at_limit.ancestors.size(), 256u);
+    EXPECT_EQ(at_limit.stop, ancestry_stop::root);
+    EXPECT_EQ(at_limit.ancestors.back().pid, 100u);
+
+    // One level further, the walk stops at the limit before codex.
+    auto beyond = tree.ancestors_of(100 + 257);
+    EXPECT_EQ(beyond.ancestors.size(), 256u);
+    EXPECT_EQ(beyond.stop, ancestry_stop::depth_limit);
+    EXPECT_EQ(beyond.ancestors.back().pid, 101u);
+}
+
+TEST(ProcessTreeTest, ARestartLosesAncestryThroughProcessesThatHadExited)
+{
+    // Known limitation (documented): the tracker starts with an empty tree and seeds it from the
+    // processes that are running, so a chain through an exited process is lost across a restart.
+    process_tree before;
+    before.record_start(proc(100, 100, 4, L"CODEX.EXE"), t0);
+    before.record_start(proc(101, 101, 100, L"CMD.EXE"), t0);
+    before.record_start(proc(102, 102, 101, L"NODE.EXE"), t0);
+    before.record_exit(101, 101, 0, t0); // the shell exits; node keeps running
+    EXPECT_EQ(pids(before.ancestors_of(102)), (std::vector<std::uint32_t>{ 101, 100 }));
+
+    process_tree after_restart; // the snapshot lists codex and node, not the exited cmd
+    after_restart.record_start(proc(100, 100, 4, L"CODEX.EXE"), t0);
+    after_restart.record_start(proc(102, 102, 101, L"NODE.EXE"), t0);
+    const auto lost = after_restart.ancestors_of(102);
+    EXPECT_TRUE(lost.ancestors.empty());
+    EXPECT_EQ(lost.stop, ancestry_stop::parent_unknown);
+    EXPECT_EQ(lost.missing_parent_pid, 101u);
+}

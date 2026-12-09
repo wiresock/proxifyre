@@ -392,7 +392,7 @@ bool Socksifier::Socksifier::AssociateProcessNameToProxy(String^ processName, In
 /// Sets whether descendants of the processes a proxy's application names match use that proxy.
 /// </summary>
 /// <param name="proxy">The proxy handle.</param>
-/// <param name="includeChildren">True to route descendants at any depth.</param>
+/// <param name="includeChildren">True to route descendants up to 256 process levels.</param>
 /// <returns>True if the setting was applied, otherwise false.</returns>
 bool Socksifier::Socksifier::SetIncludeChildren(IntPtr proxy, bool includeChildren)
 {

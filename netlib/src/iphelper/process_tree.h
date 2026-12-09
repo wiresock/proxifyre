@@ -25,7 +25,8 @@
 // Tombstones: an exited process stays in the tree for limits::tombstone_ttl so that late
 // children still resolve their ancestry. After that it is removed only when no node in the tree
 // (live, or a tombstone that is itself still kept) has it as its validated parent: a running
-// descendant therefore keeps its whole ancestry, at any depth and for as long as it runs, even
+// descendant therefore keeps its whole ancestry, up to limits::max_depth levels and for as long as it runs while
+// tracking keeps running, even
 // when the processes in between, or the matched application itself, exited long ago. A kept
 // tombstone is checked again every tombstone_ttl, so a chain drains once its last live
 // descendant has exited.
@@ -211,8 +212,8 @@ namespace iphelper
             clock::duration tombstone_ttl{ std::chrono::minutes(10) };
             /// Upper bound of live processes and tombstones together.
             std::size_t max_nodes{ 65536 };
-            /// Upper bound of the ancestors one walk collects.
-            std::size_t max_depth{ 32 };
+            /// Upper bound of the ancestors one walk collects (256 process levels).
+            std::size_t max_depth{ 256 };
         };
 
         struct statistics

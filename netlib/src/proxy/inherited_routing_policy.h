@@ -3,7 +3,7 @@
 // Rule selection with child-process inheritance ("includeChildren").
 //
 // A rule with "includeChildren": true also routes the descendants of every process it matches
-// directly, at any depth, through its proxy. Inheritance follows process instances, not names:
+// directly, up to process_tree::limits::max_depth process levels, through its proxy. Inheritance follows process instances, not names:
 // a node.exe started by a matched application inherits, another node.exe does not.
 //
 // Decision order for a socket owner that is eligible at all (not excluded, not ProxiFyre itself,
