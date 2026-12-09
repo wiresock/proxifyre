@@ -89,7 +89,10 @@ namespace iphelper
         pid_reuse,       ///< the parent ID now belongs to a process created after the child
         unknown_time,    ///< a creation time is unknown, so the parent cannot be validated
         depth_limit,     ///< limits::max_depth ancestors were collected
-        cycle            ///< a node was reached twice
+        cycle,           ///< a node was reached twice
+        /// a process whose exit was recorded before its start (ETW does not order events), so
+        /// its parent is not known yet; the late start fills it in
+        start_unknown
     };
 
     /// The result of process_tree::ancestors_of().
@@ -259,6 +262,7 @@ namespace iphelper
                         existing->name = record.name;
                     if (existing->path.empty())
                         existing->path = record.path;
+                    existing->start_seen = true;
                     return;
                 }
 
@@ -301,10 +305,16 @@ namespace iphelper
             auto& generations = by_pid_[record.pid];
             const auto position = std::upper_bound(generations.begin(), generations.end(), record.create_time,
                 [](const std::uint64_t time, const node& n) { return time < n.create_time; });
-            generations.insert(position, std::move(added));
+            const auto inserted = generations.insert(position, std::move(added));
             ++node_count_;
             if (record.parent_pid != 0)
                 add_child_link(record.parent_pid, record.pid, record.create_time);
+
+            // A late start of an older holder of the ID (events are not ordered): one ID has one
+            // holder at a time, so it exited before the newer generation was created. Its exit
+            // time is unknown; as a tombstone it expires like any other.
+            if (record.create_time != 0 && std::next(inserted) != generations.end())
+                mark_exited(record.pid, *inserted, 0, now);
         }
 
         /**
@@ -327,6 +337,9 @@ namespace iphelper
                 target = find_exit_target(pid, create_time);
                 if (target == nullptr)
                     return; // dropped: the tree is full of live processes
+                // A stand-in without parent or name until the start arrives: a walk that reaches
+                // it stops with start_unknown instead of taking it as a root.
+                target->start_seen = false;
             }
 
             if (target->exited)
@@ -508,6 +521,11 @@ namespace iphelper
             std::uint32_t current_pid = pid;
             for (;;)
             {
+                if (!current->start_seen)
+                {
+                    result.stop = ancestry_stop::start_unknown;
+                    return result;
+                }
                 if (current_pid == 0 || current_pid == system_pid || current->parent_pid == 0)
                 {
                     result.stop = ancestry_stop::root;
@@ -612,6 +630,8 @@ namespace iphelper
             /// during expire()).
             std::multimap<clock::time_point, std::pair<std::uint32_t, std::uint64_t>>::iterator queue_pos{};
             bool queued{};
+            /// False for a stand-in that record_exit() created before the process's start was seen.
+            bool start_seen{ true };
         };
 
         struct parent_candidate
@@ -1026,6 +1046,32 @@ namespace iphelper
         if (row < filetime_year_2000 || row > now_filetime + 60 * filetime_ticks_per_second)
             return false;
         return holder_create_time > row;
+    }
+
+    /**
+     * @brief Whether a process snapshot entry can be recorded: its parent and name come from the
+     *        snapshot, its creation time from opening the ID afterwards. A process created after
+     *        @p snapshot_time (FILETIME ticks, read just before the snapshot) is another holder of
+     *        the ID, so the two halves would describe different processes; its own ProcessStart
+     *        records it. A creation time of 0 (could not be opened) or an unknown snapshot time
+     *        keeps the entry.
+     */
+    [[nodiscard]] inline bool snapshot_entry_is_consistent(const std::uint64_t create_time,
+        const std::uint64_t snapshot_time) noexcept
+    {
+        return create_time == 0 || snapshot_time == 0 || create_time <= snapshot_time;
+    }
+
+    /**
+     * @brief Whether a failed synchronous query of a process ID is remembered for a short time.
+     *
+     * ERROR_INVALID_PARAMETER means no process holds the ID: a new process can get it and
+     * connect at once, so it is not remembered. Access denied, and a process that opened but
+     * gave no usable path or creation time (@p error 0), fail again for the same process.
+     */
+    [[nodiscard]] inline bool negative_cache_query_failure(const std::uint32_t error) noexcept
+    {
+        return error != owner_error_invalid_parameter;
     }
 
     /// Where a growing path buffer starts and stops (the limits owner_module_resolver uses).

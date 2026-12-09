@@ -16,7 +16,8 @@
 //      cannot convert (a volume mounted moments ago) is asked from the new process itself.
 //   2. A seed taken after the session is running: a Toolhelp32 process snapshot (process and
 //      parent IDs) with each process's creation time (GetProcessTimes) and full image path
-//      (QueryFullProcessImageNameW).
+//      (QueryFullProcessImageNameW). An entry whose ID is held by a process created after the
+//      snapshot (the listed one exited and the ID was reused before it was opened) is skipped.
 //   3. A synchronous query when the router asks for a process that is not in the tree yet (its
 //      first connection can arrive before its ProcessStart event is delivered): creation time,
 //      image path, and parent ID (NtQueryInformationProcess, ProcessBasicInformation) of the live
@@ -362,7 +363,8 @@ namespace iphelper
 
             auto answer = std::make_shared<const process_ancestry>(std::move(ancestry));
             if (answer->stop == ancestry_stop::owner_unknown ||
-                ((answer->stop == ancestry_stop::parent_unknown || answer->stop == ancestry_stop::pid_reuse) &&
+                ((answer->stop == ancestry_stop::parent_unknown || answer->stop == ancestry_stop::pid_reuse ||
+                     answer->stop == ancestry_stop::start_unknown) &&
                     !settled(create_time)))
                 return answer;
 
@@ -972,11 +974,18 @@ namespace iphelper
         /// Creation time and Win32 image path of a live process; false when it cannot be opened.
         static bool query_process(const DWORD pid, std::uint64_t& create_time, std::wstring& path)
         {
+            return query_process_error(pid, create_time, path) == ERROR_SUCCESS;
+        }
+
+        /// query_process() with the OpenProcess/GetProcessTimes error, or ERROR_SUCCESS.
+        static DWORD query_process_error(const DWORD pid, std::uint64_t& create_time, std::wstring& path)
+        {
             const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
             if (process == nullptr)
-                return false;
+                return GetLastError();
             FILETIME created{}, exited{}, kernel{}, user{};
             const bool times = GetProcessTimes(process, &created, &exited, &kernel, &user) != FALSE;
+            const DWORD times_error = times ? ERROR_SUCCESS : GetLastError();
             // A path longer than the first buffer (deep folders) must not make the process unidentifiable.
             std::wstring image = read_growing_string([process](wchar_t* buffer, std::uint32_t& length) -> std::uint32_t
                 {
@@ -991,10 +1000,10 @@ namespace iphelper
                 });
             CloseHandle(process);
             if (!times)
-                return false;
+                return times_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : times_error;
             create_time = filetime_ticks(created);
             path = tools::strings::to_upper_invariant(std::move(image));
-            return true;
+            return ERROR_SUCCESS;
         }
 
         /// The parent process ID of a live process (ProcessBasicInformation), or 0.
@@ -1041,6 +1050,9 @@ namespace iphelper
         /// Process ID, parent ID, creation time, and image path of every process (Toolhelp32).
         bool snapshot_records(std::vector<process_start_record>& records)
         {
+            // Read before the snapshot: an entry whose ID is held, when it is opened below, by a
+            // process created after this was reused in between (snapshot_entry_is_consistent()).
+            const std::uint64_t snapshot_time = now_filetime();
             const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if (snapshot == INVALID_HANDLE_VALUE)
                 return false;
@@ -1056,6 +1068,11 @@ namespace iphelper
                 // snapshot with the creation time replaces it.
                 if (entry.th32ProcessID != 0 && entry.th32ProcessID != 4)
                     query_process(entry.th32ProcessID, record.create_time, record.path);
+                // The process listed exited and its ID was given to a new one before it was opened:
+                // the snapshot's parent and name are not the new process's. Its ProcessStart (the
+                // session is already running) records it; the old process is treated as absent.
+                if (!snapshot_entry_is_consistent(record.create_time, snapshot_time))
+                    continue;
                 records.push_back(std::move(record));
             }
             CloseHandle(snapshot);
@@ -1241,9 +1258,12 @@ namespace iphelper
             if (negative_cached(pid))
                 return 0;
             std::uint64_t time = 0;
-            if (query_create_time(pid, time) != ERROR_SUCCESS || time == 0)
+            const DWORD error = query_create_time(pid, time);
+            if (error != ERROR_SUCCESS || time == 0)
             {
-                note_failed_query(pid);
+                // Not "no such process": a new holder of the ID may connect at once.
+                if (negative_cache_query_failure(error))
+                    note_failed_query(pid);
                 return 0;
             }
             return time;
@@ -1293,11 +1313,15 @@ namespace iphelper
 
             sync_queries_.fetch_add(1, std::memory_order_relaxed);
             process_start_record record{ pid, 0, 0, {}, {} };
-            if (!query_process(pid, record.create_time, record.path) || record.path.empty() ||
-                record.create_time == 0)
+            const DWORD error = query_process_error(pid, record.create_time, record.path);
+            if (error != ERROR_SUCCESS || record.path.empty() || record.create_time == 0)
             {
                 sync_failures_.fetch_add(1, std::memory_order_relaxed);
-                note_failed_query(pid);
+                // Remembered by PID only for failures that recur for the same process (access
+                // denied, no usable path or time); after "no such process" the ID's next holder
+                // must be queried at once.
+                if (negative_cache_query_failure(error))
+                    note_failed_query(pid);
                 return std::nullopt;
             }
             record.name = std::wstring(file_name_of(record.path));

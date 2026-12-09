@@ -897,3 +897,65 @@ TEST(ProcessTreeTest, AHolderCreatedAfterTheSocketRowDoesNotOwnIt)
         << "in the future";
     EXPECT_FALSE(holder_postdates_row(0, row, now)) << "unknown holder";
 }
+
+TEST(ProcessTreeTest, AnExitSeenBeforeItsStartDoesNotEndTheWalkAsARoot)
+{
+    process_tree tree;
+    tree.record_start(proc(200, 20, 100, L"CODEX.EXE"), t0);
+    // cmd's ProcessStop is delivered before its ProcessStart; git (its child) starts meanwhile.
+    tree.record_exit(300, 30, 60, t0);
+    tree.record_start(proc(400, 40, 300, L"GIT.EXE"), t0);
+
+    auto ancestry = tree.ancestors_of(400);
+    EXPECT_EQ(ancestry.stop, ancestry_stop::start_unknown) << "cmd's start was not seen: not a root";
+    EXPECT_EQ(pids(ancestry), (std::vector<std::uint32_t>{ 300 }));
+
+    // The late start fills the stand-in in, and the walk reaches codex.
+    tree.record_start(proc(300, 30, 200, L"CMD.EXE"), t0);
+    ancestry = tree.ancestors_of(400);
+    EXPECT_EQ(pids(ancestry), (std::vector<std::uint32_t>{ 300, 200 }));
+    EXPECT_EQ(ancestry.ancestors[0].name, L"CMD.EXE");
+
+    // The owner itself can be such a stand-in too.
+    tree.record_exit(500, 50, 70, t0);
+    EXPECT_EQ(tree.ancestors_of(500, 50).stop, ancestry_stop::start_unknown);
+}
+
+TEST(ProcessTreeTest, ALateStartOfAnOlderGenerationIsRecordedAsExited)
+{
+    process_tree::limits limits;
+    limits.tombstone_ttl = 1min;
+    process_tree tree(limits);
+    tree.record_start(proc(300, 80, 0, L"NEW.EXE"), t0);
+    // The start of an older holder of the ID arrives late: it must have exited before 80.
+    tree.record_start(proc(300, 30, 0, L"OLD.EXE"), t0);
+
+    EXPECT_FALSE(tree.is_live(300, 30));
+    EXPECT_TRUE(tree.is_live(300, 80));
+    EXPECT_EQ(tree.newest_state(300), process_tree::pid_state::live);
+    tree.expire(t0 + 2min);
+    EXPECT_FALSE(tree.contains(300, 30)) << "released like any other tombstone";
+    EXPECT_TRUE(tree.contains(300, 80));
+}
+
+TEST(ProcessTreeTest, ASnapshotEntryCreatedAfterTheSnapshotIsNotRecorded)
+{
+    using iphelper::snapshot_entry_is_consistent;
+    // The entry's parent and name come from the snapshot, its creation time from opening the ID
+    // afterwards: a process created after the snapshot is another holder of the ID.
+    EXPECT_TRUE(snapshot_entry_is_consistent(100, 200));
+    EXPECT_TRUE(snapshot_entry_is_consistent(200, 200));
+    EXPECT_FALSE(snapshot_entry_is_consistent(201, 200));
+    EXPECT_TRUE(snapshot_entry_is_consistent(0, 200)) << "could not be opened: kept without a creation time";
+    EXPECT_TRUE(snapshot_entry_is_consistent(300, 0)) << "the snapshot time is unknown";
+}
+
+TEST(ProcessTreeTest, OnlyFailuresThatCanRecurForTheSameProcessAreNegativelyCached)
+{
+    using iphelper::negative_cache_query_failure;
+    EXPECT_FALSE(negative_cache_query_failure(iphelper::owner_error_invalid_parameter))
+        << "no such process: a new holder of the ID may connect at once";
+    EXPECT_TRUE(negative_cache_query_failure(iphelper::owner_error_access_denied));
+    EXPECT_TRUE(negative_cache_query_failure(0)) << "opened, but no usable path or time";
+    EXPECT_TRUE(negative_cache_query_failure(31));
+}
