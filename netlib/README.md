@@ -108,6 +108,10 @@ CXX=clang++ netlib/test/portable/run-portable-tests.sh
   association (`dns_udp_multiplexer.h`): relay message IDs, mapping answers back to the client
   and the server it queried, truncation of oversized answers, and when the association is
   reopened. It is also part of `netlib-tests` on Windows.
+- `netlib/test/proxy/udp_control_channel_test.cpp` covers when the TCP control connection of a
+  SOCKS5 UDP association counts as closed (`udp_control_channel_policy.h`): the post-FIN grace on
+  a plain TCP transport, the strict TLS behaviour, and the mapping of the poll results and of
+  relay datagrams. It is also part of `netlib-tests` on Windows.
 - `netlib/test/portable/dns_packet_redirect_test.cpp` drives real Ethernet/IP/UDP/TCP frames
   through the production `socks5_udp_local_redirect.h` and `tcp_local_redirect.h` exactly as the
   router's DNS handlers do, with the DNS relay's listener step in between, and checks every

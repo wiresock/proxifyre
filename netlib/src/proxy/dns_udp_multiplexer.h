@@ -709,7 +709,7 @@ namespace proxy
             return report;
         }
 
-        /// Any datagram from the relay shows the association is alive; once it is also at least
+        /// Any non-empty datagram from the relay shows the association is alive; once it is also at least
         /// the minimum age, it has proved itself and the backoff resets.
         void on_relay_datagram(const time_point now) noexcept
         {

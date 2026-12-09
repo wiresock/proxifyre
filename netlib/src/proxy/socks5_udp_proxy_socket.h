@@ -282,6 +282,14 @@ namespace proxy
                 last_relay_datagram(), std::chrono::steady_clock::now());
         }
 
+        /// Whether a FIN (or data) was remembered on a plain TCP control connection, so a retire
+        /// decided by the control-channel check is a post-FIN grace retire rather than a reset.
+        [[nodiscard]] bool control_fin_seen() const noexcept
+        {
+            std::scoped_lock lock(socks_socket_lock_);
+            return control_channel_state_.graceful_close_seen;
+        }
+
         /// When a packet was last processed in either direction.
         [[nodiscard]] std::chrono::steady_clock::time_point last_activity() const noexcept
         {
@@ -584,8 +592,16 @@ namespace proxy
 
             if (control_channel_closed)
             {
-                NETLIB_DEBUG("SOCKS5 UDP control channel closed for relay {}:{}; retiring association",
-                    remote_peer_address_, remote_peer_port_);
+                if (control_fin_seen())
+                {
+                    NETLIB_DEBUG("SOCKS5 UDP control channel: post-FIN grace ran out for relay {}:{}; retiring association",
+                        remote_peer_address_, remote_peer_port_);
+                }
+                else
+                {
+                    NETLIB_DEBUG("SOCKS5 UDP control channel closed for relay {}:{}; retiring association",
+                        remote_peer_address_, remote_peer_port_);
+                }
             }
 
             // Ready (explicit close or idle timeout). Break the per-I/O self-reference cycle so
