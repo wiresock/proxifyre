@@ -241,9 +241,93 @@ namespace ProxiFyre.Tests
             Assert.That(_validator.Validate(configuration).IsValid, Is.True, "a warning, not an error");
         }
 
+        [TestCase(@"C:\Windows\System32\")]
+        [TestCase(@"C:\Windows\System32\**")]
+        [TestCase(@"C:\Windows\*.exe")]
+        [TestCase(@"C:\**")]
+        [TestCase(@"?:\**")]
+        [TestCase(@"**\*")]
+        [TestCase(@"D:\Windows\System32\")]
+        [TestCase(@"C:\Program Files\PowerShell\**")]
+        [TestCase("C:/Windows/System32/**")]
+        public void BroadFoldersAndPatternsAreWarned(string entry)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { entry };
+            configuration.Proxies[0].IncludeChildren = true;
+
+            var issue = IssuesWithCode(configuration, "INCLUDE_CHILDREN_BROAD_ROOT").Single();
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            Assert.That(issue.Path, Is.EqualTo("proxies[0].includeChildren"));
+            StringAssert.Contains(entry, issue.Message);
+            StringAssert.Contains(".exe", issue.Message, "names a program the entry reaches");
+            Assert.That(_validator.Validate(configuration).IsValid, Is.True, "a warning, not an error");
+
+            configuration.Proxies[0].IncludeChildren = false;
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_BROAD_ROOT"), Is.Empty,
+                "only with the flag");
+        }
+
+        [TestCase(@"C:\Program Files\Codex\**")]
+        [TestCase(@"C:\Tools\**")]
+        [TestCase(@"C:\Users\*\AppData\Local\Programs\Codex\codex.exe")]
+        [TestCase(@"C:\Games\")]
+        [TestCase(@"D:\Tools\cmd\**")]
+        public void NarrowFoldersAndPatternsAreNotWarned(string entry)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { entry };
+            configuration.Proxies[0].IncludeChildren = true;
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_BROAD_ROOT"), Is.Empty);
+        }
+
+        [Test]
+        public void TheFlagCountsOnlyOnEnabledRulesWithANamedEntry()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "codex" };
+            Assert.That(ConfigurationValidator.RuleUsesInheritance(rule), Is.False, "flag off");
+
+            rule.IncludeChildren = true;
+            Assert.That(ConfigurationValidator.RuleUsesInheritance(rule), Is.True);
+            Assert.That(ConfigurationValidator.UsesInheritance(new[] { rule }), Is.True);
+
+            rule.AppNames = new List<string> { "", "codex" };
+            Assert.That(ConfigurationValidator.RuleUsesInheritance(rule), Is.True, "a named entry beside the catch-all");
+
+            rule.AppNames = new List<string> { "" };
+            Assert.That(ConfigurationValidator.RuleUsesInheritance(rule), Is.False, "catch-all only");
+            rule.AppNames = new List<string> { " " };
+            Assert.That(ConfigurationValidator.RuleUsesInheritance(rule), Is.False, "blank entry");
+            rule.AppNames = null;
+            Assert.That(ConfigurationValidator.RuleUsesInheritance(rule), Is.False, "no entries");
+
+            rule.AppNames = new List<string> { "codex" };
+            rule.Enabled = false;
+            Assert.That(ConfigurationValidator.RuleUsesInheritance(rule), Is.False, "disabled");
+            Assert.That(ConfigurationValidator.UsesInheritance(new[] { rule }), Is.False);
+            Assert.That(ConfigurationValidator.RuleUsesInheritance(null), Is.False);
+        }
+
+        [Test]
+        public void AShadowedRuleWithTheFlagSaysItsChildrenAreNotRoutedByIt()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies.Add(TestModels.ValidRule());
+            configuration.Proxies[1].AppNames = new List<string> { "codex" };
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Proxies[0].IncludeChildren = false;
+            configuration.Proxies[1].IncludeChildren = true;
+
+            var shadowed = IssuesWithCode(configuration, "APP_MATCH_SHADOWED").Single();
+            StringAssert.Contains("child process", shadowed.Message);
+
+            configuration.Proxies[1].IncludeChildren = false;
+            StringAssert.DoesNotContain("child process", IssuesWithCode(configuration, "APP_MATCH_SHADOWED").Single().Message);
+        }
+
         [TestCase("cmdtool")]
         [TestCase("explorer-helper.exe")]
-        [TestCase(@"C:\Windows\*.exe")]
         [TestCase(@"C:\Tools\cmd\**")]
         public void ApplicationsThatOnlyResembleBroadRootsAreNotWarned(string entry)
         {

@@ -364,6 +364,28 @@ namespace ProxiFyre.Configuration
         };
 
         /// <summary>
+        /// Where Windows puts the other programs of BroadIncludeChildrenRoots (the desktop, the
+        /// session and service hosts), in addition to ChainShellAndLauncherPaths, for path-form
+        /// includeChildren entries (a folder, a full path, or a path pattern).
+        /// </summary>
+        private static readonly string[] BroadSystemRootPaths =
+        {
+            @"C:\Windows\explorer.exe",
+            @"C:\Windows\System32\services.exe",
+            @"C:\Windows\System32\svchost.exe",
+            @"C:\Windows\System32\wininit.exe",
+            @"C:\Windows\System32\winlogon.exe",
+            @"C:\Windows\System32\userinit.exe",
+            @"C:\Windows\System32\sihost.exe",
+            @"C:\Windows\System32\taskhostw.exe",
+            @"C:\Windows\System32\RuntimeBroker.exe",
+            @"C:\Windows\System32\dllhost.exe",
+            @"C:\Windows\System32\rundll32.exe",
+            @"C:\Windows\System32\wbem\WmiPrvSE.exe",
+            @"C:\Windows\System32\msiexec.exe"
+        };
+
+        /// <summary>
         /// The "includeChildren" flag: an ignored value, a flag without effect, and roots whose
         /// descendants are most of the session.
         /// </summary>
@@ -403,7 +425,7 @@ namespace ProxiFyre.Configuration
                 issues.Add(Info(
                     "INCLUDE_CHILDREN_NO_EFFECT",
                     catchAll
-                        ? "includeChildren has no effect on a catch-all rule, which already matches every process that no earlier rule matches."
+                        ? "includeChildren has no effect on a catch-all rule: the empty match is never inherited from, and it already reaches every process that no other rule matches."
                         : "includeChildren has no effect because the rule has no application matches.",
                     path,
                     ruleIndex));
@@ -413,13 +435,24 @@ namespace ProxiFyre.Configuration
             foreach (var entry in entries)
             {
                 var root = IncludeChildrenRootName(entry);
-                if (root == null || !BroadIncludeChildrenRoots.Contains(root))
+                var broad = root != null && BroadIncludeChildrenRoots.Contains(root) ? root : null;
+                var covers = false;
+                if (broad == null && ApplicationMatchPattern.IsPathForm(entry.Trim()))
+                {
+                    // A folder or a path pattern that reaches the known locations of those programs,
+                    // matched as the engine matches an application entry (a path pattern against the
+                    // whole path, any other path-form entry as a part of it).
+                    broad = MatchedKnownLocation(entry.Trim(), ChainShellAndLauncherPaths.Concat(BroadSystemRootPaths));
+                    covers = broad != null;
+                }
+                if (broad == null)
                     continue;
                 issues.Add(Warning(
                     "INCLUDE_CHILDREN_BROAD_ROOT",
-                    "includeChildren on '" + Abbreviate(entry, 64) + "' routes everything started from it (for a shell or " +
-                    "the Windows desktop, most programs the user runs) through this proxy. Match the application itself " +
-                    "instead.",
+                    "includeChildren on '" + Abbreviate(entry, 64) + "' " +
+                    (covers ? "also matches " + broad + ".exe, so it " : string.Empty) +
+                    "routes everything started from it (for a shell or the Windows desktop, most programs the user " +
+                    "runs) through this proxy. Match the application itself instead.",
                     path,
                     ruleIndex));
             }
@@ -431,9 +464,18 @@ namespace ProxiFyre.Configuration
         /// </summary>
         public static bool UsesInheritance(IEnumerable<ProxyRule> rules)
         {
-            return rules != null &&
-                   rules.Any(rule => rule != null && rule.IncludeChildren && IsEnabled(rule) &&
-                                     (rule.AppNames ?? new List<string>()).Any(entry => !string.IsNullOrWhiteSpace(entry)));
+            return rules != null && rules.Any(RuleUsesInheritance);
+        }
+
+        /// <summary>
+        /// Whether includeChildren does anything for this rule: it is set, the rule is enabled and
+        /// it has at least one non-blank appNames entry (a catch-all-only rule has none that
+        /// counts). The grid's "(+ child processes)" marker follows this, as does UsesInheritance().
+        /// </summary>
+        public static bool RuleUsesInheritance(ProxyRule rule)
+        {
+            return rule != null && rule.IncludeChildren && IsEnabled(rule) &&
+                   (rule.AppNames ?? new List<string>()).Any(entry => !string.IsNullOrWhiteSpace(entry));
         }
 
         /// <summary>
@@ -523,12 +565,22 @@ namespace ProxiFyre.Configuration
         /// </summary>
         private static string ShellPathMatchedByExclusion(string entry)
         {
+            return MatchedKnownLocation(entry, ChainShellAndLauncherPaths);
+        }
+
+        /// <summary>
+        /// The file name (lower-case, without ".exe") of the first of the given locations that a
+        /// path-form entry matches, or null. Shared by the exclusion check and the includeChildren
+        /// broad-root check.
+        /// </summary>
+        private static string MatchedKnownLocation(string entry, IEnumerable<string> locations)
+        {
             var normalized = ApplicationMatchPattern.Normalize(entry);
             var pattern = ApplicationMatchPattern.IsPathPattern(normalized);
             var drive = normalized.Length >= 2 && normalized[1] == ':' && char.IsLetter(normalized[0])
                 ? normalized.Substring(0, 2)
                 : null;
-            foreach (var location in ChainShellAndLauncherPaths)
+            foreach (var location in locations)
             {
                 var path = drive == null ? location : drive + location.Substring(2);
                 var matches = pattern
@@ -1114,7 +1166,11 @@ namespace ProxiFyre.Configuration
                         issues.Add(Warning(
                             "APP_MATCH_SHADOWED",
                             "This application match overlaps an earlier match in rule " +
-                            (shadowingMatch.RuleIndex + 1) + "; the earlier rule wins.",
+                            (shadowingMatch.RuleIndex + 1) + "; the earlier rule wins." +
+                            (rule.IncludeChildren
+                                ? " includeChildren on this rule does not apply to that application's child processes " +
+                                  "either: only the rule that routes a process passes its child processes on."
+                                : string.Empty),
                             RulePath(ruleIndex) + ".appNames[" + appIndex + "]",
                             ruleIndex));
                     }

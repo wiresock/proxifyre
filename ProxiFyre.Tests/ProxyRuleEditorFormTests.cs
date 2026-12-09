@@ -176,6 +176,25 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void TheGridMarksOnlyRulesOnWhichIncludeChildrenHasAnEffect()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "codex" };
+            Assert.That(MainForm.FormatIncludeChildren(rule), Is.Empty, "flag off");
+
+            rule.IncludeChildren = true;
+            Assert.That(MainForm.FormatIncludeChildren(rule), Is.EqualTo(" (+ child processes)"));
+
+            rule.AppNames = new List<string> { "" };
+            Assert.That(MainForm.FormatIncludeChildren(rule), Is.Empty, "catch-all only");
+
+            rule.AppNames = new List<string> { "codex" };
+            rule.Enabled = false;
+            Assert.That(MainForm.FormatIncludeChildren(rule), Is.Empty, "disabled");
+            Assert.That(MainForm.FormatIncludeChildren(null), Is.Empty);
+        }
+
+        [Test]
         [Apartment(ApartmentState.STA)]
         public void AddingARuleCountsIncludeChildrenOnTheExistingRules()
         {

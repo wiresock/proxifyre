@@ -2465,10 +2465,14 @@ namespace ProxiFyreUI.Forms
             return string.Join(", ", display);
         }
 
-        /// <summary>The Applications column's suffix for a rule with includeChildren.</summary>
+        /// <summary>
+        /// The Applications column's suffix for a rule on which includeChildren has an effect: an
+        /// enabled rule with a named entry (not a disabled or catch-all-only rule, where the
+        /// validator reports the flag as without effect).
+        /// </summary>
         internal static string FormatIncludeChildren(ProxyRule rule)
         {
-            return rule != null && rule.IncludeChildren ? " (+ child processes)" : string.Empty;
+            return ConfigurationValidator.RuleUsesInheritance(rule) ? " (+ child processes)" : string.Empty;
         }
 
         private static string FormatAuthentication(ProxyRule rule)
