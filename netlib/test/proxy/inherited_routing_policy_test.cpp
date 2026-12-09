@@ -1,8 +1,9 @@
 // Rule selection with child-process inheritance (inherited_routing_policy.h) and the shared entry
 // test match_app_entry() (app_match_pattern.h).
 //
-// Order: a direct match on the owner, then the nearest ancestor matched by a rule with
-// includeChildren (an excluded ancestor breaks the chain there), then the catch-all. Inheritance follows process instances (the ancestors the
+// Order: a direct match on the owner, then the nearest ancestor that is routed by a rule with
+// includeChildren (the first rule matching it; an excluded ancestor breaks the chain there), then
+// the catch-all. Inheritance follows process instances (the ancestors the
 // caller supplies), never names alone. owner_routing_policy_test.cpp covers the router-facing
 // select_proxy_port() overload with exclusions and limited mode on Windows.
 //
@@ -158,6 +159,64 @@ TEST(InheritedRoutingPolicyTest, OnlyRulesWithIncludeChildrenAreInherited)
     EXPECT_EQ(d.match.kind, rule_match_kind::inherited);
     EXPECT_EQ(d.match.proxy_id, 1u);
     EXPECT_EQ(d.match.ancestor_index, 2u);
+}
+
+TEST(InheritedRoutingPolicyTest, AnAncestorRoutedByAnEarlierRuleDoesNotPassItsChildrenToALaterRule)
+{
+    // Rule 0 ["codex"] -> proxy 0 (no includeChildren); rule 1 ["codex"] with includeChildren is
+    // shadowed for codex itself, so it must not take codex's children either.
+    const auto names = rules({ { 0, L"CODEX" }, { 1, L"CODEX" }, { 2, L"" } });
+    const auto d = decide(names, { false, true, false }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain);
+
+    EXPECT_EQ(d.match.kind, rule_match_kind::catch_all) << "the child is on neither rule 0 nor rule 1";
+    EXPECT_EQ(d.match.proxy_id, 2u);
+    EXPECT_FALSE(d.match.chain_broken);
+
+    // Codex itself is routed by rule 0 (a direct match), as the validator says.
+    const auto self = decide(names, { false, true, false }, L"CODEX.EXE",
+        L"C:\\USERS\\U\\APPDATA\\LOCAL\\PROGRAMS\\CODEX\\CODEX.EXE", codex_chain);
+    EXPECT_EQ(self.match.kind, rule_match_kind::direct);
+    EXPECT_EQ(self.match.proxy_id, 0u);
+
+    // Without a catch-all the child is not proxied.
+    const auto without = decide(rules({ { 0, L"CODEX" }, { 1, L"CODEX" } }), { false, true }, L"NODE.EXE",
+        L"C:\\N\\NODE.EXE", codex_chain);
+    EXPECT_EQ(without.match.kind, rule_match_kind::none);
+}
+
+TEST(InheritedRoutingPolicyTest, ThePathRuleVariantOfAShadowedIncludeChildrenRule)
+{
+    // Rule 0 is a folder pattern that covers codex; rule 1 names codex with includeChildren.
+    const auto names = rules({ { 0, L"C:\\USERS\\**" }, { 1, L"CODEX" } });
+    const auto d = decide(names, { false, true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain);
+    EXPECT_EQ(d.match.kind, rule_match_kind::none);
+
+    // The same rules with includeChildren on the first one: it takes the children.
+    const auto first = decide(names, { true, true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain);
+    EXPECT_EQ(first.match.kind, rule_match_kind::inherited);
+    EXPECT_EQ(first.match.proxy_id, 0u);
+    EXPECT_EQ(first.match.ancestor_index, 2u);
+}
+
+TEST(InheritedRoutingPolicyTest, TheWalkContinuesPastAnAncestorRoutedByARuleWithoutIncludeChildren)
+{
+    // pwsh is routed by rule 0 (no includeChildren) and also matched by rule 2 (includeChildren,
+    // shadowed). The walk goes on to codex, whose rule 1 passes its children on.
+    const auto names = rules({ { 0, L"PWSH" }, { 1, L"CODEX" }, { 2, L"PWSH" } });
+    const auto d = decide(names, { false, true, true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain);
+
+    EXPECT_EQ(d.match.kind, rule_match_kind::inherited);
+    EXPECT_EQ(d.match.proxy_id, 1u);
+    EXPECT_EQ(d.match.ancestor_index, 2u);
+}
+
+TEST(InheritedRoutingPolicyTest, AnExcludedAncestorStillBreaksTheChainBeforeAShadowedRule)
+{
+    const auto names = rules({ { 0, L"PWSH" }, { 1, L"CODEX" } });
+    const auto d = decide(names, { false, true }, L"NODE.EXE", L"C:\\N\\NODE.EXE", codex_chain, { L"PWSH" });
+    EXPECT_EQ(d.match.kind, rule_match_kind::none);
+    EXPECT_TRUE(d.match.chain_broken);
+    EXPECT_EQ(d.match.ancestor_index, 1u);
 }
 
 TEST(InheritedRoutingPolicyTest, ACatchAllEntryIsNeverInherited)

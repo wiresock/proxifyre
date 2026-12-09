@@ -1017,7 +1017,7 @@ namespace
         expect_route(config.route_inheriting<tcp, ipv4>(tcp4(l4, 2001)), proxy_port_action::proxy, 42001);
     }
 
-    TEST_F(OwnerRoutingPolicyTest, InheritedProxyWithoutTheTransportOrFamilyDecidesAsDirect)
+    TEST_F(OwnerRoutingPolicyTest, InheritedProxyWithoutTheTransportDecidesAsDirectAndWithoutTheFamilyBlocks)
     {
         os().images[4500] = image(L"NODE.EXE");
         add_everywhere(4500, 1000);

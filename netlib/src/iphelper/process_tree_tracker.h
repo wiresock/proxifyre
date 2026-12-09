@@ -103,6 +103,31 @@
 
 namespace iphelper
 {
+    namespace process_tree_detail
+    {
+        /// Closes a kernel handle when it goes out of scope, on every path out (an allocation
+        /// failure included). Both nullptr and INVALID_HANDLE_VALUE mean "no handle".
+        class scoped_handle final
+        {
+        public:
+            explicit scoped_handle(const HANDLE handle = nullptr) noexcept
+                : handle_(handle == INVALID_HANDLE_VALUE ? nullptr : handle) {}
+            scoped_handle(const scoped_handle&) = delete;
+            scoped_handle& operator=(const scoped_handle&) = delete;
+            ~scoped_handle()
+            {
+                if (handle_ != nullptr)
+                    CloseHandle(handle_);
+            }
+
+            [[nodiscard]] HANDLE get() const noexcept { return handle_; }
+            [[nodiscard]] explicit operator bool() const noexcept { return handle_ != nullptr; }
+
+        private:
+            HANDLE handle_;
+        };
+    }
+
     class process_tree_tracker final : public netlib::log::logger<process_tree_tracker>
     {
         using log_level = netlib::log::log_level;
@@ -977,20 +1002,31 @@ namespace iphelper
             return query_process_error(pid, create_time, path) == ERROR_SUCCESS;
         }
 
-        /// query_process() with the OpenProcess/GetProcessTimes error, or ERROR_SUCCESS.
-        static DWORD query_process_error(const DWORD pid, std::uint64_t& create_time, std::wstring& path)
+        /// A process's parent ID as read through the handle that identified the process.
+        struct parent_read
         {
-            const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-            if (process == nullptr)
+            DWORD pid{};
+            bool ok{};
+        };
+
+        /// query_process() with the OpenProcess/GetProcessTimes error, or ERROR_SUCCESS. With
+        /// @p parent the parent ID is read through the same handle, so the creation time, the
+        /// path and the parent all belong to one process even when its ID is reused meanwhile.
+        static DWORD query_process_error(const DWORD pid, std::uint64_t& create_time, std::wstring& path,
+            parent_read* parent = nullptr)
+        {
+            const process_tree_detail::scoped_handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+            if (!process)
                 return GetLastError();
             FILETIME created{}, exited{}, kernel{}, user{};
-            const bool times = GetProcessTimes(process, &created, &exited, &kernel, &user) != FALSE;
+            const bool times = GetProcessTimes(process.get(), &created, &exited, &kernel, &user) != FALSE;
             const DWORD times_error = times ? ERROR_SUCCESS : GetLastError();
             // A path longer than the first buffer (deep folders) must not make the process unidentifiable.
-            std::wstring image = read_growing_string([process](wchar_t* buffer, std::uint32_t& length) -> std::uint32_t
+            const HANDLE raw = process.get();
+            std::wstring image = read_growing_string([raw](wchar_t* buffer, std::uint32_t& length) -> std::uint32_t
                 {
                     DWORD size = length;
-                    if (QueryFullProcessImageNameW(process, 0, buffer, &size))
+                    if (QueryFullProcessImageNameW(raw, 0, buffer, &size))
                     {
                         length = size;
                         return 0;
@@ -998,16 +1034,19 @@ namespace iphelper
                     const DWORD error = GetLastError();
                     return error == 0 ? ERROR_GEN_FAILURE : error;
                 });
-            CloseHandle(process);
             if (!times)
                 return times_error == ERROR_SUCCESS ? ERROR_GEN_FAILURE : times_error;
             create_time = filetime_ticks(created);
             path = tools::strings::to_upper_invariant(std::move(image));
+            if (parent != nullptr)
+                *parent = read_parent_pid(process.get(), pid, create_time);
             return ERROR_SUCCESS;
         }
 
-        /// The parent process ID of a live process (ProcessBasicInformation), or 0.
-        static DWORD query_parent_pid(const DWORD pid)
+        /// The parent process ID of the process @p process (ProcessBasicInformation); not ok when it cannot be read.
+        /// A handle with more rights is opened only when the limited one is refused, and is used only
+        /// if it holds the same process (@p create_time).
+        static parent_read read_parent_pid(const HANDLE process, const DWORD pid, const std::uint64_t create_time)
         {
             // Layout of PROCESS_BASIC_INFORMATION spelled out locally: the Windows SDK names the parent field
             // Reserved3 while other headers name it InheritedFromUniqueProcessId.
@@ -1029,22 +1068,25 @@ namespace iphelper
                     reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryInformationProcess")));
             }();
             if (query == nullptr)
-                return 0;
+                return {};
 
-            for (const DWORD access : { static_cast<DWORD>(PROCESS_QUERY_LIMITED_INFORMATION),
-                     static_cast<DWORD>(PROCESS_QUERY_INFORMATION) })
-            {
-                const HANDLE process = OpenProcess(access, FALSE, pid);
-                if (process == nullptr)
-                    continue;
-                basic_information info{};
-                ULONG returned = 0;
-                const LONG status = query(process, process_basic_information, &info, sizeof(info), &returned);
-                CloseHandle(process);
-                if (status >= 0) // NT_SUCCESS
-                    return static_cast<DWORD>(info.inherited_from_unique_process_id);
-            }
-            return 0;
+            basic_information info{};
+            ULONG returned = 0;
+            if (query(process, process_basic_information, &info, sizeof(info), &returned) >= 0) // NT_SUCCESS
+                return { static_cast<DWORD>(info.inherited_from_unique_process_id), true };
+
+            const process_tree_detail::scoped_handle full(OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid));
+            if (!full)
+                return {};
+            FILETIME created{}, exited{}, kernel{}, user{};
+            if (GetProcessTimes(full.get(), &created, &exited, &kernel, &user) == FALSE ||
+                filetime_ticks(created) != create_time)
+                return {}; // the ID is held by another process now
+            info = {};
+            returned = 0;
+            if (query(full.get(), process_basic_information, &info, sizeof(info), &returned) >= 0)
+                return { static_cast<DWORD>(info.inherited_from_unique_process_id), true };
+            return {};
         }
 
         /// Process ID, parent ID, creation time, and image path of every process (Toolhelp32).
@@ -1053,9 +1095,10 @@ namespace iphelper
             // Read before the snapshot: an entry whose ID is held, when it is opened below, by a
             // process created after this was reused in between (snapshot_entry_is_consistent()).
             const std::uint64_t snapshot_time = now_filetime();
-            const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-            if (snapshot == INVALID_HANDLE_VALUE)
+            const process_tree_detail::scoped_handle snapshot_handle(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+            if (!snapshot_handle)
                 return false;
+            const HANDLE snapshot = snapshot_handle.get();
 
             PROCESSENTRY32W entry{};
             entry.dwSize = sizeof(entry);
@@ -1075,7 +1118,6 @@ namespace iphelper
                     continue;
                 records.push_back(std::move(record));
             }
-            CloseHandle(snapshot);
             return true;
         }
 
@@ -1272,13 +1314,12 @@ namespace iphelper
         /// The creation time of the process holding @p pid; ERROR_SUCCESS or the OpenProcess/GetProcessTimes error.
         static DWORD query_create_time(const std::uint32_t pid, std::uint64_t& create_time)
         {
-            const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-            if (process == nullptr)
+            const process_tree_detail::scoped_handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+            if (!process)
                 return GetLastError();
             FILETIME created{}, exited{}, kernel{}, user{};
-            const BOOL ok = GetProcessTimes(process, &created, &exited, &kernel, &user);
+            const BOOL ok = GetProcessTimes(process.get(), &created, &exited, &kernel, &user);
             const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
-            CloseHandle(process);
             if (ok)
                 create_time = filetime_ticks(created);
             return error;
@@ -1313,7 +1354,8 @@ namespace iphelper
 
             sync_queries_.fetch_add(1, std::memory_order_relaxed);
             process_start_record record{ pid, 0, 0, {}, {} };
-            const DWORD error = query_process_error(pid, record.create_time, record.path);
+            parent_read parent;
+            const DWORD error = query_process_error(pid, record.create_time, record.path, &parent);
             if (error != ERROR_SUCCESS || record.path.empty() || record.create_time == 0)
             {
                 sync_failures_.fetch_add(1, std::memory_order_relaxed);
@@ -1325,7 +1367,11 @@ namespace iphelper
                 return std::nullopt;
             }
             record.name = std::wstring(file_name_of(record.path));
-            record.parent_pid = query_parent_pid(pid);
+            // Read through the handle that gave the creation time and path. A failed read is recorded as
+            // "start not seen" (parent_unreadable), not as a process without a parent: the owner's answer is
+            // then not cached as a root, and the process's own start fills the parent in.
+            record.parent_pid = parent.ok ? parent.pid : 0;
+            record.parent_unreadable = !parent.ok;
 
             {
                 std::unique_lock lock(tree_mutex_);

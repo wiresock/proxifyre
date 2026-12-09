@@ -2,9 +2,11 @@
 
 // Rule selection with child-process inheritance ("includeChildren").
 //
-// A rule with "includeChildren": true also routes the descendants of every process it matches
-// directly, up to process_tree::limits::max_depth process levels, through its proxy. Inheritance follows process instances, not names:
-// a node.exe started by a matched application inherits, another node.exe does not.
+// A rule with "includeChildren": true also routes the descendants of every process it routes
+// directly (the process is routed by that rule, as the first rule with a matching non-catch-all
+// entry, after exclusions), up to process_tree::limits::max_depth process levels, through its
+// proxy. Inheritance follows process instances, not names: a node.exe started by a matched
+// application inherits, another node.exe does not.
 //
 // Decision order for a socket owner that is eligible at all (not excluded, not ProxiFyre itself,
 // not an unresolved owner in limited mode; see owner_eligible_for_match() in
@@ -15,9 +17,14 @@
 //   2. INHERITED: the owner's ancestors are visited nearest first. Each ancestor is first tested
 //      against the exclusion list (the same test as for the owner, match_exclusion_entry()); an
 //      excluded ancestor BREAKS THE CHAIN: the walk stops there and nothing further up is
-//      inherited, and the excluded ancestor itself does not inherit either. Otherwise the rules
-//      with includeChildren are tried in configuration order, non-catch-all entries only; the
-//      first match wins, so the nearest matched ancestor decides.
+//      inherited, and the excluded ancestor itself does not inherit either. Otherwise the rule
+//      that routes the ancestor directly is found as for an owner: the first rule, in
+//      configuration order, with a non-catch-all entry that matches it. Only if that rule has
+//      includeChildren does it pass the descendants on, and the nearest such ancestor decides.
+//      An ancestor routed by a rule without includeChildren, or by no rule, passes nothing on and
+//      the walk CONTINUES with the next, farther ancestor, as for an ancestor no rule matches. A
+//      later includeChildren rule that also matches that ancestor does not take its children: it
+//      is shadowed for that process, as the validator reports for the process itself.
 //   3. CATCH-ALL: the first rule with the "" entry. It also applies after a broken chain: the
 //      owner itself is not excluded, so it is an ordinary unmatched process, and breaking the
 //      chain only removes inheritance. Without a catch-all rule the owner is not proxied.
@@ -146,13 +153,15 @@ namespace proxy
                 if (chain_broken)
                     break;
 
+                // The first rule that matches the ancestor routes it (as it would route the ancestor
+                // as a socket owner); only that rule can pass the ancestor's children on.
                 for (const auto& [proxy_id, entry] : proxy_to_names)
                 {
-                    if (proxy_includes_children(include_children, proxy_id) &&
-                        match_app_entry(entry, ancestor.name, ancestor.path))
-                    {
+                    if (!match_app_entry(entry, ancestor.name, ancestor.path))
+                        continue;
+                    if (proxy_includes_children(include_children, proxy_id))
                         return { rule_match_kind::inherited, proxy_id, index, &entry, false };
-                    }
+                    break; // routed by a rule without includeChildren: look at the farther ancestors
                 }
             }
         }

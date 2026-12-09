@@ -921,6 +921,37 @@ TEST(ProcessTreeTest, AnExitSeenBeforeItsStartDoesNotEndTheWalkAsARoot)
     EXPECT_EQ(tree.ancestors_of(500, 50).stop, ancestry_stop::start_unknown);
 }
 
+TEST(ProcessTreeTest, AProcessWhoseParentCouldNotBeReadIsNotTakenAsARoot)
+{
+    process_tree tree;
+    tree.record_start(proc(200, 20, 100, L"CODEX.EXE"), t0);
+
+    // A synchronous query found cmd but could not read its parent: not "no parent".
+    auto unreadable = proc(300, 30, 0, L"CMD.EXE");
+    unreadable.parent_unreadable = true;
+    tree.record_start(unreadable, t0);
+    tree.record_start(proc(400, 40, 300, L"GIT.EXE"), t0);
+
+    auto ancestry = tree.ancestors_of(400);
+    EXPECT_EQ(ancestry.stop, ancestry_stop::start_unknown) << "cmd's parent is unknown: the walk must not end as a root";
+    EXPECT_EQ(pids(ancestry), (std::vector<std::uint32_t>{ 300 }));
+
+    // The owner itself is not a root either.
+    EXPECT_EQ(tree.ancestors_of(300, 30).stop, ancestry_stop::start_unknown);
+
+    // Repeating the unreadable record changes nothing; the process's own start fills it in.
+    tree.record_start(unreadable, t0);
+    EXPECT_EQ(tree.ancestors_of(400).stop, ancestry_stop::start_unknown);
+    tree.record_start(proc(300, 30, 200, L"CMD.EXE"), t0);
+    ancestry = tree.ancestors_of(400);
+    EXPECT_EQ(pids(ancestry), (std::vector<std::uint32_t>{ 300, 200 }));
+    EXPECT_NE(ancestry.stop, ancestry_stop::start_unknown);
+
+    // An unreadable record never downgrades a process whose start was seen.
+    tree.record_start(unreadable, t0);
+    EXPECT_EQ(pids(tree.ancestors_of(400)), (std::vector<std::uint32_t>{ 300, 200 }));
+}
+
 TEST(ProcessTreeTest, ALateStartOfAnOlderGenerationIsRecordedAsExited)
 {
     process_tree::limits limits;

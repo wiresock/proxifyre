@@ -18,7 +18,8 @@
 //     (PID, creation time), and several generations of one PID are kept.
 //   - A parent candidate is accepted only if it was created no later than the child and, when its
 //     exit time is known, did not exit before the child was created. Otherwise the parent is
-//     reported as reused and the walk stops (the owner gets no inherited rule: fail-direct).
+//     reported as reused and the walk stops (the owner gets no inherited rule; the catch-all
+//     rule, if any, applies).
 //   - A creation time of 0 means unknown; a node with an unknown creation time is never accepted
 //     as a parent, and a walk from one stops at once.
 //
@@ -64,6 +65,11 @@ namespace iphelper
         std::uint32_t parent_pid{};
         std::wstring name;            ///< executable file name, upper-cased by the caller
         std::wstring path;            ///< full Win32 path, upper-cased by the caller; empty = unknown
+        /// The process was found by a query but its parent ID could not be read (parent_pid is
+        /// then 0 without meaning "no parent"). The node is recorded as "start not seen": a walk
+        /// that reaches it stops with start_unknown, so the owner is not cached as a root until
+        /// the process's own start (the ETW event, or a snapshot) fills the parent in.
+        bool parent_unreadable{};
     };
 
     /// One ancestor of a process, nearest first in process_ancestry::ancestors.
@@ -263,7 +269,8 @@ namespace iphelper
                         existing->name = record.name;
                     if (existing->path.empty())
                         existing->path = record.path;
-                    existing->start_seen = true;
+                    if (!record.parent_unreadable)
+                        existing->start_seen = true;
                     return;
                 }
 
@@ -303,6 +310,7 @@ namespace iphelper
             added.name = record.name;
             added.path = record.path;
             added.recorded_at = now;
+            added.start_seen = !record.parent_unreadable;
             auto& generations = by_pid_[record.pid];
             const auto position = std::upper_bound(generations.begin(), generations.end(), record.create_time,
                 [](const std::uint64_t time, const node& n) { return time < n.create_time; });
