@@ -713,7 +713,17 @@ namespace proxy
                         io_context_send_to_remote) == SOCKET_ERROR)
                     {
                         const auto error = WSAGetLastError();
-                        NETLIB_WARNING("process_receive_buffer_complete: WSASend to remote failed with error: {}", error);
+                        if (ready_for_removal_.load())
+                        {
+                            // The entry was already closed (retired, or its sockets closed): the
+                            // datagrams that still arrive for it until it is erased would each log
+                            // a warning, so this is expected and only logged at Debug.
+                            NETLIB_DEBUG("process_receive_buffer_complete: WSASend to remote failed on a closed association, error: {}", error);
+                        }
+                        else
+                        {
+                            NETLIB_WARNING("process_receive_buffer_complete: WSASend to remote failed with error: {}", error);
+                        }
                         // A synchronously-failed post yields no IOCP completion, so
                         // process_send_buffer_complete() will never run to release this heap
                         // io_context. It holds a strong shared_from_this() reference, so leaving it

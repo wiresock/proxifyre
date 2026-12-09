@@ -533,6 +533,8 @@ namespace proxy
     enum class dns_association_close : uint8_t
     {
         normal,       ///< its SOCKS5 control connection closed
+        grace_expired,///< plain TCP: retired because no datagram came from the relay for the
+                      ///< post-FIN grace (control_eof_grace) after a FIN
         silent,       ///< retired because queries stopped being answered
         relay_failed  ///< its UDP relay socket failed
     };
@@ -654,8 +656,13 @@ namespace proxy
             const auto age = now - opened_at_;
             const bool delivered = last_datagram_.has_value();
             const bool silent = close == dns_association_close::silent;
+            // A grace retire after a FIN of an association that delivered answers is not a sign of
+            // a failing server: the relay answered and only the control connection was half-closed.
+            // Backing off would drop the queries that arrive in the next second.
+            const bool grace_after_answers =
+                close == dns_association_close::grace_expired && delivered;
 
-            if (!silent && age >= minimum_age_)
+            if ((!silent && age >= minimum_age_) || grace_after_answers)
                 failures_ = 0;
             else
             {
@@ -819,7 +826,8 @@ namespace proxy
         /**
          * @brief Maps a datagram from the SOCKS5 relay back to its client.
          *
-         * Every datagram from the relay counts as a sign of life. An answer is delivered only if
+         * Every non-empty datagram from the relay counts as a sign of life; the caller skips an
+         * empty one before calling this. An answer is delivered only if
          * its relay ID is in flight and its question section matches that query's
          * (dns_answer_matches_question()); a mismatch does not consume the query.
          *

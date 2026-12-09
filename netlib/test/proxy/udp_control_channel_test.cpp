@@ -177,8 +177,8 @@ TEST(UdpControlChannel, InterruptedAndWouldBlockChangeNothing)
 TEST(UdpControlChannel, ATimedOutConnectionIsAHardErrorBeforeAnyFin)
 {
     // recv() runs only after select() reported the socket readable, so WSAETIMEDOUT there is the
-    // connection failing (an aborted keepalive), not a receive timeout. This holds since 2.9.1. (The DNS relay on main ignored
-    // WSAETIMEDOUT; the per-port socket did not.)
+    // connection failing (an aborted keepalive), not a receive timeout. Since 2.9.1 this holds for
+    // the DNS relay too, which used to ignore WSAETIMEDOUT (the per-port socket never did).
     association tls_association{ tls };
     EXPECT_TRUE(tls_association.poll(recv_error(wsaetimedout), t0));
 

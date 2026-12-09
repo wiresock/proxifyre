@@ -324,6 +324,39 @@ TEST(DnsAssociationHealth, AssociationClosingSoonAfterOpeningBacksOff)
     EXPECT_TRUE(health.may_open(t0 + 5s));
 }
 
+TEST(DnsAssociationHealth, AGraceRetireAfterAnswersDoesNotBackOffEvenWhenYoung)
+{
+    // Plain TCP server that sends FIN right after UDP ASSOCIATE: the association is retired when
+    // the post-FIN grace (5 s) runs out, well before the 30 s minimum age. If it delivered answers,
+    // the next query must reopen it at once instead of waiting 1 s.
+    proxy::dns_association_health<> health{ 3, 30s };
+    health.on_opened(t0);
+    health.on_relay_datagram(t0 + 1s);
+    (void)health.on_closed(t0 + 8s, proxy::dns_association_close::grace_expired);
+    EXPECT_EQ(health.consecutive_failures(), 0u);
+    EXPECT_TRUE(health.may_open(t0 + 8s));
+}
+
+TEST(DnsAssociationHealth, AGraceRetireWithoutAnswersKeepsTheBackoff)
+{
+    proxy::dns_association_health<> health{ 3, 30s };
+    health.on_opened(t0);
+    (void)health.on_closed(t0 + 8s, proxy::dns_association_close::grace_expired);
+    EXPECT_EQ(health.consecutive_failures(), 1u);
+    EXPECT_FALSE(health.may_open(t0 + 8s));
+    EXPECT_TRUE(health.may_open(t0 + 9s));
+}
+
+TEST(DnsAssociationHealth, AYoungCloseThatIsNotAGraceRetireStillBacksOffAfterAnswers)
+{
+    proxy::dns_association_health<> health{ 3, 30s };
+    health.on_opened(t0);
+    health.on_relay_datagram(t0 + 1s);
+    (void)health.on_closed(t0 + 8s, proxy::dns_association_close::normal);
+    EXPECT_EQ(health.consecutive_failures(), 1u);
+    EXPECT_FALSE(health.may_open(t0 + 8s));
+}
+
 TEST(DnsAssociationHealth, AssociationThatDeliversOnceOldEnoughResetsTheBackoff)
 {
     proxy::dns_association_health<> health{ 3, 30s };

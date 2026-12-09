@@ -635,6 +635,8 @@ namespace proxy
                 else if (control_channel_closed(association_->control, upstream_options_, association_->control_state, now))
                 {
                     reason = "the SOCKS5 control connection closed";
+                    if (association_->control_state.graceful_close_seen)
+                        close = dns_association_close::grace_expired;
                 }
                 else if (session_.expire(now))
                 {
