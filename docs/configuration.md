@@ -131,6 +131,10 @@ Notes:
 - Network activity attributed to a Windows service hosted in `svchost.exe` may carry only the service name, not a path; such an owner never matches a path pattern.
 - The validator reports a pattern that overlaps an earlier or later rule the same way as other overlapping entries. The overlap check is conservative: it may warn about two entries that could match the same program even when none currently does.
 
+Behavior changes in 2.9.1:
+
+- With the `TCP` SOCKS5 transport, a UDP association is no longer retired when its TCP control connection sends FIN or data after `UDP ASSOCIATE`. 2.4.0 through 2.9.0 retired it at the next maintenance scan, which stalled UDP for about a second each time on a server that half-closes the control connection and keeps relaying. Only a reset or another socket error retires the association now; otherwise it ends after 5 minutes without traffic. The `TLS` transport still treats any data or EOF on the control connection as the end of the session.
+
 Behavior changes in 2.9.0:
 
 - `/` in a path entry is now treated as `\`. Previously an entry such as `C:/Tools/` never matched, because Windows paths use `\`; it now matches programs under `C:\Tools`, and an exclusion written that way now takes effect. The validator reports this as a warning (`APP_MATCH_SLASH_NORMALIZED` or `EXCLUSION_SLASH_NORMALIZED`), and the service logs it at startup. Validation warnings are written before the configured log level is applied, so they appear even when `logLevel` is Error. The entry is kept in the file as typed.
