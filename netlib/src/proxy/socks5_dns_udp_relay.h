@@ -552,6 +552,13 @@ namespace proxy
                     return;
                 }
 
+                if (!proxy::is_relay_datagram_sign_of_life(true, static_cast<std::size_t>(received)))
+                {
+                    // An empty datagram is not relayed traffic (it cannot hold a SOCKS5 UDP
+                    // header), so it is not a sign of life, as for the per-port UDP sockets.
+                    continue;
+                }
+
                 typename dns_relay_session<client_t, client_hash>::answer result;
                 {
                     std::scoped_lock lock(lock_);
@@ -844,7 +851,7 @@ namespace proxy
         /// when no datagram has been received from the relay for control_eof_grace after it (or after
         /// the last such datagram); a reset after a FIN follows the same rule. The decision is
         /// is_control_channel_closed() in udp_control_channel_policy.h, shared with the per-port UDP
-        /// sockets. A WSAETIMEDOUT (keepalive gave up) is a hard error there, as on main. Zero-timeout select: never blocks.
+        /// sockets. A WSAETIMEDOUT (keepalive gave up) is a hard error there since 2.9.1. Zero-timeout select: never blocks.
         [[nodiscard]] bool control_channel_closed(const SOCKET control,
             const socks5_upstream_options& upstream_options, control_channel_state& state,
             const std::chrono::steady_clock::time_point now) noexcept
@@ -854,28 +861,21 @@ namespace proxy
             FD_SET(control, &read_set);
             timeval timeout{};
 
-            control_channel_probe probe;
             const auto select_result = select(0, &read_set, nullptr, nullptr, &timeout);
-            if (select_result == SOCKET_ERROR)
-            {
-                probe = { control_channel_probe_kind::select_failed, WSAGetLastError() };
-            }
-            else if (select_result != 0)
+            const auto select_error = select_result == SOCKET_ERROR ? WSAGetLastError() : 0;
+
+            auto recv_result = 0;
+            auto recv_error = 0;
+            if (select_result > 0)
             {
                 char pending_byte{};
-                const auto recv_result = recv(control, &pending_byte, 1, MSG_PEEK);
-                if (recv_result == SOCKET_ERROR)
-                {
-                    probe = { control_channel_probe_kind::recv_failed, WSAGetLastError() };
-                }
-                else
-                {
-                    probe.kind = recv_result == 0 ? control_channel_probe_kind::eof : control_channel_probe_kind::data;
-                }
+                recv_result = recv(control, &pending_byte, 1, MSG_PEEK);
+                recv_error = recv_result == SOCKET_ERROR ? WSAGetLastError() : 0;
             }
+            const auto probe = proxy::make_control_channel_probe(select_result, select_error, recv_result, recv_error);
 
             return proxy::is_control_channel_closed(
-                upstream_options.is_tls() ? control_channel_transport::tls : control_channel_transport::plain_tcp,
+                proxy::control_channel_transport_of(upstream_options.is_tls()),
                 probe, state, session_.last_relay_datagram(), now);
         }
 

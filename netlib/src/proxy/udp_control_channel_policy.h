@@ -1,6 +1,7 @@
 #pragma once
 
 #include <chrono>
+#include <cstddef>
 #include <optional>
 
 // Decides whether the TCP control connection of a SOCKS5 UDP association counts as closed.
@@ -41,6 +42,53 @@ namespace proxy
         control_channel_probe_kind kind{ control_channel_probe_kind::quiet };
         int error{ 0 };  ///< WSAGetLastError() for select_failed and recv_failed
     };
+
+    /**
+     * @brief The transport of a control connection, from the upstream option that selects TLS.
+     *
+     * Both callers (the per-port UDP sockets and the DNS relay) go through this function, so they
+     * cannot disagree on what "TLS" means for the control connection.
+     */
+    [[nodiscard]] constexpr control_channel_transport control_channel_transport_of(const bool upstream_is_tls) noexcept
+    {
+        return upstream_is_tls ? control_channel_transport::tls : control_channel_transport::plain_tcp;
+    }
+
+    /**
+     * @brief Builds the probe from the raw results of the poll.
+     *
+     * @param select_result What select() returned: 0 when nothing is readable, a positive count
+     *        when the socket is readable, a negative value (SOCKET_ERROR) when it failed.
+     * @param select_error  WSAGetLastError() after a failed select().
+     * @param recv_result   What recv(MSG_PEEK) returned when the socket was readable: 0 for EOF,
+     *        a positive count for data, negative (SOCKET_ERROR) on failure.
+     * @param recv_error    WSAGetLastError() after a failed recv().
+     */
+    [[nodiscard]] constexpr control_channel_probe make_control_channel_probe(
+        const int select_result, const int select_error, const int recv_result, const int recv_error) noexcept
+    {
+        if (select_result < 0)
+            return { control_channel_probe_kind::select_failed, select_error };
+        if (select_result == 0)
+            return { control_channel_probe_kind::quiet, 0 };
+        if (recv_result < 0)
+            return { control_channel_probe_kind::recv_failed, recv_error };
+        return { recv_result == 0 ? control_channel_probe_kind::eof : control_channel_probe_kind::data, 0 };
+    }
+
+    /**
+     * @brief Whether a completed receive is a sign that the relay is alive (the post-FIN grace rule).
+     *
+     * Only a datagram received from the relay counts: what the application sends to the relay says
+     * nothing about the relay. An empty (zero-length) datagram does not count either: it cannot
+     * carry a SOCKS5 UDP header, so it is not relayed traffic (it can also be spoofed). Both
+     * callers apply this rule.
+     */
+    [[nodiscard]] constexpr bool is_relay_datagram_sign_of_life(
+        const bool received_from_relay, const std::size_t datagram_size) noexcept
+    {
+        return received_from_relay && datagram_size > 0;
+    }
 
     /// Winsock error codes the policy distinguishes (WSAEINTR, WSAEWOULDBLOCK).
     inline constexpr int control_error_interrupted = 10004;
@@ -128,7 +176,11 @@ namespace proxy
      *
      * Limits: only datagrams received from the relay refresh the grace, so a flow the relay never
      * answers (one-way RTP, syslog) or answers less often than control_eof_grace is re-associated
-     * about every control_eof_grace plus one scan after a FIN. A FIN and a reset that arrive within
+     * repeatedly after a FIN. For a per-port association the entry is only armed for removal by the
+     * scan that decides to retire it (its sockets are closed then) and is erased by the next scan,
+     * about 1 s later, while datagrams that arrive meanwhile go to the closed socket and are
+     * dropped; so from the FIN to the erase is about control_eof_grace plus up to two scan
+     * intervals, 6-7 s, plus the new handshake. A FIN and a reset that arrive within
      * one scan are seen as a reset only, so the association is retired at once (the client never
      * writes on the control connection, which makes this rare, and the cost is one re-association).
      *

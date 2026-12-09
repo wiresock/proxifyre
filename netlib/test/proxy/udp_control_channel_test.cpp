@@ -177,7 +177,8 @@ TEST(UdpControlChannel, InterruptedAndWouldBlockChangeNothing)
 TEST(UdpControlChannel, ATimedOutConnectionIsAHardErrorBeforeAnyFin)
 {
     // recv() runs only after select() reported the socket readable, so WSAETIMEDOUT there is the
-    // connection failing (an aborted keepalive), not a receive timeout. Same as on main.
+    // connection failing (an aborted keepalive), not a receive timeout. This holds since 2.9.1. (The DNS relay on main ignored
+    // WSAETIMEDOUT; the per-port socket did not.)
     association tls_association{ tls };
     EXPECT_TRUE(tls_association.poll(recv_error(wsaetimedout), t0));
 
@@ -240,4 +241,75 @@ TEST(UdpControlChannel, TheErrorCodesMatchWinsock)
     EXPECT_EQ(proxy::control_error_would_block, wsaewouldblock);
     EXPECT_EQ(proxy::control_error_timed_out, wsaetimedout);
     EXPECT_EQ(proxy::control_eof_grace, 5s);
+}
+
+
+// --- Wiring: raw select()/recv() results to a probe, the TLS/plain choice, the relay-datagram filter ---
+
+namespace
+{
+    constexpr int socket_error = -1;  // SOCKET_ERROR
+
+    control_channel_probe probe_of(const int select_result, const int select_error = 0,
+        const int recv_result = 0, const int recv_error = 0)
+    {
+        return proxy::make_control_channel_probe(select_result, select_error, recv_result, recv_error);
+    }
+}
+
+TEST(UdpControlChannelWiring, SelectResultsMapToTheProbe)
+{
+    EXPECT_EQ(probe_of(0).kind, control_channel_probe_kind::quiet);
+    EXPECT_EQ(probe_of(1, 0, 1).kind, control_channel_probe_kind::data);
+    EXPECT_EQ(probe_of(3, 0, 7).kind, control_channel_probe_kind::data) << "any positive recv count is data";
+    EXPECT_EQ(probe_of(1, 0, 0).kind, control_channel_probe_kind::eof);
+
+    const auto failed_select = probe_of(socket_error, wsaenotsock, 5, wsaeconnreset);
+    EXPECT_EQ(failed_select.kind, control_channel_probe_kind::select_failed);
+    EXPECT_EQ(failed_select.error, wsaenotsock) << "the select error, not the recv error";
+
+    const auto failed_recv = probe_of(1, wsaenotsock, socket_error, wsaeconnreset);
+    EXPECT_EQ(failed_recv.kind, control_channel_probe_kind::recv_failed);
+    EXPECT_EQ(failed_recv.error, wsaeconnreset) << "the recv error, not the select error";
+}
+
+TEST(UdpControlChannelWiring, TheProbeDrivesTheDecision)
+{
+    // End to end from raw results: a FIN seen by the poll starts the grace on plain TCP...
+    association plain_association{ plain };
+    EXPECT_FALSE(plain_association.poll(probe_of(1, 0, 0), t0));
+    EXPECT_TRUE(plain_association.state.graceful_close_seen);
+    EXPECT_TRUE(plain_association.poll(probe_of(1, 0, 0), t0 + 5s));
+
+    // ...and ends a TLS association at once.
+    association tls_association{ tls };
+    EXPECT_TRUE(tls_association.poll(probe_of(1, 0, 0), t0));
+
+    // A reset from recv() is a hard error before any FIN; a timeout of select() is quiet.
+    association reset_association{ plain };
+    EXPECT_TRUE(reset_association.poll(probe_of(1, 0, socket_error, wsaeconnreset), t0));
+    association quiet_association{ plain };
+    EXPECT_FALSE(quiet_association.poll(probe_of(0, 0, socket_error, wsaeconnreset), t0))
+        << "recv() was not called, so its result is ignored";
+}
+
+TEST(UdpControlChannelWiring, TheTransportIsTlsOnlyWhenTheUpstreamUsesTls)
+{
+    EXPECT_EQ(proxy::control_channel_transport_of(true), tls);
+    EXPECT_EQ(proxy::control_channel_transport_of(false), plain);
+
+    // With the chosen transport, a FIN is strict on TLS and starts the grace on plain TCP.
+    association tls_association{ proxy::control_channel_transport_of(true) };
+    association plain_association{ proxy::control_channel_transport_of(false) };
+    EXPECT_TRUE(tls_association.poll(probe_of(1, 0, 0), t0));
+    EXPECT_FALSE(plain_association.poll(probe_of(1, 0, 0), t0));
+}
+
+TEST(UdpControlChannelWiring, OnlyANonEmptyDatagramFromTheRelayIsASignOfLife)
+{
+    EXPECT_TRUE(proxy::is_relay_datagram_sign_of_life(true, 1));
+    EXPECT_TRUE(proxy::is_relay_datagram_sign_of_life(true, 1500));
+    EXPECT_FALSE(proxy::is_relay_datagram_sign_of_life(true, 0)) << "an empty datagram";
+    EXPECT_FALSE(proxy::is_relay_datagram_sign_of_life(false, 100)) << "sent by the application";
+    EXPECT_FALSE(proxy::is_relay_datagram_sign_of_life(false, 0));
 }

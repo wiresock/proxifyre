@@ -265,21 +265,18 @@ namespace proxy
             FD_SET(socks_socket_, &read_set);
             timeval timeout{};
 
-            control_channel_probe probe;
             const auto select_result = select(0, &read_set, nullptr, nullptr, &timeout);
-            if (select_result == SOCKET_ERROR)
-            {
-                probe = { control_channel_probe_kind::select_failed, WSAGetLastError() };
-            }
-            else if (select_result != 0)
+            const auto select_error = select_result == SOCKET_ERROR ? WSAGetLastError() : 0;
+
+            auto recv_result = 0;
+            auto recv_error = 0;
+            if (select_result > 0)
             {
                 char pending_byte{};
-                const auto recv_result = recv(socks_socket_, &pending_byte, 1, MSG_PEEK);
-                if (recv_result == SOCKET_ERROR)
-                    probe = { control_channel_probe_kind::recv_failed, WSAGetLastError() };
-                else
-                    probe.kind = recv_result == 0 ? control_channel_probe_kind::eof : control_channel_probe_kind::data;
+                recv_result = recv(socks_socket_, &pending_byte, 1, MSG_PEEK);
+                recv_error = recv_result == SOCKET_ERROR ? WSAGetLastError() : 0;
             }
+            const auto probe = proxy::make_control_channel_probe(select_result, select_error, recv_result, recv_error);
 
             return proxy::is_control_channel_closed(control_transport_, probe, control_channel_state_,
                 last_relay_datagram(), std::chrono::steady_clock::now());
@@ -345,8 +342,8 @@ namespace proxy
             remote_socket_(remote_socket),
             local_address_sa_(local_address_sa),
             negotiate_ctx_(std::move(negotiate_ctx)),
-            control_transport_(negotiate_ctx_ && negotiate_ctx_->upstream_options.is_tls()
-                ? control_channel_transport::tls : control_channel_transport::plain_tcp),
+            control_transport_(proxy::control_channel_transport_of(
+                negotiate_ctx_ && negotiate_ctx_->upstream_options.is_tls())),
             remote_peer_address_(remote_address),
             remote_peer_port_(remote_port)
         {
@@ -681,7 +678,7 @@ namespace proxy
         {
             const auto received_at = std::chrono::steady_clock::now().time_since_epoch().count();
             timestamp_ticks_.store(received_at, std::memory_order_relaxed);
-            if (!io_context->is_local && io_size > 0)
+            if (proxy::is_relay_datagram_sign_of_life(!io_context->is_local, io_size))
             {
                 // A datagram from the relay shows the relay is alive (the post-FIN grace rule).
                 last_relay_datagram_ticks_.store(received_at, std::memory_order_release);
