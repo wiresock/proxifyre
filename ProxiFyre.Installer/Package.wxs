@@ -11,7 +11,6 @@
   effective language-independent floor.
 -->
 <?define WindowsPacketFilterSearchMinVersion = "3.6.0.65535" ?>
-<?define UniversalCrtSearchMinVersion = "10.0.10239.65535" ?>
 <?define VisualCppRuntimeSearchMinVersion = "14.44.35210.65535" ?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:firewall="http://wixtoolset.org/schemas/v4/wxs/firewall"
@@ -110,9 +109,20 @@
       independently deployable by rejecting a missing/older app dependency with
       an actionable message instead of allowing a service that cannot load.
     -->
+    <!--
+      Universal CRT: presence-only search, deliberately without MinVersion.
+      msiexec.exe is not manifested for Windows 8.1/10, so the version that
+      AppSearch reads for a system-directory file whose version is 10.0.x is
+      reported as 6.2.x (WiX issue 5824). A 10.0.10239.65535 floor therefore
+      rejects every Windows 10/11 ucrtbase.dll. Any ucrtbase.dll that exists
+      is expected to be at or above the 10.0.10240 floor: it is inbox on
+      Windows 10+, and on Windows 7-8.1 it is only deployed by KB2999226 or
+      the VC redistributable. The VC 14.x files are not affected by the substitution
+      and keep their MinVersion floors.
+    -->
     <Property Id="UCRT_BASE_COMPATIBLE" Secure="yes">
       <DirectorySearch Id="UniversalCrtDirectorySearch" Path="$(VisualCppRuntimeFolder)" Depth="0">
-        <FileSearch Id="UniversalCrtFileSearch" Name="ucrtbase.dll" MinVersion="$(UniversalCrtSearchMinVersion)" />
+        <FileSearch Id="UniversalCrtFileSearch" Name="ucrtbase.dll" />
       </DirectorySearch>
     </Property>
     <Property Id="VC_MSVCP140_COMPATIBLE" Secure="yes">

@@ -206,11 +206,20 @@ try {
         throw 'The MSI Visual C++ runtime file/version searches differ from the native dependency floor.'
     }
 
-    $universalCrtSignatures = @(Get-Rows 'SELECT `FileName`, `MinVersion` FROM `Signature`' |
+    # ucrtbase.dll is deliberately a presence-only search. msiexec.exe is not
+    # manifested for Windows 8.1/10, so AppSearch sees a system-directory file
+    # with version 10.0.x as 6.2.x and any 10.0.* MinVersion rejects every
+    # Windows 10/11 ucrtbase.dll (observed as a 1603 at LaunchConditions). The
+    # in-process check below cannot catch this because the manifested host
+    # process reads the real version, so pin the table shape instead.
+    $universalCrtSignatures = @(Get-Rows (
+        'SELECT `FileName`, `MinVersion`, `MaxVersion`, `MinSize`, `MaxSize`, `MinDate`, `MaxDate`, `Languages` FROM `Signature`') |
         Where-Object { (([string]$_[0] -split '\|')[-1]) -ceq 'ucrtbase.dll' })
     if ($universalCrtSignatures.Count -ne 1 -or
-        [string]$universalCrtSignatures[0][1] -cne '10.0.10239.65535') {
-        throw 'The MSI Universal CRT search differs from the VC redistributable dependency floor.'
+        @(1..7 | Where-Object {
+            -not [string]::IsNullOrEmpty([string]$universalCrtSignatures[0][$_])
+        }).Count -ne 0) {
+        throw 'The MSI Universal CRT search must be presence-only: msiexec reports system-directory 10.0.x file versions as 6.2.x, so a MinVersion/MaxVersion/size/date/language filter rejects Windows 10 and later.'
     }
 
     $expectedVisualCppDirectoryPath = if ($Architecture -eq 'x86') {
@@ -258,11 +267,10 @@ try {
         }
         $hostHasRuntimeFloor = @($runtimeNames | Where-Object {
             $runtimePath = Join-Path $systemDirectory $_
-            $minimumVersion = if ($_ -ceq 'ucrtbase.dll') {
-                [Version]'10.0.10240.0'
-            }
-            else { [Version]'14.44.35211.0' }
             if (-not [IO.File]::Exists($runtimePath)) { return $true }
+            # ucrtbase.dll is searched by presence only (see above).
+            if ($_ -ceq 'ucrtbase.dll') { return $false }
+            $minimumVersion = [Version]'14.44.35211.0'
             $versionInfo = (Get-Item -LiteralPath $runtimePath).VersionInfo
             $actualVersion = [Version]::new(
                 $versionInfo.FileMajorPart,
