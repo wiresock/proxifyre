@@ -180,6 +180,9 @@ namespace proxy
          */
         static constexpr std::chrono::seconds drop_log_throttle_interval_{ 5 };
 
+        /// How often the Debug count of UDP DNS queries redirected to the DNS relay is checked.
+        static constexpr std::chrono::seconds dns_redirect_log_interval_{ 30 };
+
         /**
          * @brief Cumulative count of TCP/UDP packets dropped because
          *        process_resolve_buffer_queue_ was full. Sampled and logged at a
@@ -338,6 +341,17 @@ namespace proxy
          *        last throttled report (see decide_icmp_error()).
          */
         std::atomic<std::uint64_t> dns_answer_icmp_errors_{ 0 };
+
+        /**
+         * @brief Cumulative counts of outbound UDP DNS queries rewritten for the DNS relay's local
+         *        listener (handle_dns_udp()), per family. Compared with the DNS relay's own count of
+         *        datagrams received on its listener, it shows whether queries were lost on the
+         *        hand-off between the redirect and the relay. Debug only.
+         */
+        std::atomic<std::uint64_t> dns_udp_redirected_v4_{ 0 };
+        std::atomic<std::uint64_t> dns_udp_redirected_v6_{ 0 };
+        std::uint64_t dns_udp_redirected_reported_v4_{ 0 };
+        std::uint64_t dns_udp_redirected_reported_v6_{ 0 };
 
         /**
          * @brief Set once the first dropped ICMP error about a DNS answer of this run has been
@@ -1190,6 +1204,7 @@ namespace proxy
             // Report the last DNS and listener drop counts, which the resolver thread may not
             // have reached.
             (void)report_listener_and_dns_drops();
+            report_dns_udp_redirects(true);
 
             // Step 3: Stop all redirect objects FIRST to stop their cleanup threads
             // CRITICAL: Stop redirects before stopping proxies to ensure cleanup threads finish
@@ -2725,6 +2740,11 @@ namespace proxy
                         : net::ip_endpoint<AddrT>{ destination, destination_port }.to_string());
             }
 
+            if constexpr (std::is_same_v<AddrT, net::ip_address_v4>)
+                dns_udp_redirected_v4_.fetch_add(1, std::memory_order_relaxed);
+            else
+                dns_udp_redirected_v6_.fetch_add(1, std::memory_order_relaxed);
+
             log_packet_to_pcap(buffer);
             return packet_filter::packet_action{ action_type::revert };
         }
@@ -3846,6 +3866,30 @@ namespace proxy
         }
 
         /**
+         * @brief Logs at Debug how many outbound UDP DNS queries were rewritten for the DNS
+         *        relay's listener, per family, when the count changed (always on stop). Compare it
+         *        with the DNS relay's "stage counters" line (datagrams received on the listener).
+         */
+        void report_dns_udp_redirects(const bool final_report)
+        {
+            if (this->get_log_level() < log_level::debug)
+                return;
+
+            const auto v4 = dns_udp_redirected_v4_.load(std::memory_order_relaxed);
+            const auto v6 = dns_udp_redirected_v6_.load(std::memory_order_relaxed);
+            if (!final_report && v4 == dns_udp_redirected_reported_v4_ && v6 == dns_udp_redirected_reported_v6_)
+                return;
+            if (final_report && v4 == 0 && v6 == 0)
+                return;
+
+            NETLIB_LOG(log_level::debug,
+                "DNS routing: UDP DNS queries redirected to the DNS relay listener so far{}: {} IPv4, {} IPv6",
+                final_report ? " (final summary)" : "", v4, v6);
+            dns_udp_redirected_reported_v4_ = v4;
+            dns_udp_redirected_reported_v6_ = v6;
+        }
+
+        /**
         * @brief Thread procedure for deferred process resolution and packet forwarding.
         *
         * This method runs in a dedicated thread and is responsible for processing packets
@@ -3891,6 +3935,7 @@ namespace proxy
             auto last_sweep = std::chrono::steady_clock::now();
             auto last_drop_log = last_sweep;
             auto last_dns_block_log = last_sweep;
+            auto last_dns_redirect_log = last_sweep;
 
             while (true)
             {
@@ -4021,6 +4066,12 @@ namespace proxy
                     now - last_dns_block_log >= drop_log_throttle_interval_ && report_listener_and_dns_drops())
                 {
                     last_dns_block_log = now;
+                }
+                if (const auto now = std::chrono::steady_clock::now();
+                    now - last_dns_redirect_log >= dns_redirect_log_interval_)
+                {
+                    report_dns_udp_redirects(false);
+                    last_dns_redirect_log = now;
                 }
 
                 // Periodically surface the counts of packets dropped due to a
