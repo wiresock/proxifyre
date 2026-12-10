@@ -7,6 +7,7 @@
 #   * ../proxy/dns_routing_policy_test.cpp  - also part of the Windows netlib-tests project
 #   * ../proxy/dns_udp_multiplexer_test.cpp - also part of the Windows netlib-tests project
 #   * ../proxy/app_match_pattern_test.cpp   - also part of the Windows netlib-tests project
+#   * ../proxy/udp_control_channel_test.cpp - also part of the Windows netlib-tests project
 #   * ../proxy/inherited_routing_policy_test.cpp - also part of the Windows netlib-tests project
 #   * ../proxy/owner_row_cache_test.cpp    - portable only: compiles the per-connection decision
 #     code against a stub of network_process, and must not be added to the Windows project
@@ -55,6 +56,7 @@ fi
   "$here/../proxy/dns_routing_policy_test.cpp" \
   "$here/../proxy/dns_udp_multiplexer_test.cpp" \
   "$here/../proxy/app_match_pattern_test.cpp" \
+  "$here/../proxy/udp_control_channel_test.cpp" \
   "$here/../proxy/inherited_routing_policy_test.cpp" \
   "$here/../proxy/owner_row_cache_test.cpp" \
   "$here/../iphelper/process_tree_test.cpp" \

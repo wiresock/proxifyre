@@ -1,5 +1,9 @@
 #pragma once
 
+#include <limits>
+
+#include "udp_control_channel_policy.h"
+
 namespace proxy
 {
     template <net::ip_address T>
@@ -138,8 +142,10 @@ namespace proxy
         /// <summary>
         /// Timestamp of the last processed packet for this session.
         /// Used to determine session activity and for idle timeout checks.
+        /// Stored as steady_clock ticks: written by the I/O completion threads and read by the
+        /// removal scan, so it is atomic.
         /// </summary>
-        std::chrono::steady_clock::time_point timestamp_;
+        std::atomic<std::int64_t> timestamp_ticks_;
 
         /// <summary>
         /// SOCKS5 TCP control connection socket used for UDP association with the proxy server.
@@ -149,6 +155,15 @@ namespace proxy
         /// Serializes control-socket polling with teardown. The UDP relay does not otherwise read
         /// this socket after negotiation, so the maintenance thread polls it for peer closure.
         mutable std::mutex socks_socket_lock_;
+
+        /// FIN/grace bookkeeping of the control connection (udp_control_channel_policy.h). Guarded by
+        /// socks_socket_lock_.
+        mutable control_channel_state control_channel_state_;
+
+        /// steady_clock ticks of the last datagram received from the relay, or no_relay_datagram.
+        /// Written by the completion thread, read by the maintenance thread.
+        static constexpr std::int64_t no_relay_datagram = (std::numeric_limits<std::int64_t>::min)();
+        std::atomic<std::int64_t> last_relay_datagram_ticks_{ no_relay_datagram };
 
         /// <summary>
         /// Shared pointer to the packet pool for efficient allocation and reuse of network packet buffers.
@@ -174,6 +189,12 @@ namespace proxy
         /// Unique pointer to the negotiation context containing authentication and session information.
         /// </summary>
         std::unique_ptr<negotiate_context_t> negotiate_ctx_;
+
+        /// <summary>
+        /// How the control connection reaches the proxy; decides what counts as "closed"
+        /// (see udp_control_channel_policy.h). Read from the negotiation context at construction.
+        /// </summary>
+        const control_channel_transport control_transport_;
 
         /// <summary>
         /// Buffer for receiving data from the remote UDP socket (SOCKS5 proxy).
@@ -221,10 +242,17 @@ namespace proxy
         /**
          * @brief Checks whether the SOCKS5 UDP control connection was closed by the proxy.
          *
-         * A SOCKS5 UDP association lasts only as long as its TCP control connection. After the
-         * ASSOCIATE reply no further application data is expected on that connection, so either
-         * readable data (for example, an encrypted TLS close_notify) or EOF means the cached UDP
-         * relay must be retired. The zero-timeout select keeps the maintenance scan non-blocking.
+         * A SOCKS5 UDP association lasts as long as its TCP control connection, but what a
+         * server does with that connection after the ASSOCIATE reply differs. Over TLS nothing
+         * more is expected, so readable data (the encrypted close_notify) or EOF means the
+         * relay must be retired. On a plain TCP transport some servers half-close the connection
+         * and keep relaying, so a FIN is remembered, and the association is retired only when no
+         * datagram has been received from the relay for control_eof_grace after it (or after the
+         * last such datagram). The decision is is_control_channel_closed() in
+         * udp_control_channel_policy.h; this function only polls the socket. The zero-timeout
+         * select keeps the maintenance scan non-blocking. After a FIN the socket stays readable,
+         * so each pass costs one select() and one MSG_PEEK recv() per association (needed to see
+         * a later reset), and nothing is logged or allocated.
          */
         [[nodiscard]] bool is_control_channel_closed() const noexcept
         {
@@ -238,20 +266,44 @@ namespace proxy
             timeval timeout{};
 
             const auto select_result = select(0, &read_set, nullptr, nullptr, &timeout);
-            if (select_result == 0)
-                return false;
-            if (select_result == SOCKET_ERROR)
-                return WSAGetLastError() != WSAEINTR;
+            const auto select_error = select_result == SOCKET_ERROR ? WSAGetLastError() : 0;
 
-            char pending_byte{};
-            const auto recv_result = recv(socks_socket_, &pending_byte, 1, MSG_PEEK);
-            if (recv_result == SOCKET_ERROR)
+            auto recv_result = 0;
+            auto recv_error = 0;
+            if (select_result > 0)
             {
-                const auto error = WSAGetLastError();
-                return error != WSAEWOULDBLOCK && error != WSAEINTR;
+                char pending_byte{};
+                recv_result = recv(socks_socket_, &pending_byte, 1, MSG_PEEK);
+                recv_error = recv_result == SOCKET_ERROR ? WSAGetLastError() : 0;
             }
+            const auto probe = proxy::make_control_channel_probe(select_result, select_error, recv_result, recv_error);
 
-            return true;
+            return proxy::is_control_channel_closed(control_transport_, probe, control_channel_state_,
+                last_relay_datagram(), std::chrono::steady_clock::now());
+        }
+
+        /// Whether a FIN (or data) was remembered on a plain TCP control connection, so a retire
+        /// decided by the control-channel check is a post-FIN grace retire rather than a reset.
+        [[nodiscard]] bool control_fin_seen() const noexcept
+        {
+            std::scoped_lock lock(socks_socket_lock_);
+            return control_channel_state_.graceful_close_seen;
+        }
+
+        /// When a packet was last processed in either direction.
+        [[nodiscard]] std::chrono::steady_clock::time_point last_activity() const noexcept
+        {
+            return std::chrono::steady_clock::time_point(
+                std::chrono::steady_clock::duration(timestamp_ticks_.load(std::memory_order_relaxed)));
+        }
+
+        /// When a datagram was last received from the relay (not sent to it), if any.
+        [[nodiscard]] std::optional<std::chrono::steady_clock::time_point> last_relay_datagram() const noexcept
+        {
+            const auto ticks = last_relay_datagram_ticks_.load(std::memory_order_acquire);
+            if (ticks == no_relay_datagram)
+                return std::nullopt;
+            return std::chrono::steady_clock::time_point(std::chrono::steady_clock::duration(ticks));
         }
 
         void close_control_channel() noexcept
@@ -291,16 +343,40 @@ namespace proxy
             const log_level log_level = log_level::error,
             std::shared_ptr<std::ostream> log_stream = nullptr)
             : logger(log_level, std::move(log_stream)),
-            timestamp_{ std::chrono::steady_clock::now() },
+            timestamp_ticks_{ std::chrono::steady_clock::now().time_since_epoch().count() },
             socks_socket_(socks_socket),
             packet_pool_(packet_pool),
             local_socket_(local_socket),
             remote_socket_(remote_socket),
             local_address_sa_(local_address_sa),
             negotiate_ctx_(std::move(negotiate_ctx)),
+            control_transport_(proxy::control_channel_transport_of(
+                negotiate_ctx_ && negotiate_ctx_->upstream_options.is_tls())),
             remote_peer_address_(remote_address),
             remote_peer_port_(remote_port)
         {
+            enable_control_keepalive();
+        }
+
+        /// Keepalive on the control connection (first probe after 60 s idle, then every 10 s), the
+        /// same as the DNS relay's: a connection that disappeared silently (NAT timeout, server
+        /// crash) ends with a WSAETIMEDOUT error, which the policy treats like a reset. Nothing is
+        /// ever sent on this socket by the relay itself, so without it no error would arrive. SIO_KEEPALIVE_VALS (<mstcpip.h>)
+        /// works on every supported Windows version.
+        void enable_control_keepalive() const noexcept
+        {
+            if (socks_socket_ == static_cast<SOCKET>(INVALID_SOCKET))
+                return;
+            tcp_keepalive values{};
+            values.onoff = 1;
+            values.keepalivetime = 60 * 1000;
+            values.keepaliveinterval = 10 * 1000;
+            DWORD bytes_returned = 0;
+            if (WSAIoctl(socks_socket_, SIO_KEEPALIVE_VALS, &values, sizeof(values), nullptr, 0, &bytes_returned,
+                nullptr, nullptr) == SOCKET_ERROR)
+            {
+                NETLIB_DEBUG("Failed to set keepalive on the SOCKS5 UDP control connection: {}", WSAGetLastError());
+            }
         }
 
         /**
@@ -502,8 +578,11 @@ namespace proxy
          * @brief Checks if the proxy socket is ready to be removed.
          *
          * The socket is considered ready for removal if it has been marked as such, if the SOCKS5
-         * TCP control connection has closed, or if no packets have been processed for more than
-         * 5 minutes.
+         * control connection counts as closed, or if no packets have been processed for more than
+         * 5 minutes. For the control connection: over TLS any data, EOF or hard error closes it at
+         * once; on plain TCP a reset before any FIN does so at once, while after a FIN (or data)
+         * it counts as closed only when no datagram has been received from the relay for
+         * control_eof_grace (see udp_control_channel_policy.h).
          *
          * @return True if the socket should be removed, false otherwise.
          */
@@ -514,13 +593,21 @@ namespace proxy
             const auto explicitly_closed = ready_for_removal_.load();
             const auto control_channel_closed = !explicitly_closed && is_control_channel_closed();
             if (!explicitly_closed && !control_channel_closed &&
-                (std::chrono::steady_clock::now() - timestamp_ <= 5min))
+                (std::chrono::steady_clock::now() - last_activity() <= 5min))
                 return false;
 
             if (control_channel_closed)
             {
-                NETLIB_DEBUG("SOCKS5 UDP control channel closed for relay {}:{}; retiring association",
-                    remote_peer_address_, remote_peer_port_);
+                if (control_fin_seen())
+                {
+                    NETLIB_DEBUG("SOCKS5 UDP control channel: post-FIN grace ran out for relay {}:{}; retiring association",
+                        remote_peer_address_, remote_peer_port_);
+                }
+                else
+                {
+                    NETLIB_DEBUG("SOCKS5 UDP control channel closed for relay {}:{}; retiring association",
+                        remote_peer_address_, remote_peer_port_);
+                }
             }
 
             // Ready (explicit close or idle timeout). Break the per-I/O self-reference cycle so
@@ -611,7 +698,13 @@ namespace proxy
          */
         void process_receive_buffer_complete(const uint32_t io_size, per_io_context_t* io_context)
         {
-            timestamp_ = std::chrono::steady_clock::now();
+            const auto received_at = std::chrono::steady_clock::now().time_since_epoch().count();
+            timestamp_ticks_.store(received_at, std::memory_order_relaxed);
+            if (proxy::is_relay_datagram_sign_of_life(!io_context->is_local, io_size))
+            {
+                // A datagram from the relay shows the relay is alive (the post-FIN grace rule).
+                last_relay_datagram_ticks_.store(received_at, std::memory_order_release);
+            }
 
             NETLIB_DEBUG("process_receive_buffer_complete: Processing {} bytes from {} socket ({}:{})",
                 io_size, io_context->is_local ? "local" : "remote",
@@ -642,7 +735,17 @@ namespace proxy
                         io_context_send_to_remote) == SOCKET_ERROR)
                     {
                         const auto error = WSAGetLastError();
-                        NETLIB_WARNING("process_receive_buffer_complete: WSASend to remote failed with error: {}", error);
+                        if (ready_for_removal_.load())
+                        {
+                            // The entry was already closed (retired, or its sockets closed): the
+                            // datagrams that still arrive for it until it is erased would each log
+                            // a warning, so this is expected and only logged at Debug.
+                            NETLIB_DEBUG("process_receive_buffer_complete: WSASend to remote failed on a closed association, error: {}", error);
+                        }
+                        else
+                        {
+                            NETLIB_WARNING("process_receive_buffer_complete: WSASend to remote failed with error: {}", error);
+                        }
                         // A synchronously-failed post yields no IOCP completion, so
                         // process_send_buffer_complete() will never run to release this heap
                         // io_context. It holds a strong shared_from_this() reference, so leaving it

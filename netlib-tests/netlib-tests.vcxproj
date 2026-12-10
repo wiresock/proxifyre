@@ -113,6 +113,7 @@
     <ClCompile Include="..\netlib\test\proxy\owner_routing_policy_test.cpp" />
     <ClCompile Include="..\netlib\test\proxy\dns_routing_policy_test.cpp" />
     <ClCompile Include="..\netlib\test\proxy\app_match_pattern_test.cpp" />
+    <ClCompile Include="..\netlib\test\proxy\udp_control_channel_test.cpp" />
     <ClCompile Include="..\netlib\test\proxy\inherited_routing_policy_test.cpp" />
     <ClCompile Include="..\netlib\test\iphelper\process_tree_test.cpp" />
     <ClCompile Include="..\netlib\test\proxy\dns_udp_multiplexer_test.cpp" />

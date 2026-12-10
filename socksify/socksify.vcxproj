@@ -270,6 +270,7 @@
     <ClInclude Include="..\netlib\src\proxy\schannel_tls_stream.h" />
     <ClInclude Include="..\netlib\src\proxy\socks5_tcp_proxy_socket.h" />
     <ClInclude Include="..\netlib\src\proxy\socks5_udp_proxy_socket.h" />
+    <ClInclude Include="..\netlib\src\proxy\udp_control_channel_policy.h" />
     <ClInclude Include="..\netlib\src\proxy\process_routing_policy.h" />
     <ClInclude Include="..\netlib\src\proxy\app_match_pattern.h" />
     <ClInclude Include="..\netlib\src\proxy\inherited_routing_policy.h" />
