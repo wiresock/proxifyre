@@ -115,7 +115,41 @@ namespace iphelper
         /// real parent may be a newer holder of the ID whose ProcessStart is still in flight.
         std::uint32_t missing_parent_pid{};
         std::uint64_t missing_parent_child_create_time{};
+        /// For start_unknown: the node the walk stopped on (the process itself or an ancestor) is
+        /// still running. Its start can still be recorded (the ETW event, a snapshot, or a query
+        /// that reads its parent), so the answer is provisional; for an exited node it is final
+        /// once the settle time has passed.
+        bool stop_node_live{};
     };
+
+    /**
+     * @brief Whether an ancestry answer may be remembered for the life of its owner.
+     *
+     * An unknown owner is never remembered. An answer that stopped at a parent that is not in the
+     * tree, at a reused parent ID, or at a node whose start was not seen can still change while
+     * the owner is young, because a start event may be in flight, so it is remembered only once
+     * the owner is older than the settle time. A start_unknown stop on a node that is still
+     * running is not remembered at all: a failed parent read records such a node, and the
+     * process's start, a snapshot or a later query fills the parent in at any time, which a
+     * remembered answer would never see.
+     *
+     * @param owner_settled The owner is older than the settle time.
+     */
+    [[nodiscard]] inline bool ancestry_is_memoizable(const process_ancestry& ancestry, const bool owner_settled) noexcept
+    {
+        switch (ancestry.stop)
+        {
+        case ancestry_stop::owner_unknown:
+            return false;
+        case ancestry_stop::start_unknown:
+            return owner_settled && !ancestry.stop_node_live;
+        case ancestry_stop::parent_unknown:
+        case ancestry_stop::pid_reuse:
+            return owner_settled;
+        default:
+            return true;
+        }
+    }
 
     /// Maps an NT device name (for example "\DEVICE\HARDDISKVOLUME3") to its drive ("C:").
     struct device_drive_mapping
@@ -533,6 +567,7 @@ namespace iphelper
                 if (!current->start_seen)
                 {
                     result.stop = ancestry_stop::start_unknown;
+                    result.stop_node_live = !current->exited;
                     return result;
                 }
                 if (current_pid == 0 || current_pid == system_pid || current->parent_pid == 0)

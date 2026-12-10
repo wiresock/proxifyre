@@ -336,7 +336,8 @@ namespace iphelper
          *
          * An answer that ends at an unknown or reused parent is memoized only once the owner is
          * older than memo_settle_time, so a parent whose ProcessStart event was still in flight
-         * at the first connection is picked up by the next one. Every routing decision is cached
+         * at the first connection is picked up by the next one. A start_unknown answer on a process
+         * that is still running is never memoized (ancestry_is_memoizable()). Every routing decision is cached
          * per connection by the router, so an answer does not change for a connection either way.
          *
          * @param row_created The socket row's creation timestamp (liCreateTimestamp), or 0: a
@@ -387,10 +388,7 @@ namespace iphelper
             }
 
             auto answer = std::make_shared<const process_ancestry>(std::move(ancestry));
-            if (answer->stop == ancestry_stop::owner_unknown ||
-                ((answer->stop == ancestry_stop::parent_unknown || answer->stop == ancestry_stop::pid_reuse ||
-                     answer->stop == ancestry_stop::start_unknown) &&
-                    !settled(create_time)))
+            if (!ancestry_is_memoizable(*answer, settled(create_time)))
                 return answer;
 
             std::unique_lock lock(memo_mutex_);
@@ -1368,8 +1366,10 @@ namespace iphelper
             }
             record.name = std::wstring(file_name_of(record.path));
             // Read through the handle that gave the creation time and path. A failed read is recorded as
-            // "start not seen" (parent_unreadable), not as a process without a parent: the owner's answer is
-            // then not cached as a root, and the process's own start fills the parent in.
+            // "start not seen" (parent_unreadable), not as a process without a parent, so a walk that
+            // reaches it is not taken as a root. The process's start event, or the next snapshot, fills
+            // the parent in. Until then the walk stops with start_unknown, which is not remembered while
+            // the process runs (ancestry_is_memoizable()), so a late parent is seen by its next connection.
             record.parent_pid = parent.ok ? parent.pid : 0;
             record.parent_unreadable = !parent.ok;
 

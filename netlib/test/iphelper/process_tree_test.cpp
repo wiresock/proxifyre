@@ -952,6 +952,65 @@ TEST(ProcessTreeTest, AProcessWhoseParentCouldNotBeReadIsNotTakenAsARoot)
     EXPECT_EQ(pids(tree.ancestors_of(400)), (std::vector<std::uint32_t>{ 300, 200 }));
 }
 
+TEST(ProcessTreeTest, AStartUnknownAnswerOnARunningProcessIsNeverMemoized)
+{
+    using iphelper::ancestry_is_memoizable;
+    process_tree tree;
+    tree.record_start(proc(200, 20, 100, L"CODEX.EXE"), t0);
+    // A synchronous query found cmd (started long ago) but could not read its parent.
+    auto unreadable = proc(300, 30, 0, L"CMD.EXE");
+    unreadable.parent_unreadable = true;
+    tree.record_start(unreadable, t0);
+    tree.record_start(proc(400, 40, 300, L"GIT.EXE"), t0);
+
+    // The walk from git stops on running cmd; from cmd itself it stops on the owner.
+    const auto from_git = tree.ancestors_of(400);
+    ASSERT_EQ(from_git.stop, ancestry_stop::start_unknown);
+    EXPECT_TRUE(from_git.stop_node_live);
+    EXPECT_FALSE(ancestry_is_memoizable(from_git, true)) << "even for an owner older than the settle time";
+    const auto from_cmd = tree.ancestors_of(300, 30);
+    ASSERT_EQ(from_cmd.stop, ancestry_stop::start_unknown);
+    EXPECT_TRUE(from_cmd.stop_node_live);
+    EXPECT_FALSE(ancestry_is_memoizable(from_cmd, true));
+
+    // A late parent is seen by the next walk: it is not stuck behind a remembered answer.
+    tree.record_start(proc(300, 30, 200, L"CMD.EXE"), t0);
+    const auto filled = tree.ancestors_of(400);
+    EXPECT_EQ(pids(filled), (std::vector<std::uint32_t>{ 300, 200 }));
+    EXPECT_EQ(filled.stop, ancestry_stop::parent_unknown) << "codex's own parent (100) is not in this tree";
+    EXPECT_TRUE(ancestry_is_memoizable(filled, true));
+
+    // The stand-in of a process whose exit was seen first is final once the owner has settled.
+    tree.record_exit(500, 50, 70, t0);
+    tree.record_start(proc(600, 60, 500, L"X.EXE"), t0);
+    const auto exited = tree.ancestors_of(600);
+    ASSERT_EQ(exited.stop, ancestry_stop::start_unknown);
+    EXPECT_FALSE(exited.stop_node_live);
+    EXPECT_TRUE(ancestry_is_memoizable(exited, true));
+    EXPECT_FALSE(ancestry_is_memoizable(exited, false)) << "a young owner: its parent's start may be in flight";
+}
+
+TEST(ProcessTreeHelperTest, WhichAncestryAnswersAreMemoized)
+{
+    using iphelper::ancestry_is_memoizable;
+    iphelper::process_ancestry answer;
+    answer.stop = ancestry_stop::owner_unknown;
+    EXPECT_FALSE(ancestry_is_memoizable(answer, true));
+    for (const auto stop : { ancestry_stop::parent_unknown, ancestry_stop::pid_reuse })
+    {
+        answer.stop = stop;
+        EXPECT_FALSE(ancestry_is_memoizable(answer, false));
+        EXPECT_TRUE(ancestry_is_memoizable(answer, true));
+    }
+    for (const auto stop : { ancestry_stop::root, ancestry_stop::unknown_time, ancestry_stop::depth_limit,
+             ancestry_stop::cycle })
+    {
+        answer.stop = stop;
+        EXPECT_TRUE(ancestry_is_memoizable(answer, false));
+        EXPECT_TRUE(ancestry_is_memoizable(answer, true));
+    }
+}
+
 TEST(ProcessTreeTest, ALateStartOfAnOlderGenerationIsRecordedAsExited)
 {
     process_tree::limits limits;
@@ -969,7 +1028,7 @@ TEST(ProcessTreeTest, ALateStartOfAnOlderGenerationIsRecordedAsExited)
     EXPECT_TRUE(tree.contains(300, 80));
 }
 
-TEST(ProcessTreeTest, ASnapshotEntryCreatedAfterTheSnapshotIsNotRecorded)
+TEST(ProcessTreeHelperTest, SnapshotEntryConsistencyComparesTheCreationTimeWithTheSnapshotTime)
 {
     using iphelper::snapshot_entry_is_consistent;
     // The entry's parent and name come from the snapshot, its creation time from opening the ID
@@ -981,7 +1040,7 @@ TEST(ProcessTreeTest, ASnapshotEntryCreatedAfterTheSnapshotIsNotRecorded)
     EXPECT_TRUE(snapshot_entry_is_consistent(300, 0)) << "the snapshot time is unknown";
 }
 
-TEST(ProcessTreeTest, OnlyFailuresThatCanRecurForTheSameProcessAreNegativelyCached)
+TEST(ProcessTreeHelperTest, NegativeCachePolicyExcludesOnlyNoSuchProcess)
 {
     using iphelper::negative_cache_query_failure;
     EXPECT_FALSE(negative_cache_query_failure(iphelper::owner_error_invalid_parameter))
