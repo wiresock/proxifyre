@@ -1263,13 +1263,20 @@ namespace ProxiFyre.Configuration
                         if (earlier == null)
                             continue;
                         var earlierEntry = earlier.Value;
+                        var earlierRuleIncludesChildren = rules[earlier.RuleIndex] != null &&
+                                                          rules[earlier.RuleIndex].IncludeChildren;
                         issues.Add(Warning(
                             "INCLUDE_CHILDREN_MAY_BE_SHADOWED",
                             "'" + Abbreviate(earlierEntry, 64) + "' in earlier rule " + (earlier.RuleIndex + 1) +
                             " is a folder, path or pattern that may contain this application ('" +
                             Abbreviate(value.Trim(), 64) + "'). If the application is installed there, that rule " +
-                            "routes it, and its child processes do not inherit from this rule's includeChildren. " +
-                            "Put includeChildren rules before folder rules.",
+                            "routes it, and " +
+                            (earlierRuleIncludesChildren
+                                ? "its child processes inherit through that rule's includeChildren, using its proxy " +
+                                  "instead of this rule's. If they should use this rule's proxy, move this rule " +
+                                  "before rule " + (earlier.RuleIndex + 1) + "."
+                                : "its child processes do not inherit from this rule's includeChildren. " +
+                                  "Put includeChildren rules before folder rules."),
                             RulePath(ruleIndex) + ".appNames[" + appIndex + "]",
                             ruleIndex));
                     }
@@ -1297,9 +1304,16 @@ namespace ProxiFyre.Configuration
             application = ApplicationMatchPattern.Normalize(application.Trim());
             if (!ApplicationMatchPattern.IsPathForm(earlier) || application.Length == 0)
                 return false;
-            if (ApplicationMatchPattern.IsPathForm(application))
-                return false; // two path entries: APP_MATCH_SHADOWED compares them
             var name = application;
+            if (ApplicationMatchPattern.IsPathForm(application))
+            {
+                // A file-name-only pattern ("**\codex.exe", the form SuggestedPatternForName
+                // recommends) is compared by its file name, as if it were a name entry. Other path
+                // entries are compared with the earlier entry by APP_MATCH_SHADOWED.
+                if (!IsFileNameOnlyPattern(application))
+                    return false;
+                name = FileNameOf(application);
+            }
             if (IsFolderLike(earlier))
                 return true;
 
@@ -1333,10 +1347,10 @@ namespace ProxiFyre.Configuration
                 return true;
             if (ApplicationMatchPattern.IsPathPattern(entry))
                 return ApplicationMatchPattern.IsAnyFolderSegment(FileNameOf(entry));
-            // A plain path without an extension in its last segment is a folder; the engine finds it
-            // as a substring of the path, so it reaches the files below it.
-            var last = FileNameOf(entry);
-            return last.IndexOf('.') < 0;
+            // A plain path whose last segment does not end in ".exe" is taken as a folder, even when
+            // that folder's name has dots ("C:\Users\me\.cargo", "C:\Tools\node-v20.10.0-win-x64"):
+            // the engine finds it as a substring of the path, so it reaches the files below it.
+            return !FileNameOf(entry).EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -1364,6 +1378,10 @@ namespace ProxiFyre.Configuration
                   last.StartsWith(name + ".", StringComparison.OrdinalIgnoreCase);
             if (!lastMatchesName)
                 return false;
+            // A literal extension other than ".exe" ("*.dll") names no program: a name entry such
+            // as "codex" matches codex.exe (and a name with an extension only itself).
+            if (NamesNoProgramByExtension(last, name))
+                return false;
 
             // "**\*", "**\*.exe", "?:\**\chrome.exe" and similar patterns reach every folder. A
             // drive-only head such as "?:" does not reach a share; the warning assumes the
@@ -1376,6 +1394,25 @@ namespace ProxiFyre.Configuration
                 return true;
 
             return NamesAnApplication(last);
+        }
+
+        /// <summary>
+        /// Whether the file-name segment of a pattern has a literal extension other than ".exe",
+        /// so it cannot be the program named by <paramref name="name"/> (unless the name entry
+        /// itself carries that extension). A wildcard extension ("chrome.*", "chrome.co?") or a
+        /// leading dot alone (".cargo", a folder name) does not count.
+        /// </summary>
+        private static bool NamesNoProgramByExtension(string segment, string name)
+        {
+            var dot = segment.LastIndexOf('.');
+            if (dot <= 0 || dot == segment.Length - 1)
+                return false;
+            var extension = segment.Substring(dot);
+            if (ApplicationMatchPattern.HasWildcard(extension) ||
+                string.Equals(extension, ".exe", StringComparison.OrdinalIgnoreCase))
+                return false;
+            return name.IndexOf('.') < 0 ||
+                   !name.EndsWith(extension, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>

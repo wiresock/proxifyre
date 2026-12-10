@@ -8,7 +8,8 @@
 #   * ../proxy/dns_udp_multiplexer_test.cpp - also part of the Windows netlib-tests project
 #   * ../proxy/app_match_pattern_test.cpp   - also part of the Windows netlib-tests project
 #   * ../proxy/inherited_routing_policy_test.cpp - also part of the Windows netlib-tests project
-#   * ../proxy/owner_row_cache_test.cpp    - also part of the Windows netlib-tests project
+#   * ../proxy/owner_row_cache_test.cpp    - portable only: compiles the per-connection decision
+#     code against a stub of network_process, and must not be added to the Windows project
 #   * ../iphelper/process_tree_test.cpp     - also part of the Windows netlib-tests project
 #   * dns_packet_redirect_test.cpp          - portable only: compiles the production
 #     tcp_local_redirect.h / socks5_udp_local_redirect.h against winshim/ and the product

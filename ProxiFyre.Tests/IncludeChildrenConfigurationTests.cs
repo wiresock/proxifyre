@@ -343,11 +343,58 @@ namespace ProxiFyre.Tests
         [TestCase(@"C:\Tools\chrome.exe")]
         [TestCase(@"C:\Games\*.dll")]
         [TestCase(@"**\chrome.exe")]
-        [TestCase(@"C:\Tools\firefox\setup.msi")]
         public void AnEarlierEntryThatNamesAnotherProgramIsNotWarned(string folder)
         {
-            Assert.That(IssuesWithCode(FolderThenIncludeChildren(folder, "codex"),
+            var configuration = FolderThenIncludeChildren(folder, "codex");
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty);
+            Assert.That(IssuesWithCode(configuration, "APP_MATCH_SHADOWED"), Is.Empty,
+                "a literal extension other than .exe names no program");
+        }
+
+        [TestCase(@"C:\Tools\**", @"**\codex.exe")]
+        [TestCase(@"C:\Tools\", @"**\codex.exe")]
+        [TestCase(@"\Steam\", @"**\codex.exe")]
+        [TestCase(@"C:\Tools\**", @"**\codex*.exe")]
+        [TestCase(@"C:\Tools\**", @"**\CODEX.EXE")]
+        public void ALaterFileNameOnlyPatternIsWarnedLikeAName(string folder, string pattern)
+        {
+            var issue = IssuesWithCode(FolderThenIncludeChildren(folder, pattern),
+                "INCLUDE_CHILDREN_MAY_BE_SHADOWED").Single();
+            Assert.That(issue.Path, Is.EqualTo("proxies[1].appNames[0]"));
+            StringAssert.Contains(folder, issue.Message);
+        }
+
+        [TestCase(@"C:\Tools\**", @"C:\Tools\codex.exe")]
+        [TestCase(@"C:\Tools\chrome.exe", @"**\codex.exe")]
+        public void PathEntriesThatDoNotCoverThePatternAreNotWarned(string folder, string pattern)
+        {
+            Assert.That(IssuesWithCode(FolderThenIncludeChildren(folder, pattern),
                 "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty);
+        }
+
+        [TestCase(@"C:\Tools\firefox\setup.msi")]
+        [TestCase(@"C:\Users\me\.cargo")]
+        [TestCase(@"C:\Tools\node-v20.10.0-win-x64")]
+        [TestCase(@"C:\Tools\v1.2")]
+        public void AFolderWhoseNameHasDotsIsWarned(string folder)
+        {
+            Assert.That(IssuesWithCode(FolderThenIncludeChildren(folder, "codex"),
+                "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Not.Empty);
+        }
+
+        [Test]
+        public void TheAdviceDependsOnWhetherTheEarlierFolderRuleIncludesChildren()
+        {
+            var plain = IssuesWithCode(FolderThenIncludeChildren(@"C:\Tools\**", "codex"),
+                "INCLUDE_CHILDREN_MAY_BE_SHADOWED").Single();
+            StringAssert.Contains("Put includeChildren rules before folder rules.", plain.Message);
+
+            var configuration = FolderThenIncludeChildren(@"C:\Tools\**", "codex");
+            configuration.Proxies[0].IncludeChildren = true;
+            var both = IssuesWithCode(configuration, "INCLUDE_CHILDREN_MAY_BE_SHADOWED").Single();
+            StringAssert.DoesNotContain("Put includeChildren rules before folder rules.", both.Message);
+            StringAssert.Contains("inherit through that rule's includeChildren", both.Message);
+            StringAssert.Contains("using its proxy instead of this rule's", both.Message);
         }
 
         [Test]

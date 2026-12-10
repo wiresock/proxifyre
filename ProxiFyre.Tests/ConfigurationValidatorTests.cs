@@ -294,6 +294,10 @@ namespace ProxiFyre.Tests
             {
                 (@"C:\Games\**", "chrome"),
                 (@"C:\Games\*", "chrome.exe"),
+                // A later file-name-only pattern is compared by its file name, as a name entry.
+                (@"C:\Games\**", @"**\chrome.exe"),
+                (@"C:\Games\**", @"**\chrome*.exe"),
+                (@"\Steam\", @"**\steam.exe"),
             };
             return folderCases.Any(pair =>
                 string.Equals(pair.Item1, earlier, StringComparison.Ordinal) &&
