@@ -372,8 +372,11 @@ namespace proxy
             values.keepalivetime = 60 * 1000;
             values.keepaliveinterval = 10 * 1000;
             DWORD bytes_returned = 0;
-            WSAIoctl(socks_socket_, SIO_KEEPALIVE_VALS, &values, sizeof(values), nullptr, 0, &bytes_returned,
-                nullptr, nullptr);
+            if (WSAIoctl(socks_socket_, SIO_KEEPALIVE_VALS, &values, sizeof(values), nullptr, 0, &bytes_returned,
+                nullptr, nullptr) == SOCKET_ERROR)
+            {
+                NETLIB_DEBUG("Failed to set keepalive on the SOCKS5 UDP control connection: {}", WSAGetLastError());
+            }
         }
 
         /**
@@ -575,8 +578,11 @@ namespace proxy
          * @brief Checks if the proxy socket is ready to be removed.
          *
          * The socket is considered ready for removal if it has been marked as such, if the SOCKS5
-         * TCP control connection has closed, or if no packets have been processed for more than
-         * 5 minutes.
+         * control connection counts as closed, or if no packets have been processed for more than
+         * 5 minutes. For the control connection: over TLS any data, EOF or hard error closes it at
+         * once; on plain TCP a reset before any FIN does so at once, while after a FIN (or data)
+         * it counts as closed only when no datagram has been received from the relay for
+         * control_eof_grace (see udp_control_channel_policy.h).
          *
          * @return True if the socket should be removed, false otherwise.
          */

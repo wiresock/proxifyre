@@ -563,15 +563,18 @@ namespace proxy
      * @brief Decides when the shared association is reopened and when a new one may be tried.
      *
      * - A failed open is retried after a backoff that doubles from 1 s up to 30 s; queries
-     *   arriving meanwhile are dropped (Proxy mode never sends DNS directly). An association that
-     *   closes less than @p minimum_age after opening, or is retired because it stopped
-     *   answering, also delays the next attempt: from the shortest delay again if it worked,
-     *   except that it is not delayed at all when the association received a non-empty datagram
-     *   from the relay and was retired because the post-FIN grace ran out,
-     *   growing if it delivered nothing or died within seconds (see on_closed()), so a server
-     *   that accepts UDP ASSOCIATE and then fails is not reconnected in a tight loop. The
-     *   backoff also resets when an association proves itself: a datagram arrives from the
-     *   relay once it is at least @p minimum_age old, or it closes normally at that age.
+     *   arriving meanwhile are dropped (Proxy mode never sends DNS directly). A closed
+     *   association delays the next attempt when it was retired because it stopped answering,
+     *   or when it closed less than @p minimum_age after opening, with two exceptions:
+     *   - no delay at all when it received a non-empty datagram from the relay and was retired
+     *     because the post-FIN grace ran out;
+     *   - no delay when it was not retired for silence and is at least @p minimum_age old.
+     *   When there is a delay, it starts again from the shortest one if the association worked
+     *   (it received a non-empty datagram from the relay and lived at least
+     *   minimum_working_life), and grows if the association delivered nothing or died within
+     *   seconds (see on_closed()), so a server that accepts UDP ASSOCIATE and then fails is not
+     *   reconnected in a tight loop. The backoff also resets when an association proves itself:
+     *   a non-empty datagram arrives from the relay once it is at least @p minimum_age old.
      * - An open association is reopened when its SOCKS5 control connection closes or its relay
      *   socket fails (reported by the relay), or when it looks silently dead: at least
      *   @p unanswered_limit queries expired unanswered that were sent after the last datagram

@@ -70,6 +70,18 @@ namespace
         }
 
         void relay_datagram(const time_point now) { last_relay = now; }
+
+        /// A completed receive, as the socket's completion handler reports it: it came from the
+        /// relay (not from the local client) and has this size. Only a non-empty datagram from the
+        /// relay is a sign of life, through the same filter the callers use.
+        void received(const bool from_relay, const std::size_t size, const time_point now)
+        {
+            if (proxy::is_relay_datagram_sign_of_life(from_relay, size))
+                last_relay = now;
+        }
+
+        /// Datagrams the application sends to the relay.
+        void outbound(const time_point now) { received(false, 100, now); }
     };
 }
 
@@ -203,8 +215,14 @@ TEST(UdpControlChannel, AKeepaliveFailureEndsAnAssociationThatKeepsSending)
     // timeout, and the association must go at the first scan.
     association a{ plain };
     for (int scan = 0; scan < 3; ++scan)
-        a.poll(quiet, t0 + std::chrono::seconds(scan));
+    {
+        a.outbound(t0 + std::chrono::seconds(scan));
+        EXPECT_FALSE(a.poll(quiet, t0 + std::chrono::seconds(scan)));
+    }
+    for (int second = 60; second <= 110; second += 10)
+        a.outbound(t0 + std::chrono::seconds(second));
     EXPECT_TRUE(a.poll(recv_error(wsaetimedout), t0 + 110s));
+    EXPECT_FALSE(a.last_relay.has_value()) << "outbound datagrams were counted as a sign of life";
 }
 
 TEST(UdpControlChannel, ATransientErrorDoesNotStartTheGrace)
@@ -226,13 +244,28 @@ TEST(UdpControlChannel, AFinAndAResetInOneScanRetireAtOnce)
 
 TEST(UdpControlChannel, OnlyRelayDatagramsKeepAPostFinAssociation)
 {
-    // Datagrams sent to the relay are not passed to the policy at all: a flow the relay never
-    // answers is retired a grace after the FIN, however much the application sends.
+    // Datagrams sent to the relay are not a sign of life: a flow the relay never answers is
+    // retired a grace after the FIN, however much the application sends. The outbound datagrams
+    // go through the same filter as the socket's completion handler.
     association a{ plain };
     EXPECT_FALSE(a.poll(peer_eof, t0));
     for (int second = 1; second < 5; ++second)
+    {
+        a.outbound(t0 + std::chrono::seconds(second));
         EXPECT_FALSE(a.poll(peer_eof, t0 + std::chrono::seconds(second)));
+    }
+    a.outbound(t0 + 5s);
     EXPECT_TRUE(a.poll(peer_eof, t0 + 5s));
+
+    // An empty datagram from the relay is not a sign of life either; a non-empty one is.
+    association b{ plain };
+    EXPECT_FALSE(b.poll(peer_eof, t0));
+    b.received(true, 0, t0 + 4s);
+    EXPECT_TRUE(b.poll(peer_eof, t0 + 5s));
+    association c{ plain };
+    EXPECT_FALSE(c.poll(peer_eof, t0));
+    c.received(true, 40, t0 + 4s);
+    EXPECT_FALSE(c.poll(peer_eof, t0 + 8s));
 }
 
 TEST(UdpControlChannel, TheErrorCodesMatchWinsock)
