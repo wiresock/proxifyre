@@ -11,6 +11,7 @@
 // be unit tested on any platform. The relay supplies time, randomness and raw datagrams.
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -533,9 +534,20 @@ namespace proxy
     enum class dns_association_close : uint8_t
     {
         normal,       ///< its SOCKS5 control connection closed
+        grace_expired,///< plain TCP: retired because no datagram came from the relay for the
+                      ///< post-FIN grace (control_eof_grace) after a FIN
         silent,       ///< retired because queries stopped being answered
         relay_failed  ///< its UDP relay socket failed
     };
+
+    /// How a closure caused by the SOCKS5 control connection is labelled: grace_expired when a FIN
+    /// (or data) was remembered on a plain TCP control connection, so the association was retired
+    /// because the post-FIN grace ran out; normal for any other control-connection close (a reset
+    /// before any FIN, or a TLS close).
+    [[nodiscard]] constexpr dns_association_close dns_control_close_reason(const bool graceful_close_seen) noexcept
+    {
+        return graceful_close_seen ? dns_association_close::grace_expired : dns_association_close::normal;
+    }
 
     /// What a closure of the shared association should be reported as.
     enum class dns_association_report : uint8_t
@@ -552,13 +564,18 @@ namespace proxy
      * @brief Decides when the shared association is reopened and when a new one may be tried.
      *
      * - A failed open is retried after a backoff that doubles from 1 s up to 30 s; queries
-     *   arriving meanwhile are dropped (Proxy mode never sends DNS directly). An association that
-     *   closes less than @p minimum_age after opening, or is retired because it stopped
-     *   answering, also delays the next attempt: from the shortest delay again if it worked,
-     *   growing if it delivered nothing or died within seconds (see on_closed()), so a server
-     *   that accepts UDP ASSOCIATE and then fails is not reconnected in a tight loop. The
-     *   backoff also resets when an association proves itself: a datagram arrives from the
-     *   relay once it is at least @p minimum_age old, or it closes normally at that age.
+     *   arriving meanwhile are dropped (Proxy mode never sends DNS directly). A closed
+     *   association delays the next attempt when it was retired because it stopped answering,
+     *   or when it closed less than @p minimum_age after opening, with two exceptions:
+     *   - no delay at all when it received a non-empty datagram from the relay and was retired
+     *     because the post-FIN grace ran out;
+     *   - no delay when it was not retired for silence and is at least @p minimum_age old.
+     *   When there is a delay, it starts again from the shortest one if the association worked
+     *   (it received a non-empty datagram from the relay and lived at least
+     *   minimum_working_life), and grows if the association delivered nothing or died within
+     *   seconds (see on_closed()), so a server that accepts UDP ASSOCIATE and then fails is not
+     *   reconnected in a tight loop. The backoff also resets when an association proves itself:
+     *   a non-empty datagram arrives from the relay once it is at least @p minimum_age old.
      * - An open association is reopened when its SOCKS5 control connection closes or its relay
      *   socket fails (reported by the relay), or when it looks silently dead: at least
      *   @p unanswered_limit queries expired unanswered that were sent after the last datagram
@@ -634,7 +651,9 @@ namespace proxy
          * - A normal close (control connection or relay socket) of an association at least the
          *   minimum age old resets the backoff: the next query reopens at once.
          * - Otherwise (it was retired for unanswered queries, or it closed younger than the
-         *   minimum age) the next attempt backs off. If the association worked, that is,
+         *   minimum age) the next attempt backs off, unless it was retired because the post-FIN
+         *   grace ran out and it received a non-empty datagram from the relay: then the next query
+         *   reopens at once. If the association worked, that is,
          *   something arrived from the relay and it lived at least minimum_working_life, the
          *   closure is a new outage and the backoff restarts at its shortest delay, so a relay
          *   that keeps answering after every reopen (one whose UDP path dies on idle, or a server
@@ -654,8 +673,15 @@ namespace proxy
             const auto age = now - opened_at_;
             const bool delivered = last_datagram_.has_value();
             const bool silent = close == dns_association_close::silent;
+            // A grace retire after a FIN of an association that received a non-empty datagram from
+            // the relay is not a sign of a failing server: the relay sent something and only the
+            // control connection was half-closed. (Any non-empty datagram counts, malformed or
+            // unmatched ones too.)
+            // Backing off would drop the queries that arrive in the next second.
+            const bool grace_after_relay_datagram =
+                close == dns_association_close::grace_expired && delivered;
 
-            if (!silent && age >= minimum_age_)
+            if ((!silent && age >= minimum_age_) || grace_after_relay_datagram)
                 failures_ = 0;
             else
             {
@@ -687,7 +713,7 @@ namespace proxy
             return report;
         }
 
-        /// Any datagram from the relay shows the association is alive; once it is also at least
+        /// Any non-empty datagram from the relay shows the association is alive; once it is also at least
         /// the minimum age, it has proved itself and the backoff resets.
         void on_relay_datagram(const time_point now) noexcept
         {
@@ -819,7 +845,8 @@ namespace proxy
         /**
          * @brief Maps a datagram from the SOCKS5 relay back to its client.
          *
-         * Every datagram from the relay counts as a sign of life. An answer is delivered only if
+         * Every non-empty datagram from the relay counts as a sign of life; the caller skips an
+         * empty one before calling this. An answer is delivered only if
          * its relay ID is in flight and its question section matches that query's
          * (dns_answer_matches_question()); a mismatch does not consume the query.
          *
@@ -871,6 +898,12 @@ namespace proxy
         {
             return now - health_.opened_at();
         }
+        /// Time of the last datagram received from the relay since the association opened, if any.
+        [[nodiscard]] std::optional<time_point> last_relay_datagram() const noexcept
+        {
+            return health_.last_datagram();
+        }
+
         /// See dns_association_health::on_open_failed().
         bool on_open_failed(const time_point now) noexcept { return health_.on_open_failed(now); }
         void on_opened(const time_point now) noexcept { health_.on_opened(now); }
@@ -958,5 +991,129 @@ namespace proxy
         std::deque<std::pair<time_point, Item>> items_;
         std::size_t capacity_;
         std::chrono::milliseconds max_wait_;
+    };
+    /**
+     * @brief Cumulative per-stage counts of the DNS relay's UDP path, for diagnosing a lost query.
+     *
+     * Each counter is a relaxed atomic, so the hot path pays one increment. The relay logs a
+     * snapshot at Debug periodically, when an association closes and on stop(). Comparing the
+     * stages shows where a query or answer went missing:
+     *   redirected (router)  ->  listener_received  ->  relay_sends_ok  ->  relay_datagrams_received
+     *   ->  answers_delivered.
+     * Queries dropped inside the relay are split by reason, so
+     *   listener_received = relay_sends_ok + relay_send_failures + dropped queries (+ queries waiting).
+     */
+    struct dns_relay_stage_snapshot
+    {
+        std::uint64_t listener_received{};        ///< datagrams read from the local listener socket
+        std::uint64_t listener_receive_errors{};  ///< recvfrom() errors on the listener other than its timeout
+        std::uint64_t relay_sends_ok{};           ///< queries whose send() on the association's relay socket succeeded
+        std::uint64_t relay_send_failures{};      ///< queries whose send() on the relay socket failed
+        int last_relay_send_error{};              ///< WSA error of the last failed relay send(), 0 if none
+        std::uint64_t relay_datagrams_received{}; ///< non-empty datagrams read from the association's relay socket
+        std::uint64_t answers_delivered{};        ///< answers sent back to the listener socket for a client
+        std::uint64_t answer_delivery_failures{}; ///< answers whose sendto() to the listener socket failed
+        std::uint64_t answers_unmatched{};        ///< relay datagrams that matched no query (unmatched, malformed, question mismatch)
+        std::uint64_t dropped_unauthorized{};
+        std::uint64_t dropped_refused{};
+        std::uint64_t dropped_malformed{};
+        std::uint64_t dropped_unavailable{};
+        std::uint64_t queries_waiting{};           ///< queries held while an association is being opened
+
+        /// Queries accounted for after the listener: sent, failed to send, dropped, or still waiting.
+        [[nodiscard]] std::uint64_t queries_accounted() const noexcept
+        {
+            return relay_sends_ok + relay_send_failures + dropped_queries() + queries_waiting;
+        }
+
+        [[nodiscard]] bool operator==(const dns_relay_stage_snapshot& rhs) const noexcept
+        {
+            return listener_received == rhs.listener_received &&
+                listener_receive_errors == rhs.listener_receive_errors &&
+                relay_sends_ok == rhs.relay_sends_ok &&
+                relay_send_failures == rhs.relay_send_failures &&
+                last_relay_send_error == rhs.last_relay_send_error &&
+                relay_datagrams_received == rhs.relay_datagrams_received &&
+                answers_delivered == rhs.answers_delivered &&
+                answer_delivery_failures == rhs.answer_delivery_failures &&
+                answers_unmatched == rhs.answers_unmatched &&
+                dropped_unauthorized == rhs.dropped_unauthorized &&
+                dropped_refused == rhs.dropped_refused &&
+                dropped_malformed == rhs.dropped_malformed &&
+                dropped_unavailable == rhs.dropped_unavailable &&
+                queries_waiting == rhs.queries_waiting;
+        }
+
+        [[nodiscard]] bool operator!=(const dns_relay_stage_snapshot& rhs) const noexcept
+        {
+            return !(*this == rhs);
+        }
+
+        /// Queries read from the listener that were dropped inside the relay, by any reason.
+        [[nodiscard]] std::uint64_t dropped_queries() const noexcept
+        {
+            return dropped_unauthorized + dropped_refused + dropped_malformed + dropped_unavailable;
+        }
+    };
+
+    /// Why the DNS relay's per-stage counters are being logged.
+    enum class dns_stage_report_reason : std::uint8_t
+    {
+        periodic,           ///< the maintenance thread's periodic check
+        association_closed, ///< the shared association was retired
+        stopped             ///< the relay is stopping (final summary)
+    };
+
+    /**
+     * @brief Decides when the per-stage counters are logged, and remembers the last logged
+     *        snapshot so an unchanged periodic check stays quiet.
+     *
+     * Not thread-safe: only the maintenance thread and stop() (after the threads are joined) use it.
+     */
+    template <typename Clock = std::chrono::steady_clock>
+    class dns_stage_report_schedule
+    {
+    public:
+        using time_point = typename Clock::time_point;
+
+        explicit dns_stage_report_schedule(const std::chrono::seconds interval) : interval_(interval) {}
+
+        /**
+         * @brief Whether @p current should be logged now.
+         * @return true on stop and on an association close (always, so each closure has its
+         *         counts next to it), and on a
+         *         periodic check when the interval has passed and something changed.
+         */
+        [[nodiscard]] bool should_report(const dns_stage_report_reason reason, const dns_relay_stage_snapshot& current,
+            const time_point now)
+        {
+            // Before the first report the baseline is all zeros, so an idle relay stays quiet.
+            const bool changed = last_reported_ ? *last_reported_ != current
+                                                : current != dns_relay_stage_snapshot{};
+            bool report = false;
+            switch (reason)
+            {
+            case dns_stage_report_reason::stopped:
+                report = true;
+                break;
+            case dns_stage_report_reason::association_closed:
+                report = true;
+                break;
+            case dns_stage_report_reason::periodic:
+                report = changed && (!last_report_time_ || now - *last_report_time_ >= interval_);
+                break;
+            }
+            if (report)
+            {
+                last_reported_ = current;
+                last_report_time_ = now;
+            }
+            return report;
+        }
+
+    private:
+        std::chrono::seconds interval_;
+        std::optional<dns_relay_stage_snapshot> last_reported_;
+        std::optional<time_point> last_report_time_;
     };
 }

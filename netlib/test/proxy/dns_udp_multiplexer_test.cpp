@@ -285,6 +285,12 @@ TEST(DnsQueryTable, ClearForgetsEverythingIncludingRetransmissionIndex)
 
 // --- Association health -----------------------------------------------------------------------
 
+TEST(DnsAssociationHealth, TheControlCloseIsLabelledGraceExpiredOnlyWhenAFinWasSeen)
+{
+    EXPECT_EQ(proxy::dns_control_close_reason(true), proxy::dns_association_close::grace_expired);
+    EXPECT_EQ(proxy::dns_control_close_reason(false), proxy::dns_association_close::normal);
+}
+
 TEST(DnsAssociationHealth, FailedOpensBackOffExponentiallyUpTo30Seconds)
 {
     proxy::dns_association_health<> health;
@@ -322,6 +328,39 @@ TEST(DnsAssociationHealth, AssociationClosingSoonAfterOpeningBacksOff)
     EXPECT_EQ(health.consecutive_failures(), 2u);
     EXPECT_FALSE(health.may_open(t0 + 4s));
     EXPECT_TRUE(health.may_open(t0 + 5s));
+}
+
+TEST(DnsAssociationHealth, AGraceRetireAfterANonEmptyRelayDatagramDoesNotBackOffEvenWhenYoung)
+{
+    // Plain TCP server that sends FIN right after UDP ASSOCIATE: the association is retired when
+    // the post-FIN grace (5 s) runs out, well before the 30 s minimum age. If it received a non-empty datagram from the relay,
+    // the next query must reopen it at once instead of waiting 1 s.
+    proxy::dns_association_health<> health{ 3, 30s };
+    health.on_opened(t0);
+    health.on_relay_datagram(t0 + 1s);
+    (void)health.on_closed(t0 + 8s, proxy::dns_association_close::grace_expired);
+    EXPECT_EQ(health.consecutive_failures(), 0u);
+    EXPECT_TRUE(health.may_open(t0 + 8s));
+}
+
+TEST(DnsAssociationHealth, AGraceRetireWithoutARelayDatagramKeepsTheBackoff)
+{
+    proxy::dns_association_health<> health{ 3, 30s };
+    health.on_opened(t0);
+    (void)health.on_closed(t0 + 8s, proxy::dns_association_close::grace_expired);
+    EXPECT_EQ(health.consecutive_failures(), 1u);
+    EXPECT_FALSE(health.may_open(t0 + 8s));
+    EXPECT_TRUE(health.may_open(t0 + 9s));
+}
+
+TEST(DnsAssociationHealth, AYoungCloseThatIsNotAGraceRetireStillBacksOffAfterARelayDatagram)
+{
+    proxy::dns_association_health<> health{ 3, 30s };
+    health.on_opened(t0);
+    health.on_relay_datagram(t0 + 1s);
+    (void)health.on_closed(t0 + 8s, proxy::dns_association_close::normal);
+    EXPECT_EQ(health.consecutive_failures(), 1u);
+    EXPECT_FALSE(health.may_open(t0 + 8s));
 }
 
 TEST(DnsAssociationHealth, AssociationThatDeliversOnceOldEnoughResetsTheBackoff)
@@ -1068,4 +1107,67 @@ TEST(DnsRelaySession, ClosureAfterUnansweredQueriesIsReportedButNotAnIdleOne)
     unanswered.on_query_sent(t0 + 1s);
     EXPECT_EQ(unanswered.association_age(t0 + 60s), 60s);
     EXPECT_EQ(unanswered.on_closed(t0 + 60s), report::no_answer);
+}
+
+// --- Per-stage counter report schedule ---------------------------------------------------------
+
+TEST(DnsStageReportSchedule, PeriodicReportsOnlyWhenSomethingChangedAndTheIntervalPassed)
+{
+    proxy::dns_stage_report_schedule schedule(30s);
+    proxy::dns_relay_stage_snapshot empty;
+    EXPECT_FALSE(schedule.should_report(proxy::dns_stage_report_reason::periodic, empty, t0));
+
+    proxy::dns_relay_stage_snapshot one;
+    one.listener_received = 1;
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::periodic, one, t0 + 1s));
+    // Unchanged: quiet, however long ago the last report was.
+    EXPECT_FALSE(schedule.should_report(proxy::dns_stage_report_reason::periodic, one, t0 + 120s));
+
+    proxy::dns_relay_stage_snapshot two = one;
+    two.relay_sends_ok = 1;
+    // Changed, but the interval since the last report has not passed.
+    EXPECT_FALSE(schedule.should_report(proxy::dns_stage_report_reason::periodic, two, t0 + 20s));
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::periodic, two, t0 + 31s));
+}
+
+TEST(DnsStageReportSchedule, AssociationCloseAlwaysReportsAndStopAlwaysReports)
+{
+    proxy::dns_stage_report_schedule schedule(30s);
+    proxy::dns_relay_stage_snapshot snapshot;
+    snapshot.listener_received = 5;
+
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::association_closed, snapshot, t0));
+    // Same counts: a closure is still reported.
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::association_closed, snapshot, t0 + 1s));
+
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::stopped, snapshot, t0 + 2s));
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::stopped, proxy::dns_relay_stage_snapshot{}, t0 + 3s));
+}
+
+TEST(DnsStageReportSchedule, ClosureResetsThePeriodicBaseline)
+{
+    proxy::dns_stage_report_schedule schedule(30s);
+    proxy::dns_relay_stage_snapshot snapshot;
+    snapshot.relay_sends_ok = 3;
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::association_closed, snapshot, t0));
+    // The closure reported these counts, so the next periodic check has nothing new.
+    EXPECT_FALSE(schedule.should_report(proxy::dns_stage_report_reason::periodic, snapshot, t0 + 60s));
+}
+
+TEST(DnsRelayStageSnapshot, EqualityCoversEveryField)
+{
+    const proxy::dns_relay_stage_snapshot base;
+    auto changed = base;
+    changed.last_relay_send_error = 10054;
+    EXPECT_NE(base, changed);
+
+    changed = base;
+    changed.answers_delivered = 1;
+    EXPECT_NE(base, changed);
+
+    changed = base;
+    changed.dropped_unavailable = 1;
+    EXPECT_NE(base, changed);
+    EXPECT_EQ(changed.dropped_queries(), 1u);
+    EXPECT_EQ(base, proxy::dns_relay_stage_snapshot{});
 }

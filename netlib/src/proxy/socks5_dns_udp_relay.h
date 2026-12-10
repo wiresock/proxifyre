@@ -28,6 +28,7 @@
 #include <thread>
 
 #include "dns_udp_multiplexer.h"
+#include "udp_control_channel_policy.h"
 #include "socks5_udp_association.h"
 
 namespace proxy
@@ -185,7 +186,9 @@ namespace proxy
             listener_socket_ = INVALID_SOCKET;
             running_ = false;
 
-            report_drops(std::chrono::steady_clock::now(), true);
+            const auto now = std::chrono::steady_clock::now();
+            report_drops(now, true);
+            report_stages(dns_stage_report_reason::stopped, now);
         }
 
     private:
@@ -218,6 +221,9 @@ namespace proxy
             std::thread reader;
             std::atomic_bool retiring{ false };
             std::atomic_bool failed{ false };
+            /// FIN/grace bookkeeping of the control connection (udp_control_channel_policy.h), used
+            /// under lock_.
+            control_channel_state control_state;
         };
 
         struct waiting_query
@@ -273,6 +279,20 @@ namespace proxy
         std::atomic<uint64_t> dropped_send_failures_{ 0 };
         uint64_t reported_drops_{ 0 };
         std::chrono::steady_clock::time_point last_report_{};
+
+        // --- Per-stage counters (Debug), see dns_relay_stage_snapshot -------------------------
+
+        std::atomic<uint64_t> stage_listener_received_{ 0 };
+        std::atomic<uint64_t> stage_listener_receive_errors_{ 0 };
+        std::atomic<uint64_t> stage_relay_sends_ok_{ 0 };
+        std::atomic<uint64_t> stage_relay_send_failures_{ 0 };
+        std::atomic<int> stage_last_relay_send_error_{ 0 };
+        std::atomic<uint64_t> stage_relay_datagrams_received_{ 0 };
+        std::atomic<uint64_t> stage_relay_datagrams_discarded_{ 0 };
+        std::atomic<uint64_t> stage_answers_unmatched_{ 0 };
+        std::atomic<uint64_t> stage_answers_delivered_{ 0 };
+        std::atomic<uint64_t> stage_answer_delivery_failures_{ 0 };
+        dns_stage_report_schedule<> stage_report_schedule_{ report_interval };
 
         // --- Helpers --------------------------------------------------------------------------
 
@@ -428,12 +448,16 @@ namespace proxy
             if (send(association_->relay, reinterpret_cast<const char*>(datagram.data()),
                 static_cast<int>(datagram.size()), 0) != SOCKET_ERROR)
             {
+                stage_relay_sends_ok_.fetch_add(1, std::memory_order_relaxed);
                 session_.on_query_sent(std::chrono::steady_clock::now());
             }
             else
             {
                 ++dropped_send_failures_;
-                if (!transient_udp_error(WSAGetLastError()))
+                ++stage_relay_send_failures_;
+                const auto error = WSAGetLastError();
+                stage_last_relay_send_error_.store(error, std::memory_order_relaxed);
+                if (!transient_udp_error(error))
                 {
                     association_->failed.store(true, std::memory_order_release);
                     maintenance_cv_.notify_all();
@@ -457,12 +481,23 @@ namespace proxy
                 {
                     // A timeout lets the loop check stopping_. Back off on a persistent error
                     // instead of spinning.
-                    if (!transient_udp_error(WSAGetLastError()))
+                    if (const auto error = WSAGetLastError(); !transient_udp_error(error))
+                    {
+                        ++stage_listener_receive_errors_;
                         std::this_thread::sleep_for(std::chrono::milliseconds{ 100 });
+                    }
+                    else if (error != WSAETIMEDOUT)
+                    {
+                        // WSAEMSGSIZE (datagram too large, discarded), WSAEINTR, or an ICMP error reported
+                        // as WSAECONNRESET/WSAENETRESET on a previous send.
+                        ++stage_listener_receive_errors_;
+                    }
                     continue;
                 }
                 if (received <= 0)
                     continue;
+
+                ++stage_listener_received_;
 
                 try
                 {
@@ -538,7 +573,10 @@ namespace proxy
                     static_cast<int>(buffer.size()), 0);
                 if (received == SOCKET_ERROR)
                 {
-                    if (transient_udp_error(WSAGetLastError()))
+                    const auto error = WSAGetLastError();
+                    if (error == WSAEMSGSIZE)
+                        ++stage_relay_datagrams_discarded_;
+                    if (transient_udp_error(error))
                         continue;
                     owner->failed.store(true, std::memory_order_release);
                     {
@@ -548,11 +586,23 @@ namespace proxy
                     return;
                 }
 
+                if (!proxy::is_relay_datagram_sign_of_life(true, static_cast<std::size_t>(received)))
+                {
+                    // An empty datagram is not relayed traffic (it cannot hold a SOCKS5 UDP
+                    // header), so it is not a sign of life, as for the per-port UDP sockets.
+                    continue;
+                }
+
+                ++stage_relay_datagrams_received_;
+
                 typename dns_relay_session<client_t, client_hash>::answer result;
                 {
                     std::scoped_lock lock(lock_);
                     if (owner->retiring.load(std::memory_order_acquire))
+                    {
+                        ++stage_answers_unmatched_;
                         return;
+                    }
                     result = session_.prepare_answer(buffer.data(), static_cast<std::size_t>(received),
                         [](const client_t& client)
                         {
@@ -564,6 +614,7 @@ namespace proxy
                 if (result.outcome != dns_relay_answer::deliver)
                 {
                     ++dropped_unmatched_answers_;
+                    ++stage_answers_unmatched_;
                     continue;
                 }
 
@@ -572,6 +623,11 @@ namespace proxy
                     0, reinterpret_cast<const sockaddr*>(&to), to_size) == SOCKET_ERROR)
                 {
                     ++dropped_send_failures_;
+                    ++stage_answer_delivery_failures_;
+                }
+                else
+                {
+                    ++stage_answers_delivered_;
                 }
             }
         }
@@ -621,9 +677,12 @@ namespace proxy
                     reason = "the UDP relay socket failed";
                     close = dns_association_close::relay_failed;
                 }
-                else if (control_channel_closed(association_->control))
+                else if (control_channel_closed(association_->control, upstream_options_, association_->control_state, now))
                 {
-                    reason = "the SOCKS5 control connection closed";
+                    close = dns_control_close_reason(association_->control_state.graceful_close_seen);
+                    reason = close == dns_association_close::grace_expired
+                        ? "the post-FIN grace of the SOCKS5 control connection ran out"
+                        : "the SOCKS5 control connection closed";
                 }
                 else if (session_.expire(now))
                 {
@@ -677,6 +736,8 @@ namespace proxy
                     lock.unlock();
                     close_association(std::move(retired));
                     lock.lock();
+                    // After the reader is joined, so datagrams it was still handling are counted.
+                    report_stages(dns_stage_report_reason::association_closed, std::chrono::steady_clock::now());
                     return;
                 }
             }
@@ -690,6 +751,56 @@ namespace proxy
                 open_association(lock);
 
             report_drops(now, false);
+            report_stages(dns_stage_report_reason::periodic, now);
+        }
+
+        /// Snapshot of the per-stage counters.
+        [[nodiscard]] dns_relay_stage_snapshot stage_snapshot() const noexcept
+        {
+            dns_relay_stage_snapshot snapshot;
+            snapshot.listener_received = stage_listener_received_.load(std::memory_order_relaxed);
+            snapshot.listener_receive_errors = stage_listener_receive_errors_.load(std::memory_order_relaxed);
+            snapshot.relay_sends_ok = stage_relay_sends_ok_.load(std::memory_order_relaxed);
+            snapshot.relay_send_failures = stage_relay_send_failures_.load(std::memory_order_relaxed);
+            snapshot.last_relay_send_error = stage_last_relay_send_error_.load(std::memory_order_relaxed);
+            snapshot.relay_datagrams_received = stage_relay_datagrams_received_.load(std::memory_order_relaxed);
+            snapshot.answers_delivered = stage_answers_delivered_.load(std::memory_order_relaxed);
+            snapshot.answer_delivery_failures = stage_answer_delivery_failures_.load(std::memory_order_relaxed);
+            snapshot.answers_unmatched = stage_answers_unmatched_.load(std::memory_order_relaxed) +
+                stage_relay_datagrams_discarded_.load(std::memory_order_relaxed);
+            snapshot.dropped_unauthorized = dropped_unauthorized_.load(std::memory_order_relaxed);
+            snapshot.dropped_refused = dropped_refused_.load(std::memory_order_relaxed);
+            snapshot.dropped_malformed = dropped_malformed_.load(std::memory_order_relaxed);
+            snapshot.dropped_unavailable = dropped_unavailable_.load(std::memory_order_relaxed);
+            // Called with lock_ held (or after the threads are joined), which guards waiting_.
+            snapshot.queries_waiting = waiting_.size();
+            return snapshot;
+        }
+
+        /// Logs the per-stage counters at Debug when the schedule says so (see
+        /// dns_stage_report_schedule). Cumulative since the relay started.
+        void report_stages(const dns_stage_report_reason reason, const std::chrono::steady_clock::time_point now)
+        {
+            if (logger::get_log_level() < log_level::debug)
+                return;
+
+            const auto c = stage_snapshot();
+            if (!stage_report_schedule_.should_report(reason, c, now))
+                return;
+
+            const char* when = reason == dns_stage_report_reason::stopped ? "final summary"
+                : reason == dns_stage_report_reason::association_closed ? "association closed" : "periodic";
+            NETLIB_DEBUG("DNS relay: stage counters ({}, {}): {} datagrams received on the listener "
+                "({} listener receive errors), {} queries sent to the SOCKS5 relay, {} relay send failures "
+                "(last WSA error {}), {} datagrams received from the relay, {} answers delivered to clients, "
+                "{} answer deliveries failed, {} relay datagrams unmatched or dropped; queries dropped: "
+                "{} not from a redirected DNS client, {} refused destination, {} malformed, {} no association "
+                "available, {} waiting for an association",
+                when, address_type_t::af_type == AF_INET ? "IPv4" : "IPv6",
+                c.listener_received, c.listener_receive_errors, c.relay_sends_ok, c.relay_send_failures,
+                c.last_relay_send_error, c.relay_datagrams_received, c.answers_delivered,
+                c.answer_delivery_failures, c.answers_unmatched, c.dropped_unauthorized, c.dropped_refused,
+                c.dropped_malformed, c.dropped_unavailable, c.queries_waiting);
         }
 
         /// Opens an association for the waiting queries. Called with lock_ held; releases it
@@ -834,10 +945,16 @@ namespace proxy
                 closesocket(retired->control);
         }
 
-        /// Whether the SOCKS5 control connection has closed. After the UDP ASSOCIATE reply no data
-        /// is expected on it, so readable data (for example a TLS close_notify) or EOF both mean
-        /// the association has ended. Zero-timeout select: never blocks.
-        [[nodiscard]] static bool control_channel_closed(const SOCKET control) noexcept
+        /// Whether the SOCKS5 control connection has closed. Over TLS no data is expected on it after the
+        /// UDP ASSOCIATE reply, so readable data (a close_notify) or EOF both mean the association has
+        /// ended. On a plain TCP transport a FIN is remembered, and the association is retired only
+        /// when no datagram has been received from the relay for control_eof_grace after it (or after
+        /// the last such datagram); a reset after a FIN follows the same rule. The decision is
+        /// is_control_channel_closed() in udp_control_channel_policy.h, shared with the per-port UDP
+        /// sockets. A WSAETIMEDOUT (keepalive gave up) is a hard error there since 2.9.1. Zero-timeout select: never blocks.
+        [[nodiscard]] bool control_channel_closed(const SOCKET control,
+            const socks5_upstream_options& upstream_options, control_channel_state& state,
+            const std::chrono::steady_clock::time_point now) noexcept
         {
             fd_set read_set;
             FD_ZERO(&read_set);
@@ -845,19 +962,21 @@ namespace proxy
             timeval timeout{};
 
             const auto select_result = select(0, &read_set, nullptr, nullptr, &timeout);
-            if (select_result == 0)
-                return false;
-            if (select_result == SOCKET_ERROR)
-                return WSAGetLastError() != WSAEINTR;
+            const auto select_error = select_result == SOCKET_ERROR ? WSAGetLastError() : 0;
 
-            char pending_byte{};
-            const auto recv_result = recv(control, &pending_byte, 1, MSG_PEEK);
-            if (recv_result == SOCKET_ERROR)
+            auto recv_result = 0;
+            auto recv_error = 0;
+            if (select_result > 0)
             {
-                const auto error = WSAGetLastError();
-                return error != WSAEWOULDBLOCK && error != WSAEINTR && error != WSAETIMEDOUT;
+                char pending_byte{};
+                recv_result = recv(control, &pending_byte, 1, MSG_PEEK);
+                recv_error = recv_result == SOCKET_ERROR ? WSAGetLastError() : 0;
             }
-            return true;
+            const auto probe = proxy::make_control_channel_probe(select_result, select_error, recv_result, recv_error);
+
+            return proxy::is_control_channel_closed(
+                proxy::control_channel_transport_of(upstream_options.is_tls()),
+                probe, state, session_.last_relay_datagram(), now);
         }
 
         /// Logs what was dropped since the last report: at most every 30 seconds, and on stop().
