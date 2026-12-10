@@ -329,4 +329,65 @@ namespace proxy
         }
         return app_match_detail::match_unprefixed(pattern, path);
     }
+
+    /**
+     * @brief Matches one configured, normalized, upper-cased "appNames" entry against an
+     *        upper-cased executable file name and full path, without exclusions or the catch-all.
+     *
+     * This is the entry test of match_owner_to_app() (process_routing_policy.h), which applies
+     * the exclusion list, limited mode, and the catch-all around it. The ancestor matching of
+     * child-process inheritance (inherited_routing_policy.h) uses the same test, so an entry
+     * means the same thing for a socket owner and for its ancestors:
+     *   - an empty entry never matches here (the catch-all is handled by the callers);
+     *   - a path pattern matches the whole path (match_path_pattern());
+     *   - another entry containing '\' matches as a substring of the path;
+     *   - a name entry matches the file name exactly, or as the stem followed by '.', so "NOTE"
+     *     matches "NOTE.EXE" but not "EVILNOTE.EXE".
+     */
+    [[nodiscard]] constexpr bool match_app_entry(const std::wstring_view entry, const std::wstring_view name,
+        const std::wstring_view path) noexcept
+    {
+        if (entry.empty())
+            return false;
+
+        if (is_path_match_pattern(entry))
+            return match_path_pattern(entry, path);
+
+        if (entry.find_first_of(L"\\/") != std::wstring_view::npos)
+            return path.find(entry) != std::wstring_view::npos;
+
+        if (name == entry)
+            return true;
+        return name.size() > entry.size()
+            && name.substr(0, entry.size()) == entry
+            && name[entry.size()] == L'.';
+    }
+
+    /**
+     * @brief Whether one upper-cased exclusion entry matches a process with the given upper-cased
+     *        file name and full path.
+     *
+     * Exclusions are permissive on purpose (see owner_eligible_for_match() in
+     * process_routing_policy.h): a path pattern must match the whole path, any other entry with a
+     * separator matches as a substring of the path, and a name entry matches as a substring of the
+     * file name ("CHROME" also excludes "CHROME_PROXY.EXE"). An empty entry never matches. A
+     * process whose path is unknown (empty) can only be excluded by a name entry.
+     *
+     * The socket owner and, for child-process inheritance, each ancestor are tested with this
+     * same function, so an exclusion means the same thing in both places.
+     */
+    [[nodiscard]] constexpr bool match_exclusion_entry(const std::wstring_view entry, const std::wstring_view name,
+        const std::wstring_view path) noexcept
+    {
+        if (entry.empty())
+            return false;
+
+        if (is_path_match_pattern(entry))
+            return match_path_pattern(entry, path);
+
+        if (entry.find_first_of(L"\\/") != std::wstring_view::npos)
+            return path.find(entry) != std::wstring_view::npos;
+
+        return name.find(entry) != std::wstring_view::npos;
+    }
 }

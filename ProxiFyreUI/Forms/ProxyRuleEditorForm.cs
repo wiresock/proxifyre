@@ -18,8 +18,10 @@ namespace ProxiFyreUI.Forms
         private readonly bool _hasLaterRules;
         private readonly bool _hasEnabledLaterRules;
         private readonly bool _isDnsProxy;
+        private readonly bool _otherRulesUseInheritance;
         private bool _initializing;
         private bool _enabledChangedByUser;
+        private bool _includeChildrenChangedByUser;
         private bool _confirmedInvalidCertificate;
         private string[] _unsupportedProtocols = new string[0];
         private string[] _unsupportedAddressFamilies = new string[0];
@@ -29,11 +31,14 @@ namespace ProxiFyreUI.Forms
         /// must agree with <see cref="ConfigurationValidator"/>.</param>
         /// <param name="isDnsProxy">DNS is in Proxy mode and routes through this rule, so the
         /// rule must stay enabled (the validator's DNS_PROXY_DISABLED).</param>
+        /// <param name="otherRulesUseInheritance">An enabled rule other than this one uses
+        /// includeChildren, so the engine applies a catch-all after every other rule.</param>
         public ProxyRuleEditorForm(ProxyRule rule, int ruleIndex, IEnumerable<ProxyRule> laterRules,
-            bool isDnsProxy)
+            bool isDnsProxy, bool otherRulesUseInheritance = false)
         {
             _ruleIndex = Math.Max(0, ruleIndex);
             _isDnsProxy = isDnsProxy;
+            _otherRulesUseInheritance = otherRulesUseInheritance;
             var later = (laterRules ?? Enumerable.Empty<ProxyRule>()).ToList();
             _hasLaterRules = later.Count > 0;
             _hasEnabledLaterRules = later.Any(laterRule => laterRule != null && laterRule.Enabled);
@@ -61,6 +66,7 @@ namespace ProxiFyreUI.Forms
         {
             ResultRule = _serializer.CloneRule(rule);
             enabledCheckBox.Checked = rule.Enabled;
+            includeChildrenCheckBox.Checked = rule.IncludeChildren;
             var applications = rule.AppNames ?? new List<string>();
             catchAllCheckBox.Checked = applications.Any(value => value != null && value.Length == 0);
             foreach (var application in applications.Where(value => !string.IsNullOrEmpty(value)))
@@ -106,7 +112,7 @@ namespace ProxiFyreUI.Forms
             UpdateApplicationControls();
         }
 
-        private ProxyRule BuildCandidate()
+        internal ProxyRule BuildCandidate()
         {
             var candidate = ResultRule == null
                 ? new ProxyRule()
@@ -116,6 +122,9 @@ namespace ProxiFyreUI.Forms
             // A flag ignored at load keeps being reported until the user sets Enabled here.
             if (_enabledChangedByUser)
                 candidate.IgnoredEnabledFlag = null;
+            candidate.IncludeChildren = includeChildrenCheckBox.Checked;
+            if (_includeChildrenChangedByUser)
+                candidate.IgnoredIncludeChildrenFlag = null;
             candidate.AppNames = applicationsListBox.Items.Cast<object>()
                 .Select(item => item?.ToString())
                 .Where(value => !string.IsNullOrEmpty(value))
@@ -258,12 +267,24 @@ namespace ProxiFyreUI.Forms
                 blocking = true;
             }
 
+            var usesInheritance = _otherRulesUseInheritance ||
+                (enabledCheckBox.Checked && includeChildrenCheckBox.Checked &&
+                 applicationsListBox.Items.Count > 0);
             var catchAllOrderingWarning = CatchAllOrderingWarning(
-                enabledCheckBox.Checked, catchAllCheckBox.Checked, _hasLaterRules, _hasEnabledLaterRules);
+                enabledCheckBox.Checked, catchAllCheckBox.Checked, _hasLaterRules, _hasEnabledLaterRules,
+                usesInheritance);
             if (catchAllOrderingWarning != null)
                 warnings.Add(catchAllOrderingWarning);
             if (catchAllCheckBox.Checked && applicationsListBox.Items.Count > 0)
-                warnings.Add("Warning: Named application entries in a catch-all rule are redundant because the empty match reaches every remaining application.");
+            {
+                // While inheritance is in use, on this rule or another enabled one, named entries are
+                // not redundant: on this rule they are inheritance roots, and a direct match of a
+                // named entry wins over an ancestor's includeChildren rule.
+                var namedEntriesMessage = ConfigurationValidator.NamedEntriesBesideCatchAllMessage(
+                    _otherRulesUseInheritance || includeChildrenCheckBox.Checked);
+                if (namedEntriesMessage != null)
+                    warnings.Add("Warning: " + namedEntriesMessage);
+            }
             if (allowInvalidCertificateCheckBox.Checked)
                 warnings.Add(string.IsNullOrWhiteSpace(normalizedPin)
                     ? "SECURITY WARNING: Normal certificate validation is disabled and no certificate pin authenticates the server."
@@ -386,14 +407,16 @@ namespace ProxiFyreUI.Forms
         /// configuration were run by ProxiFyre 2.7.0 or earlier, which ignore "enabled".
         /// </summary>
         internal static string CatchAllOrderingWarning(bool enabled, bool catchAll, bool hasLaterRules,
-            bool hasEnabledLaterRules)
+            bool hasEnabledLaterRules, bool usesInheritance = false)
         {
             if (!catchAll || !hasLaterRules)
                 return null;
             if (enabled)
             {
+                // The validator's wording, so the editor and the validator never disagree: with
+                // includeChildren in use the engine applies the catch-all last.
                 return hasEnabledLaterRules
-                    ? "Warning: This catch-all rule is not last and will shadow all later enabled rules."
+                    ? "Warning: " + ConfigurationValidator.CatchAllNotLastMessage(usesInheritance)
                     : null;
             }
             return "Warning: " + DisabledCatchAllNotLastMessage;
@@ -416,6 +439,13 @@ namespace ProxiFyreUI.Forms
         {
             if (!_initializing)
                 _enabledChangedByUser = true;
+            ValidateInput();
+        }
+
+        private void IncludeChildrenCheckBox_CheckedChanged(object sender, EventArgs e)
+        {
+            if (!_initializing)
+                _includeChildrenChangedByUser = true;
             ValidateInput();
         }
 

@@ -2,6 +2,7 @@
 
 #include "process_routing_policy.h"
 #include "dns_routing_policy.h"
+#include "../iphelper/process_tree_tracker.h"
 
 namespace proxy
 {
@@ -395,6 +396,19 @@ namespace proxy
         std::vector<std::wstring> excluded_list_;
 
         /**
+         * @brief includeChildren per proxy index (set_proxy_include_children()). Guarded by lock_.
+         */
+        std::vector<bool> proxy_include_children_;
+
+        /**
+         * @brief Incremented, under lock_, by every change of the rules, the exclusions, or the
+         *        includeChildren flags. A routing decision cached on a connection under an older
+         *        epoch is ignored (owner_match_rules::decision_epoch), so a runtime change applies
+         *        to connections that were decided before it.
+         */
+        std::atomic<std::uint32_t> decision_epoch_{ 0 };
+
+        /**
          * @brief Shared mutex to protect concurrent access to shared resources.
          */
         std::shared_mutex lock_;
@@ -451,6 +465,27 @@ namespace proxy
          * @brief Process lookup for IPv6 addresses.
          */
         iphelper::process_lookup<net::ip_address_v6> process_lookup_v6_;
+
+        /**
+         * @brief Process-tree tracking for includeChildren rules. Started by start() only when an
+         *        enabled rule uses includeChildren (start_process_tree_tracking()), stopped by
+         *        stop(); otherwise it holds no session, thread, or snapshot.
+         */
+        iphelper::process_tree_tracker process_tree_tracker_;
+
+        /**
+         * @brief True while includeChildren rules are applied: set by start() when tracking
+         *        started, cleared by stop(). Read by match_rules().
+         */
+        std::atomic<bool> inheritance_active_{ false };
+
+        /**
+         * @brief (ancestor image, child image) pairs already reported at Info level, so each
+         *        inherited helper is named once per run. Bounded by inherited_log_limit.
+         */
+        std::set<std::pair<std::wstring, std::wstring>> inherited_logged_;
+        std::mutex inherited_logged_lock_;
+        static constexpr size_t inherited_log_limit = 1024;
 
         /**
          * @brief Mutex to protect the set of adapter names that need to be filtered.
@@ -728,6 +763,7 @@ namespace proxy
                                     static_filters_{ true, true, log_level_, log_stream_ },
                                     process_lookup_v4_{ log_level_, log_stream_ },
                                     process_lookup_v6_{ log_level_, log_stream_ },
+                                    process_tree_tracker_{ log_level_, log_stream_ },
                                     pcap_log_stream_(std::move(pcap_log_stream)),
                                     bypass_unresolved_processes_(bypass_unresolved_processes)
         {
@@ -937,6 +973,8 @@ namespace proxy
 
             io_port_.stop_thread_pool();
 
+            stop_process_tree_tracking();
+
             is_active_.store(false);
 
             resolver_should_exit_.store(true);
@@ -1115,6 +1153,10 @@ namespace proxy
                 return false;
             }
 
+            // Child-process inheritance: the ETW session runs only when a rule uses it. A failure
+            // is logged and disables inheritance only; start() continues either way.
+            start_process_tree_tracking();
+
             process_resolve_thread_ = std::thread(&socks_local_router::process_resolve_thread_proc, this);
 
             // Update network configuration and start filter
@@ -1198,8 +1240,9 @@ namespace proxy
                 process_resolve_thread_.join();
 
             // No packet is processed any more (deferred packets included), so the stopped DNS
-            // relays can be released.
+            // relays can be released, and process-tree tracking can stop.
             release_dns_udp_relays();
+            stop_process_tree_tracking();
 
             // Report the last DNS and listener drop counts, which the resolver thread may not
             // have reached.
@@ -1902,6 +1945,7 @@ namespace proxy
                         "associate_process_name_to_proxy: proxy index is out of range!");
                     return false; // Return false since the proxy_id is out of range
                 }
+                decision_epoch_.fetch_add(1, std::memory_order_acq_rel);
             }
             catch (const std::exception& e) {
                 NETLIB_LOG(log_level::error, "Exception associating process name to proxy: {}", e.what());
@@ -1913,6 +1957,51 @@ namespace proxy
             }
 
             return true; // Return true to indicate the association was successful
+        }
+
+        /**
+         * @brief Sets whether the descendants of the processes that @p proxy_id's application
+         *        names match are routed through that proxy too (the rule's "includeChildren").
+         *
+         * Must be called before start(): start() decides whether process-tree tracking runs, so
+         * a change while the router runs could not start or stop it. Such a call is rejected
+         * (logged) and changes nothing; stop() and start() again to apply new flags.
+         * This function is thread-safe.
+         * @return false when @p proxy_id is out of range or the router is running.
+         */
+        bool set_proxy_include_children(const size_t proxy_id, const bool include_children)
+        {
+            std::scoped_lock lock(lock_);
+
+            // start() sets is_active_ before it reads the flags under lock_, so a call that sees it
+            // clear is applied by that start().
+            if (is_active_.load(std::memory_order_acquire))
+            {
+                NETLIB_LOG(log_level::error,
+                    "set_proxy_include_children: includeChildren cannot be changed while the router runs; stop it first");
+                return false;
+            }
+
+            if (proxy_id >= proxy_servers_.size())
+            {
+                NETLIB_LOG(log_level::error, "set_proxy_include_children: proxy index is out of range!");
+                return false;
+            }
+
+            try
+            {
+                if (proxy_include_children_.size() <= proxy_id)
+                    proxy_include_children_.resize(proxy_id + 1, false);
+                proxy_include_children_[proxy_id] = include_children;
+                decision_epoch_.fetch_add(1, std::memory_order_acq_rel);
+            }
+            catch (const std::exception& e)
+            {
+                NETLIB_LOG(log_level::error, "Exception setting includeChildren: {}", e.what());
+                return false;
+            }
+
+            return true;
         }
 
         /**
@@ -1930,6 +2019,7 @@ namespace proxy
                 // Append the excluded entry
                 // Normalized like application patterns ('/' becomes '\\') and upper-cased.
                 excluded_list_.push_back(to_upper(normalize_app_match_entry(excluded_entry)));
+                decision_epoch_.fetch_add(1, std::memory_order_acq_rel);
             }
             catch (const std::exception& e) {
                 NETLIB_LOG(log_level::error, "Exception excluding process name: {}", e.what());
@@ -2202,7 +2292,23 @@ namespace proxy
          */
         owner_match_rules match_rules() const noexcept
         {
-            return { proxy_to_names_, excluded_list_, bypass_unresolved_processes_, ::GetCurrentProcessId() };
+            return { proxy_to_names_, excluded_list_, bypass_unresolved_processes_, ::GetCurrentProcessId(),
+                // Not process_tree_tracker_.running(): after an unexpected session loss the tracker
+                // still answers from what it learned, so decisions do not flip and the catch-all
+                // keeps its place after the inheriting rules.
+                inheritance_active_.load(std::memory_order_acquire) ? &proxy_include_children_ : nullptr,
+                decision_epoch_.load(std::memory_order_acquire) };
+        }
+
+        /**
+         * @brief The decision epoch while child-process inheritance is active, else none (see
+         *        route_owner()). Reads two atomics; takes no lock.
+         */
+        std::optional<std::uint32_t> inheritance_epoch() const noexcept
+        {
+            if (!inheritance_active_.load(std::memory_order_acquire))
+                return std::nullopt;
+            return decision_epoch_.load(std::memory_order_acquire);
         }
 
         /**
@@ -2266,8 +2372,152 @@ namespace proxy
 
             std::shared_lock lock(lock_);
 
-            return select_proxy_port(match_rules(), *process,
-                [this](const size_t proxy_id) { return route_target<Transport, Family>(proxy_id); });
+            const auto rules = match_rules();
+            const auto target_of = [this](const size_t proxy_id) { return route_target<Transport, Family>(proxy_id); };
+
+            if (rules.include_children == nullptr)
+                return select_proxy_port(rules, *process, target_of);
+
+            try
+            {
+                return select_proxy_port(rules, *process, target_of,
+                    [this](const iphelper::network_process& owner, std::vector<inheritance_ancestor>& ancestors)
+                    {
+                        // Memoized per (PID, creation time): no tree walk for a known process. The
+                        // row's creation time keeps a later holder of a reused ID from owning it.
+                        const auto ancestry = process_tree_tracker_.owner_ancestry(owner.id, owner.created);
+                        ancestors.reserve(ancestry->ancestors.size());
+                        for (const auto& ancestor : ancestry->ancestors)
+                            ancestors.push_back({ ancestor.pid, ancestor.name, ancestor.path });
+                    },
+                    [this, &process](const rule_match& match, const inheritance_ancestor& ancestor)
+                    {
+                        log_inherited_match(*process, match, ancestor);
+                    },
+                    [this, &process](const rule_match&, const inheritance_ancestor& ancestor)
+                    {
+                        NETLIB_LOG(log_level::debug,
+                            "{} (PID {}): inheritance stops at the excluded ancestor {} (PID {}); decided as a "
+                            "process with no inheriting ancestor (catch-all, if any)",
+                            tools::strings::to_string(process->name), process->id,
+                            tools::strings::to_string(ancestor.name), ancestor.pid);
+                    });
+            }
+            catch (const std::exception& e)
+            {
+                // std::bad_alloc while walking the ancestry: decide without ancestors. A rule that
+                // matches the process itself still wins over the catch-all, which stays last.
+                NETLIB_LOG(log_level::warning, "Child-process inheritance skipped for PID {}: {}", process->id, e.what());
+                return select_proxy_port_without_ancestors(rules, *process, target_of);
+            }
+        }
+
+        /**
+         * @brief Logs that an owner was routed by an ancestor's includeChildren rule: at Debug
+         *        level every time, at Info level once per (ancestor image, owner image) pair.
+         */
+        void log_inherited_match(const iphelper::network_process& owner, const rule_match& match,
+            const inheritance_ancestor& ancestor)
+        {
+            const auto entry = match.entry ? tools::strings::to_string(*match.entry) : std::string{};
+            bool first = false;
+            if (get_log_level() >= log_level::info)
+            {
+                std::scoped_lock lock(inherited_logged_lock_);
+                if (inherited_logged_.size() < inherited_log_limit)
+                    first = inherited_logged_.emplace(ancestor.name, owner.name).second;
+            }
+
+            if (first)
+            {
+                NETLIB_LOG(log_level::info,
+                    "{} (PID {}) is routed through proxy #{} as a descendant of {} (PID {}), which matches the "
+                    "includeChildren entry \"{}\"; further descendants with this name are logged at Debug level",
+                    tools::strings::to_string(owner.name), owner.id, match.proxy_id,
+                    tools::strings::to_string(ancestor.name), ancestor.pid, entry);
+            }
+            else
+            {
+                NETLIB_LOG(log_level::debug,
+                    "{} (PID {}) inherits proxy #{} from ancestor {} (PID {}, entry \"{}\", depth {})",
+                    tools::strings::to_string(owner.name), owner.id, match.proxy_id,
+                    tools::strings::to_string(ancestor.name), ancestor.pid, entry, match.ancestor_index + 1);
+            }
+        }
+
+        /**
+         * @brief Starts process-tree tracking when an enabled rule uses includeChildren. Called by
+         *        start() under lifecycle_mutex_, without lock_.
+         */
+        void start_process_tree_tracking()
+        {
+            bool needed;
+            {
+                // A new run decides afresh: decisions cached by an earlier run are ignored.
+                std::unique_lock lock(lock_);
+                decision_epoch_.fetch_add(1, std::memory_order_acq_rel);
+                needed = any_rule_includes_children(proxy_to_names_, proxy_include_children_);
+            }
+
+            inheritance_active_.store(false, std::memory_order_release);
+            iphelper::reset_row_decision_carry();
+            if (!needed)
+                return;
+
+            {
+                std::scoped_lock lock(inherited_logged_lock_);
+                inherited_logged_.clear();
+            }
+
+            // A tracking failure, including an exception (std::bad_alloc in the seed, a thread that
+            // cannot be created), turns off includeChildren for this run only: the router starts
+            // and every rule keeps matching processes directly, as in 2.9.0.
+            bool started = false;
+            try
+            {
+                started = process_tree_tracker_.start();
+            }
+            catch (const std::exception& e)
+            {
+                NETLIB_LOG(log_level::error, "Process tree tracking failed to start: {}", e.what());
+                stop_tracker_after_failure();
+            }
+            catch (...)
+            {
+                NETLIB_LOG(log_level::error, "Process tree tracking failed to start: unknown exception");
+                stop_tracker_after_failure();
+            }
+
+            if (!started)
+            {
+                NETLIB_LOG(log_level::error,
+                    "includeChildren is disabled for this run because process tracking could not start (see the "
+                    "message above): child processes are not routed through their parent's proxy, and the catch-all "
+                    "keeps its position in the rule order. Every other rule works as configured.");
+            }
+            inheritance_active_.store(started, std::memory_order_release);
+        }
+
+        /// Tears down whatever a failed process_tree_tracker::start() brought up. Never throws.
+        void stop_tracker_after_failure() noexcept
+        {
+            try
+            {
+                process_tree_tracker_.stop();
+            }
+            catch (...)
+            {
+                // Nothing more can be done; tracking stays off.
+            }
+        }
+
+        /// Stops process-tree tracking (idempotent). Called without lock_.
+        void stop_process_tree_tracking()
+        {
+            inheritance_active_.store(false, std::memory_order_release);
+            process_tree_tracker_.stop();
+            // Further captures are the 2.9.0 O(1) swap; the stop summary already reported the count.
+            iphelper::reset_row_decision_carry();
         }
 
         /**
@@ -3230,7 +3480,8 @@ namespace proxy
 
             // Excluded or bypassing owners pass; a selection of none marks the owner as bypassing.
             const auto proxy_lookup = route_owner<owner_transport::udp, owner_family::ipv4>(*process,
-                [&] { return get_proxy_port<owner_transport::udp, owner_family::ipv4>(process); });
+                [&] { return get_proxy_port<owner_transport::udp, owner_family::ipv4>(process); },
+                [this] { return inheritance_epoch(); });
 
             if (proxy_lookup.action == proxy_port_action::proxy)
             {
@@ -3372,7 +3623,8 @@ namespace proxy
 
             // Excluded or bypassing owners pass; a selection of none marks the owner as bypassing.
             const auto proxy_lookup = route_owner<owner_transport::tcp, owner_family::ipv4>(*process,
-                [&] { return get_proxy_port<owner_transport::tcp, owner_family::ipv4>(process); });
+                [&] { return get_proxy_port<owner_transport::tcp, owner_family::ipv4>(process); },
+                [this] { return inheritance_epoch(); });
 
             if (proxy_lookup.action == proxy_port_action::proxy)
             {
@@ -3598,7 +3850,8 @@ namespace proxy
 
             // Excluded or bypassing owners pass; a selection of none marks the owner as bypassing.
             const auto proxy_lookup = route_owner<owner_transport::udp, owner_family::ipv6>(*process,
-                [&] { return get_proxy_port<owner_transport::udp, owner_family::ipv6>(process); });
+                [&] { return get_proxy_port<owner_transport::udp, owner_family::ipv6>(process); },
+                [this] { return inheritance_epoch(); });
 
             if (proxy_lookup.action == proxy_port_action::proxy)
             {
@@ -3717,7 +3970,8 @@ namespace proxy
 
             // Excluded or bypassing owners pass; a selection of none marks the owner as bypassing.
             const auto proxy_lookup = route_owner<owner_transport::tcp, owner_family::ipv6>(*process,
-                [&] { return get_proxy_port<owner_transport::tcp, owner_family::ipv6>(process); });
+                [&] { return get_proxy_port<owner_transport::tcp, owner_family::ipv6>(process); },
+                [this] { return inheritance_epoch(); });
 
             if (proxy_lookup.action == proxy_port_action::proxy)
             {

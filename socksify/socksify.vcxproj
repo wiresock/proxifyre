@@ -147,7 +147,7 @@
       <ConformanceMode>false</ConformanceMode>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>$(SolutionDir)bin\lib\$(Platform)\$(Configuration)\ndisapi.lib;Iphlpapi.lib;ws2_32.lib;Advapi32.lib;Dnsapi.lib;Secur32.lib;Crypt32.lib;</AdditionalDependencies>
+      <AdditionalDependencies>$(SolutionDir)bin\lib\$(Platform)\$(Configuration)\ndisapi.lib;Iphlpapi.lib;ws2_32.lib;Advapi32.lib;Dnsapi.lib;Secur32.lib;Crypt32.lib;Tdh.lib;</AdditionalDependencies>
       <AdditionalLibraryDirectories>
       </AdditionalLibraryDirectories>
       <IgnoreSpecificDefaultLibraries>
@@ -164,7 +164,7 @@
       <ConformanceMode>false</ConformanceMode>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>$(SolutionDir)bin\lib\$(Platform)\$(Configuration)\ndisapi.lib;Iphlpapi.lib;ws2_32.lib;Advapi32.lib;Dnsapi.lib;Secur32.lib;Crypt32.lib;</AdditionalDependencies>
+      <AdditionalDependencies>$(SolutionDir)bin\lib\$(Platform)\$(Configuration)\ndisapi.lib;Iphlpapi.lib;ws2_32.lib;Advapi32.lib;Dnsapi.lib;Secur32.lib;Crypt32.lib;Tdh.lib;</AdditionalDependencies>
       <AdditionalLibraryDirectories>
       </AdditionalLibraryDirectories>
       <IgnoreSpecificDefaultLibraries>
@@ -181,7 +181,7 @@
       <ConformanceMode>false</ConformanceMode>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>$(SolutionDir)bin\lib\$(Platform)\$(Configuration)\ndisapi.lib;Iphlpapi.lib;ws2_32.lib;Advapi32.lib;Dnsapi.lib;Secur32.lib;Crypt32.lib;</AdditionalDependencies>
+      <AdditionalDependencies>$(SolutionDir)bin\lib\$(Platform)\$(Configuration)\ndisapi.lib;Iphlpapi.lib;ws2_32.lib;Advapi32.lib;Dnsapi.lib;Secur32.lib;Crypt32.lib;Tdh.lib;</AdditionalDependencies>
       <AdditionalLibraryDirectories>
       </AdditionalLibraryDirectories>
       <IgnoreSpecificDefaultLibraries>
@@ -198,7 +198,7 @@
       <ConformanceMode>false</ConformanceMode>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>$(SolutionDir)bin\lib\$(Platform)\$(Configuration)\ndisapi.lib;Iphlpapi.lib;ws2_32.lib;Advapi32.lib;Dnsapi.lib;Secur32.lib;Crypt32.lib;</AdditionalDependencies>
+      <AdditionalDependencies>$(SolutionDir)bin\lib\$(Platform)\$(Configuration)\ndisapi.lib;Iphlpapi.lib;ws2_32.lib;Advapi32.lib;Dnsapi.lib;Secur32.lib;Crypt32.lib;Tdh.lib;</AdditionalDependencies>
       <AdditionalLibraryDirectories>
       </AdditionalLibraryDirectories>
       <IgnoreSpecificDefaultLibraries>
@@ -216,7 +216,7 @@
       <ConformanceMode>false</ConformanceMode>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>$(SolutionDir)bin\lib\$(Platform)\$(Configuration)\ndisapi.lib;Iphlpapi.lib;ws2_32.lib;Advapi32.lib;Dnsapi.lib;Secur32.lib;Crypt32.lib;</AdditionalDependencies>
+      <AdditionalDependencies>$(SolutionDir)bin\lib\$(Platform)\$(Configuration)\ndisapi.lib;Iphlpapi.lib;ws2_32.lib;Advapi32.lib;Dnsapi.lib;Secur32.lib;Crypt32.lib;Tdh.lib;</AdditionalDependencies>
       <AdditionalLibraryDirectories>
       </AdditionalLibraryDirectories>
       <IgnoreSpecificDefaultLibraries>
@@ -234,7 +234,7 @@
       <ConformanceMode>false</ConformanceMode>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>$(SolutionDir)bin\lib\$(Platform)\$(Configuration)\ndisapi.lib;Iphlpapi.lib;ws2_32.lib;Advapi32.lib;Dnsapi.lib;Secur32.lib;Crypt32.lib;</AdditionalDependencies>
+      <AdditionalDependencies>$(SolutionDir)bin\lib\$(Platform)\$(Configuration)\ndisapi.lib;Iphlpapi.lib;ws2_32.lib;Advapi32.lib;Dnsapi.lib;Secur32.lib;Crypt32.lib;Tdh.lib;</AdditionalDependencies>
       <AdditionalLibraryDirectories>
       </AdditionalLibraryDirectories>
       <IgnoreSpecificDefaultLibraries>
@@ -245,8 +245,11 @@
   <ItemGroup>
     <ClInclude Include="..\netlib\src\iphelper\network_adapter_info.h" />
     <ClInclude Include="..\netlib\src\iphelper\owner_memo.h" />
+    <ClInclude Include="..\netlib\src\iphelper\owner_row_carry.h" />
     <ClInclude Include="..\netlib\src\iphelper\owner_module_resolver.h" />
     <ClInclude Include="..\netlib\src\iphelper\process_lookup.h" />
+    <ClInclude Include="..\netlib\src\iphelper\process_tree.h" />
+    <ClInclude Include="..\netlib\src\iphelper\process_tree_tracker.h" />
     <ClInclude Include="..\netlib\src\log\log.h" />
     <ClInclude Include="..\netlib\src\ndisapi\intermediate_buffer.h" />
     <ClInclude Include="..\netlib\src\ndisapi\intermediate_buffer_pool.h" />
@@ -270,6 +273,7 @@
     <ClInclude Include="..\netlib\src\proxy\udp_control_channel_policy.h" />
     <ClInclude Include="..\netlib\src\proxy\process_routing_policy.h" />
     <ClInclude Include="..\netlib\src\proxy\app_match_pattern.h" />
+    <ClInclude Include="..\netlib\src\proxy\inherited_routing_policy.h" />
     <ClInclude Include="..\netlib\src\proxy\dns_routing_policy.h" />
     <ClInclude Include="..\netlib\src\proxy\dns_udp_multiplexer.h" />
     <ClInclude Include="..\netlib\src\proxy\socks5_dns_udp_relay.h" />

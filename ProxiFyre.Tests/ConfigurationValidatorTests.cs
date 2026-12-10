@@ -1,5 +1,6 @@
 using NUnit.Framework;
 using ProxiFyre.Configuration;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 
@@ -270,6 +271,37 @@ namespace ProxiFyre.Tests
             configuration.Proxies.Add(second);
 
             NoIssueWithPrefix(_validator.Validate(configuration), "APP_MATCH_SHADOWED");
+
+            // The same configuration with includeChildren on the later rule: a folder or pattern
+            // that may contain the application is reported separately, because if the application
+            // is installed there the earlier rule routes it and its children do not inherit.
+            second.IncludeChildren = true;
+            var mayBeShadowed = _validator.Validate(configuration).Issues
+                .Any(issue => issue.Code == "INCLUDE_CHILDREN_MAY_BE_SHADOWED");
+            Assert.That(mayBeShadowed, Is.EqualTo(FolderMayContainName(earlier, later)),
+                "INCLUDE_CHILDREN_MAY_BE_SHADOWED for " + earlier + " then " + later);
+        }
+
+        /// <summary>
+        /// Expected INCLUDE_CHILDREN_MAY_BE_SHADOWED for the disjoint cases above: the earlier entry
+        /// is a folder or a pattern ending in "**" that may contain the later file-name entry, or
+        /// its file-name part can be that application. The other cases are two path entries, or an
+        /// earlier entry whose file-name part names another program.
+        /// </summary>
+        private static bool FolderMayContainName(string earlier, string later)
+        {
+            var folderCases = new[]
+            {
+                (@"C:\Games\**", "chrome"),
+                (@"C:\Games\*", "chrome.exe"),
+                // A later file-name-only pattern is compared by its file name, as a name entry.
+                (@"C:\Games\**", @"**\chrome.exe"),
+                (@"C:\Games\**", @"**\chrome*.exe"),
+                (@"\Steam\", @"**\steam.exe"),
+            };
+            return folderCases.Any(pair =>
+                string.Equals(pair.Item1, earlier, StringComparison.Ordinal) &&
+                string.Equals(pair.Item2, later, StringComparison.Ordinal));
         }
 
         [TestCase(@"**\chrome", @"**\chrome.exe", @"C:\Program Files\Google\Chrome\Application\chrome.exe")]
@@ -1226,6 +1258,26 @@ namespace ProxiFyre.Tests
             NoIssueWithPrefix(_validator.Validate(catchAllFirst), "CATCH_ALL_NOT_LAST");
             laterDisabled.Enabled = true;
             HasIssue(_validator.Validate(catchAllFirst), "CATCH_ALL_NOT_LAST", ValidationSeverity.Warning);
+
+            // With an inheriting rule the warning explains both orders.
+            var catchAllFirstWithInheritance = TestModels.ValidConfiguration();
+            catchAllFirstWithInheritance.Proxies[0].AppNames = new List<string> { string.Empty };
+            var inheriting = TestModels.ValidRule();
+            inheriting.AppNames = new List<string> { "codex" };
+            inheriting.IncludeChildren = true;
+            catchAllFirstWithInheritance.Proxies.Add(inheriting);
+            var inheritanceIssue = _validator.Validate(catchAllFirstWithInheritance).Issues
+                .Single(issue => issue.Code == "CATCH_ALL_NOT_LAST");
+            Assert.That(inheritanceIssue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            StringAssert.Contains("includeChildren", inheritanceIssue.Message);
+            StringAssert.Contains("Move it last", inheritanceIssue.Message);
+            var plainIssue = _validator.Validate(catchAllFirst).Issues.Single(issue => issue.Code == "CATCH_ALL_NOT_LAST");
+            StringAssert.DoesNotContain("includeChildren", plainIssue.Message);
+            // A disabled inheriting rule does not count; the rule after the catch-all still does.
+            inheriting.Enabled = false;
+            catchAllFirstWithInheritance.Proxies.Add(TestModels.ValidRule());
+            StringAssert.DoesNotContain("includeChildren", _validator.Validate(catchAllFirstWithInheritance).Issues
+                .Single(issue => issue.Code == "CATCH_ALL_NOT_LAST").Message);
 
             var disabledCatchAll = TestModels.ValidConfiguration();
             disabledCatchAll.Proxies[0].AppNames = new List<string> { string.Empty };
