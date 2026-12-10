@@ -49,6 +49,27 @@ Socksifier::Socksifier::Socksifier(LogLevel log_level, const bool bypassUnresolv
 /// </summary>
 Socksifier::Socksifier::!Socksifier()
 {
+    // The finalizer runs without an explicit Dispose when the process or AppDomain is shutting
+    // down; subscribers may be gone by then, so it raises no log events.
+    if (!explicit_dispose_)
+    {
+        msclr::lock delivery_lock(log_delivery_lock_);
+        finalizer_only_ = true;
+    }
+
+    // Stop the engine first, while the logging thread still runs, so the lines it logs while
+    // stopping (for example "Process tree tracking stopped") reach the native log queue and are
+    // delivered. Stopping the logging thread first lost every line logged during the stop.
+    if (unmanaged_ptr_)
+    {
+        [[maybe_unused]] auto result = unmanaged_ptr_->stop();
+    }
+
+    // One final drain on this thread. The logging thread and this drain take turns under
+    // log_delivery_lock_, and each batch is moved out of the queue under the logger's own lock,
+    // so no line is delivered twice or lost.
+    deliver_pending_logs();
+
     // Set flag that we are going to exit
     logger_thread_active_ = false;
 
@@ -58,12 +79,8 @@ Socksifier::Socksifier::!Socksifier()
     if (logging_thread_ != nullptr && logging_thread_->IsAlive)
         logging_thread_->Join();
 
-    // Release unmanaged core
-    if (unmanaged_ptr_)
-    {
-        [[maybe_unused]] auto result = unmanaged_ptr_->stop();
-        unmanaged_ptr_ = nullptr;
-    }
+    // Release unmanaged core (a process-wide singleton; only this reference is dropped)
+    unmanaged_ptr_ = nullptr;
 
     // Dispose the AutoResetEvent
     if (log_event_ != nullptr)
@@ -79,6 +96,7 @@ Socksifier::Socksifier::!Socksifier()
 /// </summary>
 Socksifier::Socksifier::~Socksifier()
 {
+    explicit_dispose_ = true;
     this->!Socksifier();
 
     // Clear the singleton so a subsequent GetInstance() (e.g. on a service restart within the
@@ -103,39 +121,60 @@ void Socksifier::Socksifier::log_thread()
         if (!logger_thread_active_)
             break;
 
-        if (unmanaged_ptr_)
-        {
-            if (auto log = unmanaged_ptr_->read_log(); !log.empty())
-            {
-                auto managed_log_list = gcnew Collections::Generic::List<LogEntry^>;
-                for (auto& [fst, snd] : log)
-                {
-                    if (std::holds_alternative<std::string>(snd))
-                        managed_log_list->Add(gcnew LogEntry(fst, ProxyGatewayEvent::Message,
-                            gcnew String(std::get<std::string>(snd).c_str())));
-                    else
-                    {
-                        switch (std::get<event_mx>(snd).type)
-                        {
-                        case event_type_mx::connected:
-                            managed_log_list->Add(gcnew LogEntry(fst, ProxyGatewayEvent::Connected, nullptr));
-                            break;
-                        case event_type_mx::disconnected:
-                            managed_log_list->Add(gcnew LogEntry(fst, ProxyGatewayEvent::Disconnected, nullptr));
-                            break;
-                        case event_type_mx::address_error:
-                            managed_log_list->Add(gcnew LogEntry(fst, ProxyGatewayEvent::AddressError, nullptr));
-                            break;
-                        default:
-                            break;
-                        }
-                    }
-                }
+        deliver_pending_logs();
+    } while (logger_thread_active_);
+}
 
-                LogEvent(this, gcnew LogEventArgs(managed_log_list));
+/// <summary>
+/// Reads the pending native log entries and raises LogEvent with them. Called by the logging
+/// thread and, once, by the finalizer after the engine has stopped. Serialized by
+/// log_delivery_lock_: a batch is read and raised under that lock, so batches are delivered in
+/// the order they were read. On the finalizer path (not an explicit Dispose) no event is raised:
+/// the process or AppDomain may be shutting down and subscribers may be gone; the queue is left
+/// as it is.
+/// </summary>
+void Socksifier::Socksifier::deliver_pending_logs()
+{
+    msclr::lock delivery_lock(log_delivery_lock_);
+    if (finalizer_only_ || unmanaged_ptr_ == nullptr)
+        return;
+
+    if (auto log = unmanaged_ptr_->read_log(); !log.empty())
+    {
+        auto managed_log_list = gcnew Collections::Generic::List<LogEntry^>;
+        for (auto& [fst, snd] : log)
+        {
+            if (std::holds_alternative<std::string>(snd))
+                managed_log_list->Add(gcnew LogEntry(fst, ProxyGatewayEvent::Message,
+                    gcnew String(std::get<std::string>(snd).c_str())));
+            else
+            {
+                switch (std::get<event_mx>(snd).type)
+                {
+                case event_type_mx::connected:
+                    managed_log_list->Add(gcnew LogEntry(fst, ProxyGatewayEvent::Connected, nullptr));
+                    break;
+                case event_type_mx::disconnected:
+                    managed_log_list->Add(gcnew LogEntry(fst, ProxyGatewayEvent::Disconnected, nullptr));
+                    break;
+                case event_type_mx::address_error:
+                    managed_log_list->Add(gcnew LogEntry(fst, ProxyGatewayEvent::AddressError, nullptr));
+                    break;
+                default:
+                    break;
+                }
             }
         }
-    } while (logger_thread_active_);
+
+        try
+        {
+            LogEvent(this, gcnew LogEventArgs(managed_log_list));
+        }
+        catch (Exception^)
+        {
+            // A subscriber that fails must not break the logging thread or the shutdown.
+        }
+    }
 }
 
 /// <summary>
