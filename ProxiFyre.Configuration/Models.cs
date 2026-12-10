@@ -94,10 +94,14 @@ namespace ProxiFyre.Configuration
 
         /// <summary>
         /// When true, the descendants (up to 256 process levels) of every process this rule routes
-        /// directly (this rule is the first one whose appNames match it) are routed through the
-        /// same proxy, including executables outside the application's folder. A process that an
-        /// earlier rule routes does not pass its children to this rule. Inheritance follows process instances, not names. Written only
-        /// when true; omitted, null, or false means off, so existing configurations are unchanged.
+        /// directly (this rule is the first one with a matching entry other than the catch-all) are
+        /// routed through the same proxy, including executables outside the application's folder,
+        /// unless a rule matches the descendant itself, an exclusion matches it or a process
+        /// between it and the application (an excluded ancestor cuts the chain), or a nearer ancestor
+        /// is routed by another includeChildren rule: the nearest such ancestor decides. A process
+        /// that an earlier rule routes does not pass its children to this rule. Inheritance follows
+        /// process instances, not names. Written only when true; omitted, null, or false means off,
+        /// so existing configurations are unchanged.
         /// </summary>
         [JsonProperty("includeChildren", DefaultValueHandling = DefaultValueHandling.IgnoreAndPopulate)]
         [DefaultValue(false)]

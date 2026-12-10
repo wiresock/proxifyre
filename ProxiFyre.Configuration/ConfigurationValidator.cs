@@ -72,6 +72,7 @@ namespace ProxiFyre.Configuration
 
             ValidateCatchAllOrdering(configuration.Proxies, issues);
             ValidateIncludeChildrenExclusions(configuration.Proxies, configuration.Excludes, issues);
+            ValidateIncludeChildrenAppExcluded(configuration.Proxies, configuration.Excludes, issues);
             ValidateApplicationOverlap(configuration.Proxies, issues);
             ValidateIncludeChildrenMayBeShadowed(configuration.Proxies, issues);
             ValidateProxyIds(configuration.Proxies, configuration.Dns, issues);
@@ -335,11 +336,14 @@ namespace ProxiFyre.Configuration
         /// <summary>
         /// Shells and terminal hosts: the programs an includeChildren application starts its helpers
         /// through. Excluding one of these cuts those helpers off (INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN).
+        /// conhost.exe is not here: it runs beside the shell and the programs the shell starts, not
+        /// between the application and them, so excluding it breaks no chain. OpenConsole.exe is kept
+        /// until a real Windows Terminal shows whether it can sit above the shell.
         /// System processes such as svchost or lsass are not here: a user's application never starts them,
         /// so excluding them cannot break a chain.
         /// </summary>
         private static readonly HashSet<string> ChainShellAndLauncherNames = new HashSet<string>(
-            new[] { "cmd", "powershell", "pwsh", "wt", "windowsterminal", "openconsole", "conhost", "bash", "wsl" },
+            new[] { "cmd", "powershell", "pwsh", "wt", "windowsterminal", "openconsole", "bash", "wsl" },
             StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
@@ -351,7 +355,6 @@ namespace ProxiFyre.Configuration
         {
             @"C:\Windows\System32\cmd.exe",
             @"C:\Windows\SysWOW64\cmd.exe",
-            @"C:\Windows\System32\conhost.exe",
             @"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
             @"C:\Windows\SysWOW64\WindowsPowerShell\v1.0\powershell.exe",
             @"C:\Program Files\PowerShell\7\pwsh.exe",
@@ -557,6 +560,132 @@ namespace ProxiFyre.Configuration
                     "excludes[" + index + "]"));
             }
         }
+
+        /// <summary>
+        /// INCLUDE_CHILDREN_APP_EXCLUDED: an exclusion matches a named entry of an enabled
+        /// includeChildren rule. Exclusions are checked first, against the process and every
+        /// ancestor, so the application is never proxied and its child processes do not inherit
+        /// from it either: the rule's includeChildren has no effect for that entry. The exclusion is
+        /// matched as the engine matches it (match_exclusion_entry): a name is a substring of the
+        /// file name ("code" excludes codex.exe), a path-form entry a substring of the path, a path
+        /// pattern the whole path. An entry's file name is known but its folder is not, so only an
+        /// exclusion that matches wherever the program is installed is reported.
+        /// </summary>
+        private static void ValidateIncludeChildrenAppExcluded(IList<ProxyRule> rules, IList<string> excludes,
+            ICollection<ValidationIssue> issues)
+        {
+            if (excludes == null || rules == null)
+                return;
+            var exclusions = excludes
+                .Select((entry, index) => new { Entry = entry?.Trim(), Index = index })
+                .Where(item => !string.IsNullOrEmpty(item.Entry) && !ApplicationMatchPattern.IsNameWithWildcard(item.Entry))
+                .ToList();
+            if (exclusions.Count == 0)
+                return;
+
+            for (var ruleIndex = 0; ruleIndex < rules.Count; ruleIndex++)
+            {
+                var rule = rules[ruleIndex];
+                if (rule == null || !RuleUsesInheritance(rule))
+                    continue;
+                for (var appIndex = 0; appIndex < rule.AppNames.Count; appIndex++)
+                {
+                    var value = rule.AppNames[appIndex];
+                    if (string.IsNullOrWhiteSpace(value) || EntryCannotMatch(value))
+                        continue;
+                    var locations = RepresentativeProcesses(value.Trim());
+                    if (locations.Count == 0)
+                        continue;
+                    var excluded = exclusions.FirstOrDefault(item =>
+                        locations.All(process => ExclusionMatches(item.Entry, process.Name, process.Path)));
+                    if (excluded == null)
+                        continue;
+                    issues.Add(Warning(
+                        "INCLUDE_CHILDREN_APP_EXCLUDED",
+                        "The exclusion '" + Abbreviate(excluded.Entry, 64) + "' (excludes[" + excluded.Index + "]) " +
+                        "matches '" + Abbreviate(value.Trim(), 64) + "'. An excluded process is never proxied and " +
+                        "stops child-process inheritance, so includeChildren has no effect for this application: " +
+                        "its child processes go to the catch-all or connect directly. Remove or narrow the " +
+                        "exclusion (exclusion names match any part of the file name, so 'code' also excludes codex.exe).",
+                        RulePath(ruleIndex) + ".appNames[" + appIndex + "]",
+                        ruleIndex));
+                }
+            }
+        }
+
+        /// <summary>
+        /// The engine's exclusion test (match_exclusion_entry in app_match_pattern.h) for one
+        /// process: a path pattern against the whole path, another path-form entry as a substring
+        /// of the path, and a name as a substring of the file name.
+        /// </summary>
+        private static bool ExclusionMatches(string entry, string name, string path)
+        {
+            entry = ApplicationMatchPattern.Normalize(entry);
+            if (ApplicationMatchPattern.IsPathPattern(entry))
+                return ApplicationMatchPattern.IsMatch(entry, path);
+            if (ApplicationMatchPattern.IsPathForm(entry))
+                return path.IndexOf(entry, StringComparison.OrdinalIgnoreCase) >= 0;
+            return name.IndexOf(entry, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>
+        /// Processes an application entry certainly matches, for the exclusion test: a name entry
+        /// matches "name.exe" (in folders the entry does not tell, so a few different ones are used
+        /// and an exclusion must match them all); a file path matches that path; a
+        /// pattern that only names a file ("**\codex.exe") matches that file anywhere. A folder or
+        /// other pattern names no file, so it gives none.
+        /// </summary>
+        private static IList<(string Name, string Path)> RepresentativeProcesses(string entry)
+        {
+            var result = new List<(string Name, string Path)>();
+            entry = ApplicationMatchPattern.Normalize(entry);
+            IEnumerable<string> fileNames;
+            if (!ApplicationMatchPattern.IsPathForm(entry))
+            {
+                fileNames = new[]
+                {
+                    entry.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? entry : entry + ".exe"
+                };
+            }
+            else if (ApplicationMatchPattern.IsPathPattern(entry))
+            {
+                var fileName = FileNameOf(entry);
+                if (!IsFileNameOnlyPattern(entry) || ApplicationMatchPattern.HasWildcard(fileName))
+                    return result;
+                fileNames = new[] { fileName };
+            }
+            else
+            {
+                var plain = ApplicationMatchPattern.WithoutLongPathPrefix(entry);
+                var fileName = FileNameOf(plain);
+                if (!fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+                    plain.EndsWith(@"\", StringComparison.Ordinal))
+                    return result;
+                if (IsAnchoredLiteralPath(plain))
+                {
+                    result.Add((fileName, plain));
+                }
+                else
+                {
+                    foreach (var folder in ProbeFolders)
+                        result.Add((fileName, folder + plain.TrimStart('\\')));
+                }
+                return result;
+            }
+
+            foreach (var fileName in fileNames)
+            {
+                foreach (var folder in ProbeFolders)
+                    result.Add((fileName, folder + fileName));
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Folders on different drives and depths: an exclusion that matches the same file in all
+        /// of them does not depend on where the program is installed.
+        /// </summary>
+        private static readonly string[] ProbeFolders = { @"C:\a\", @"D:\bb\cc\", @"E:\" };
 
         /// <summary>
         /// The file name (lower-case, without ".exe") of the first shell or terminal host in
@@ -1169,8 +1298,13 @@ namespace ProxiFyre.Configuration
                             "This application match overlaps an earlier match in rule " +
                             (shadowingMatch.RuleIndex + 1) + "; the earlier rule wins." +
                             (rule.IncludeChildren
-                                ? " includeChildren on this rule does not apply to that application's child processes " +
-                                  "either: only the rule that routes a process passes its child processes on."
+                                ? (rules[shadowingMatch.RuleIndex] != null && rules[shadowingMatch.RuleIndex].IncludeChildren
+                                    ? " includeChildren on this rule does not apply to that application's child processes: " +
+                                      "they inherit through rule " + (shadowingMatch.RuleIndex + 1) +
+                                      "'s includeChildren, using its proxy. If they should use this rule's proxy, move " +
+                                      "this rule before rule " + (shadowingMatch.RuleIndex + 1) + "."
+                                    : " includeChildren on this rule does not apply to that application's child processes " +
+                                      "either: only the rule that routes a process passes its child processes on.")
                                 : string.Empty),
                             RulePath(ruleIndex) + ".appNames[" + appIndex + "]",
                             ruleIndex));
@@ -1213,8 +1347,13 @@ namespace ProxiFyre.Configuration
                 // path reported with that prefix, which contains both substrings.
                 var leftPath = left.Substring(ApplicationMatchPattern.LongPathPrefixLength(left));
                 var rightPath = right.Substring(ApplicationMatchPattern.LongPathPrefixLength(right));
-                return leftPath.IndexOf(rightPath, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                       rightPath.IndexOf(leftPath, StringComparison.OrdinalIgnoreCase) >= 0;
+                if (leftPath.IndexOf(rightPath, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    rightPath.IndexOf(leftPath, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+                // A drive-wide entry ("C:\", "\") is in every path on that drive, so it reaches an
+                // entry that is not tied to a drive or share ("\Codex\codex.exe"), as it reaches a name.
+                return (BreadthOf(left) != EntryBreadth.Narrow && !IsAnchoredLiteralPath(rightPath)) ||
+                       (BreadthOf(right) != EntryBreadth.Narrow && !IsAnchoredLiteralPath(leftPath));
             }
             if (leftIsPath || rightIsPath)
             {
@@ -1225,6 +1364,10 @@ namespace ProxiFyre.Configuration
                 if (BreadthOf(pathValue) != EntryBreadth.Narrow)
                     return true;
                 var pathTail = GetPathTail(pathValue);
+                // A path to a script, installer or library ("C:\npm\codex.cmd") is no process, so
+                // a name entry matches it only when it is that file name itself.
+                if (HasFileExtension(pathTail))
+                    return string.Equals(pathTail, nameValue, StringComparison.OrdinalIgnoreCase);
                 return !string.IsNullOrEmpty(pathTail) && NameMatchesOverlap(pathTail, nameValue);
             }
 
@@ -1305,36 +1448,77 @@ namespace ProxiFyre.Configuration
             if (!ApplicationMatchPattern.IsPathForm(earlier) || application.Length == 0)
                 return false;
             var name = application;
+            // A name entry also matches "name.<extension>" ("codex" matches codex.exe); a file name
+            // written in a path entry or pattern is the whole file name.
+            var wholeFileName = false;
             if (ApplicationMatchPattern.IsPathForm(application))
             {
                 // A file-name-only pattern ("**\codex.exe", the form SuggestedPatternForName
-                // recommends) is compared by its file name, as if it were a name entry. Other path
-                // entries are compared with the earlier entry by APP_MATCH_SHADOWED.
-                if (!IsFileNameOnlyPattern(application))
-                    return false;
+                // recommends) and a plain path that is not tied to a drive or share
+                // ("\Codex\codex.exe") are compared by their file name. Other path entries are
+                // compared with the earlier entry by APP_MATCH_SHADOWED.
+                if (ApplicationMatchPattern.IsPathPattern(application))
+                {
+                    if (!IsFileNameOnlyPattern(application))
+                        return false;
+                    wholeFileName = true;
+                }
+                else
+                {
+                    if (IsAnchoredLiteralPath(ApplicationMatchPattern.WithoutLongPathPrefix(application)) ||
+                        application.EndsWith(@"\", StringComparison.Ordinal))
+                        return false;
+                    wholeFileName = FileNameOf(application).EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+                }
                 name = FileNameOf(application);
+                if (!RootsMayShareAPath(earlier, application))
+                    return false;
             }
             if (IsFolderLike(earlier))
                 return true;
 
             var last = FileNameOf(earlier);
-            // A name entry without an extension also matches "name.<extension>" ("codex" matches
-            // codex.exe), so a wildcard file-name part that some such name satisfies counts. A
-            // literal extension other than ".exe" ("*.dll", "setup.msi") names no program.
-            var extension = last.LastIndexOf('.');
-            var literalOtherExtension = extension > 0 &&
-                !ApplicationMatchPattern.HasWildcard(last.Substring(extension)) &&
-                !string.Equals(last.Substring(extension), ".exe", StringComparison.OrdinalIgnoreCase);
-            if (literalOtherExtension)
+            if (wholeFileName || ApplicationMatchPattern.HasWildcard(name))
+                return SegmentsCompatible(last, name);
+            // A literal extension other than ".exe" ("*.dll", "setup.msi") names no program.
+            if (NamesNoProgramByExtension(last, name))
                 return false;
-            if (ApplicationMatchPattern.HasWildcard(last))
-            {
-                if (ApplicationMatchPattern.SegmentMatches(last, name))
-                    return true;
-                return name.IndexOf('.') < 0 && SegmentMatchesStartOf(last, name + ".");
-            }
-            return string.Equals(last, name, StringComparison.OrdinalIgnoreCase) ||
-                   (name.IndexOf('.') < 0 && last.StartsWith(name + ".", StringComparison.OrdinalIgnoreCase));
+            // A dotted name ("codex.cli", "python3.12") also matches "name.<extension>".
+            return ApplicationMatchPattern.HasWildcard(last)
+                ? ApplicationMatchPattern.SegmentMatches(last, name) || SegmentMatchesStartOf(last, name + ".")
+                : string.Equals(last, name, StringComparison.OrdinalIgnoreCase) ||
+                  last.StartsWith(name + ".", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// False when the first segments of two path entries cannot be on one path: a share
+        /// ("\\server\share\") against a drive ("?:\**\codex.exe", "D:\Tools\"), or two different
+        /// drive letters. An entry that starts with neither is not restricted.
+        /// </summary>
+        private static bool RootsMayShareAPath(string left, string right)
+        {
+            var leftRoot = RootOf(left);
+            var rightRoot = RootOf(right);
+            if (leftRoot == null || rightRoot == null)
+                return true;
+            var leftIsShare = leftRoot == @"\\";
+            var rightIsShare = rightRoot == @"\\";
+            if (leftIsShare || rightIsShare)
+                return leftIsShare && rightIsShare;
+            return SegmentsCompatible(leftRoot, rightRoot);
+        }
+
+        /// <summary>
+        /// The share marker ("\\") or the drive segment ("C:", "?:") an entry starts with, or null
+        /// when it starts with neither (a folder name, a "**" segment, a relative path).
+        /// </summary>
+        private static string RootOf(string entry)
+        {
+            entry = ApplicationMatchPattern.WithoutLongPathPrefix(entry);
+            if (entry.StartsWith(@"\\", StringComparison.Ordinal))
+                return @"\\";
+            var first = ApplicationMatchPattern.SplitSegments(entry).FirstOrDefault();
+            return first != null && first.Length >= 2 && first[first.Length - 1] == ':' ? first : null;
         }
 
         /// <summary>
@@ -1349,8 +1533,29 @@ namespace ProxiFyre.Configuration
                 return ApplicationMatchPattern.IsAnyFolderSegment(FileNameOf(entry));
             // A plain path whose last segment does not end in ".exe" is taken as a folder, even when
             // that folder's name has dots ("C:\Users\me\.cargo", "C:\Tools\node-v20.10.0-win-x64"):
-            // the engine finds it as a substring of the path, so it reaches the files below it.
-            return !FileNameOf(entry).EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+            // the engine finds it as a substring of the path, so it reaches the files below it. A
+            // file with another known extension ("codex.cmd", "setup.msi") is a file.
+            var last = FileNameOf(entry);
+            return !last.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && !HasFileExtension(last);
+        }
+
+        private static readonly HashSet<string> NonExecutableFileExtensions = new HashSet<string>(
+            new[]
+            {
+                ".cmd", ".bat", ".ps1", ".psm1", ".msi", ".msp", ".msix", ".appx", ".dll", ".sys", ".ocx",
+                ".cpl", ".msc", ".lnk", ".scr", ".vbs", ".wsf", ".jar", ".url",
+            },
+            StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Whether a file-name segment ends in the extension of a file that is not a folder and
+        /// not an ".exe" program: scripts, installers, libraries and shortcuts. A leading dot alone
+        /// (".cargo") and a version-like tail ("node-v20.10.0-win-x64") are folder names.
+        /// </summary>
+        private static bool HasFileExtension(string segment)
+        {
+            var dot = segment.LastIndexOf('.');
+            return dot > 0 && NonExecutableFileExtensions.Contains(segment.Substring(dot));
         }
 
         /// <summary>

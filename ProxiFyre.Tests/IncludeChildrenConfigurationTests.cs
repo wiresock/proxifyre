@@ -364,15 +364,38 @@ namespace ProxiFyre.Tests
             StringAssert.Contains(folder, issue.Message);
         }
 
-        [TestCase(@"C:\Tools\**", @"C:\Tools\codex.exe")]
         [TestCase(@"C:\Tools\chrome.exe", @"**\codex.exe")]
-        public void PathEntriesThatDoNotCoverThePatternAreNotWarned(string folder, string pattern)
+        [TestCase(@"C:\Tools\chrome.exe", @"\Codex\codex.exe")]
+        public void AnEarlierEntryForAnotherProgramDoesNotShadowALaterPathEntry(string earlier, string later)
         {
-            Assert.That(IssuesWithCode(FolderThenIncludeChildren(folder, pattern),
-                "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty);
+            var configuration = FolderThenIncludeChildren(earlier, later);
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty);
+            Assert.That(IssuesWithCode(configuration, "APP_MATCH_SHADOWED"), Is.Empty);
+        }
+
+        [Test]
+        public void AFolderThatCoversALaterFullPathIsReportedAsShadowedNotAsMaybe()
+        {
+            var configuration = FolderThenIncludeChildren(@"C:\Tools\**", @"C:\Tools\codex.exe");
+            Assert.That(IssuesWithCode(configuration, "APP_MATCH_SHADOWED"), Has.Exactly(1).Items,
+                "the path is inside the folder, so the earlier rule certainly routes it");
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty,
+                "reported once, as the certain overlap");
         }
 
         [TestCase(@"C:\Tools\firefox\setup.msi")]
+        [TestCase(@"C:\Users\me\AppData\Roaming\npm\codex.cmd")]
+        [TestCase(@"C:\Tools\run.bat")]
+        [TestCase(@"C:\Tools\run.PS1")]
+        [TestCase(@"C:\Tools\lib.dll")]
+        [TestCase(@"C:\Users\me\Desktop\Codex.lnk")]
+        public void AFileWithAnotherExtensionIsNotAFolderAndIsNotWarned(string file)
+        {
+            var configuration = FolderThenIncludeChildren(file, "codex");
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty);
+            Assert.That(IssuesWithCode(configuration, "APP_MATCH_SHADOWED"), Is.Empty);
+        }
+
         [TestCase(@"C:\Users\me\.cargo")]
         [TestCase(@"C:\Tools\node-v20.10.0-win-x64")]
         [TestCase(@"C:\Tools\v1.2")]
@@ -380,6 +403,96 @@ namespace ProxiFyre.Tests
         {
             Assert.That(IssuesWithCode(FolderThenIncludeChildren(folder, "codex"),
                 "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Not.Empty);
+        }
+
+        [TestCase(@"C:\Program Files\", @"\Codex\codex.exe")]
+        [TestCase(@"C:\Program Files\", @"\codex.exe")]
+        [TestCase(@"C:\Program Files\", @"Codex\CODEX.EXE")]
+        [TestCase(@"C:\Program Files\", @"\Codex\codex")]
+        [TestCase(@"C:\Tools\*.exe", @"\Codex\codex.exe")]
+        [TestCase(@"D:\Tools\", @"?:\**\codex.exe")]
+        public void ALaterPathThatIsNotTiedToADriveIsComparedByItsFileName(string earlier, string later)
+        {
+            var configuration = FolderThenIncludeChildren(earlier, later);
+            var issue = IssuesWithCode(configuration, "INCLUDE_CHILDREN_MAY_BE_SHADOWED").Single();
+            Assert.That(issue.Path, Is.EqualTo("proxies[1].appNames[0]"));
+            Assert.That(IssuesWithCode(configuration, "APP_MATCH_SHADOWED"), Is.Empty);
+        }
+
+        [TestCase(@"C:\", @"\Codex\codex.exe")]
+        [TestCase(@"\", @"\Codex\codex.exe")]
+        [TestCase(@":\", @"Codex\codex.exe")]
+        [TestCase(@"C:\Program Files\**", @"\Codex\codex.exe")]
+        public void AnEarlierEntryThatReachesEveryPathOfADriveShadowsALaterPathThatIsNotTiedToADrive(string earlier, string later)
+        {
+            var configuration = FolderThenIncludeChildren(earlier, later);
+            Assert.That(IssuesWithCode(configuration, "APP_MATCH_SHADOWED"), Has.Exactly(1).Items,
+                "reported as for a name: a drive-wide entry is in every path on the drive");
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty);
+        }
+
+        [TestCase(@"C:\Program Files\", @"D:\Apps\codex.exe")]
+        [TestCase(@"C:\Program Files\", @"\\server\share\codex.exe")]
+        [TestCase(@"C:\Tools\chrome.exe", @"\Codex\codex.exe")]
+        [TestCase(@"C:\Tools\", @"\Codex\")]
+        [TestCase(@"\\server\share\", @"?:\**\codex.exe")]
+        [TestCase(@"D:\Tools\", @"C:\Tools\codex.exe")]
+        public void APathThatCannotBeInsideTheEarlierEntryIsNotWarned(string earlier, string later)
+        {
+            var configuration = FolderThenIncludeChildren(earlier, later);
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty);
+            Assert.That(IssuesWithCode(configuration, "APP_MATCH_SHADOWED"), Is.Empty);
+        }
+
+        [TestCase("codex.cli")]
+        [TestCase("python3.12")]
+        [TestCase("CODEX.CLI")]
+        [TestCase(@"**\codex.*")]
+        [TestCase(@"**\codex.e?e")]
+        [TestCase(@"**\python3.12.exe")]
+        public void DottedNamesAndWildcardFileNamesAreComparedWithAnEarlierExePattern(string later)
+        {
+            var configuration = FolderThenIncludeChildren(@"C:\Tools\*.exe", later);
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Has.Exactly(1).Items);
+        }
+
+        [TestCase(@"C:\Tools\*.exe", @"**\codex.dll")]
+        [TestCase(@"C:\Tools\*.dll", "codex.cli")]
+        [TestCase(@"C:\Tools\*.dll", @"**\codex.e?e")]
+        [TestCase(@"C:\Tools\*.exe", @"**\codex")]
+        public void ADottedNameOrPatternThatNoEarlierFileNameCanMatchIsNotWarned(string earlier, string later)
+        {
+            Assert.That(IssuesWithCode(FolderThenIncludeChildren(earlier, later),
+                "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty);
+        }
+
+        [Test]
+        public void AFileNamePatternIsNotComparedLikeANameWithAnyExtension()
+        {
+            // "**\codex" matches only a file named exactly "codex"; "**\codex.exe" never is one.
+            var configuration = FolderThenIncludeChildren(@"**\codex.exe", @"**\codex");
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_MAY_BE_SHADOWED"), Is.Empty);
+            Assert.That(IssuesWithCode(configuration, "APP_MATCH_SHADOWED"), Is.Empty);
+
+            // The name entry "codex" does match codex.exe, so that pair is a certain overlap.
+            var named = FolderThenIncludeChildren(@"**\codex.exe", "codex");
+            Assert.That(IssuesWithCode(named, "APP_MATCH_SHADOWED"), Has.Exactly(1).Items);
+        }
+
+        [Test]
+        public void AShadowedRuleWhoseEarlierRuleAlsoIncludesChildrenNamesTheInheritedProxy()
+        {
+            var configuration = FolderThenIncludeChildren("codex", "codex");
+            configuration.Proxies[0].IncludeChildren = true;
+            var both = IssuesWithCode(configuration, "APP_MATCH_SHADOWED").Single();
+            StringAssert.Contains("inherit through rule 1's includeChildren, using its proxy", both.Message);
+            StringAssert.Contains("move this rule before rule 1", both.Message);
+            StringAssert.DoesNotContain("either", both.Message);
+
+            configuration.Proxies[0].IncludeChildren = false;
+            var plain = IssuesWithCode(configuration, "APP_MATCH_SHADOWED").Single();
+            StringAssert.Contains("only the rule that routes a process passes its child processes on", plain.Message);
+            StringAssert.DoesNotContain("using its proxy", plain.Message);
         }
 
         [Test]
@@ -474,7 +587,6 @@ namespace ProxiFyre.Tests
         [TestCase("CMD.EXE")]
         [TestCase("powershell")]
         [TestCase("shell")]
-        [TestCase("host")]
         [TestCase("exe")]
         public void ExcludingAShellBreaksTheChainAndIsWarned(string exclusion)
         {
@@ -512,7 +624,6 @@ namespace ProxiFyre.Tests
         [TestCase(@"D:\Windows\System32\", "cmd")]
         [TestCase(@"C:\Windows\**", "cmd")]
         [TestCase(@"C:\Windows\System32\WindowsPowerShell\", "powershell")]
-        [TestCase(@"C:\Windows\System32\conhost.exe", "conhost")]
         [TestCase(@"C:\Program Files\PowerShell\", "pwsh")]
         [TestCase(@"C:\Program Files\PowerShell\*\pwsh.exe", "pwsh")]
         [TestCase(@"\Git\usr\bin\", "bash")]
@@ -584,6 +695,105 @@ namespace ProxiFyre.Tests
 
             configuration.Proxies[0].AppNames = new List<string> { "codex" };
             Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN").Count(), Is.EqualTo(1));
+        }
+
+        private static ProxiFyreConfiguration RuleWithExclusion(string application, params string[] exclusions)
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { application };
+            configuration.Proxies[0].IncludeChildren = true;
+            configuration.Excludes = new List<string>(exclusions);
+            return configuration;
+        }
+
+        [TestCase("codex", "codex")]
+        [TestCase("codex", "CODEX.EXE")]
+        [TestCase("codex", "code")]
+        [TestCase("codex", "odex.ex")]
+        [TestCase("codex.exe", "codex")]
+        [TestCase("codex", @"\codex.exe")]
+        [TestCase("codex", @"**\codex.exe")]
+        [TestCase("codex", @"**\*.exe")]
+        [TestCase("codex", @"\")]
+        [TestCase(@"**\codex.exe", "codex")]
+        [TestCase(@"C:\Tools\codex.exe", "codex")]
+        [TestCase(@"C:\Tools\codex.exe", @"C:\Tools\")]
+        [TestCase(@"C:\Tools\codex.exe", @"C:\**")]
+        [TestCase(@"C:\Tools\codex.exe", @"Tools\codex")]
+        [TestCase(@"\Codex\codex.exe", "codex.exe")]
+        public void ExcludingTheApplicationOfAnIncludeChildrenRuleIsWarned(string application, string exclusion)
+        {
+            var configuration = RuleWithExclusion(application, "unrelated", exclusion);
+            var issue = IssuesWithCode(configuration, "INCLUDE_CHILDREN_APP_EXCLUDED").Single();
+            Assert.That(issue.Severity, Is.EqualTo(ValidationSeverity.Warning));
+            Assert.That(issue.Path, Is.EqualTo("proxies[0].appNames[0]"));
+            Assert.That(issue.ProxyRuleIndex, Is.EqualTo(0));
+            StringAssert.Contains("excludes[1]", issue.Message);
+            StringAssert.Contains("no effect", issue.Message);
+            Assert.That(_validator.Validate(configuration).IsValid, Is.True, "a warning, not an error");
+        }
+
+        [TestCase("codex", "chrome")]
+        [TestCase("codex", "codexx")]
+        [TestCase("codex", @"C:\Tools\")]
+        [TestCase("codex", @"C:\**")]
+        [TestCase("codex", @"D:\Tools\codex.exe")]
+        [TestCase("codex", @"**\chrome.exe")]
+        [TestCase("codex", @"**\codex.dll")]
+        [TestCase("codex", "cod*")]
+        [TestCase(@"C:\Tools\codex.exe", @"D:\Tools\")]
+        [TestCase(@"C:\Tools\", "codex")]
+        [TestCase(@"C:\Tools\**", "codex")]
+        public void AnExclusionThatDoesNotCertainlyMatchTheApplicationIsNotWarned(string application, string exclusion)
+        {
+            Assert.That(IssuesWithCode(RuleWithExclusion(application, exclusion), "INCLUDE_CHILDREN_APP_EXCLUDED"),
+                Is.Empty);
+        }
+
+        [Test]
+        public void TheExcludedApplicationWarningNeedsAnActiveIncludeChildrenRule()
+        {
+            Assert.That(IssuesWithCode(RuleWithExclusion("codex", "codex"), "INCLUDE_CHILDREN_APP_EXCLUDED"),
+                Has.Exactly(1).Items);
+
+            var flagOff = RuleWithExclusion("codex", "codex");
+            flagOff.Proxies[0].IncludeChildren = false;
+            Assert.That(IssuesWithCode(flagOff, "INCLUDE_CHILDREN_APP_EXCLUDED"), Is.Empty, "no includeChildren");
+
+            var disabled = RuleWithExclusion("codex", "codex");
+            disabled.Proxies[0].Enabled = false;
+            Assert.That(IssuesWithCode(disabled, "INCLUDE_CHILDREN_APP_EXCLUDED"), Is.Empty, "rule disabled");
+
+            var catchAllOnly = RuleWithExclusion("", "codex");
+            Assert.That(IssuesWithCode(catchAllOnly, "INCLUDE_CHILDREN_APP_EXCLUDED"), Is.Empty, "catch-all only");
+
+            var none = RuleWithExclusion("codex");
+            Assert.That(IssuesWithCode(none, "INCLUDE_CHILDREN_APP_EXCLUDED"), Is.Empty, "no exclusions");
+        }
+
+        [Test]
+        public void EachExcludedEntryOfARuleIsReportedAtItsOwnPosition()
+        {
+            var configuration = RuleWithExclusion("tool", "other");
+            configuration.Proxies[0].AppNames = new List<string> { "", "chrome", "codex", "git" };
+            configuration.Excludes = new List<string> { "other", "codex", "it" };
+            var issues = IssuesWithCode(configuration, "INCLUDE_CHILDREN_APP_EXCLUDED").ToList();
+            Assert.That(issues.Select(issue => issue.Path),
+                Is.EqualTo(new[] { "proxies[0].appNames[2]", "proxies[0].appNames[3]" }));
+            StringAssert.Contains("excludes[1]", issues[0].Message);
+            StringAssert.Contains("excludes[2]", issues[1].Message);
+        }
+
+        [Test]
+        public void ExcludingConhostDoesNotBreakAChain()
+        {
+            var configuration = RuleWithExclusion("codex", "conhost", @"C:\Windows\System32\conhost.exe", "host");
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN"), Is.Empty,
+                "conhost runs beside the shell, not between the application and its children");
+
+            configuration.Excludes = new List<string> { "openconsole" };
+            Assert.That(IssuesWithCode(configuration, "INCLUDE_CHILDREN_EXCLUSION_BREAKS_CHAIN"), Has.Exactly(1).Items,
+                "OpenConsole stays until a real Windows Terminal shows it is not above the shell");
         }
 }
 }

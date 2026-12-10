@@ -201,15 +201,24 @@ namespace ProxiFyre.Tests
                 var cell = grid.Rows[0].Cells["applicationsColumn"];
                 Assert.That(cell.Value, Is.EqualTo("codex (+ child processes)"));
 
-                // The grid's Enabled check box changes the rule and refreshes the row states only.
-                configuration.Proxies[0].Enabled = false;
-                refreshStates.Invoke(form, null);
+                // Setting the Enabled check box cell raises CellValueChanged, which runs the form's
+                // real RoutingGrid_CellValueChanged handler: it changes the rule and refreshes the
+                // row states in place (not the whole grid).
+                grid.Rows[0].Cells[0].Value = false;
+                Assert.That(configuration.Proxies[0].Enabled, Is.False, "the handler changed the rule");
                 Assert.That(cell.Value, Is.EqualTo("codex"), "disabled: the flag has no effect");
                 Assert.That(grid.Rows[0].Cells[0].Value, Is.EqualTo(false));
+                Assert.That(grid.Rows[0].Cells["applicationsColumn"], Is.SameAs(cell),
+                    "the row and its cell were not rebuilt");
 
-                configuration.Proxies[0].Enabled = true;
-                refreshStates.Invoke(form, null);
+                grid.Rows[0].Cells[0].Value = true;
+                Assert.That(configuration.Proxies[0].Enabled, Is.True);
                 Assert.That(cell.Value, Is.EqualTo("codex (+ child processes)"), "enabled again");
+
+                // The refresh the handler calls also repairs a rule changed from outside the grid.
+                configuration.Proxies[0].Enabled = false;
+                refreshStates.Invoke(form, null);
+                Assert.That(cell.Value, Is.EqualTo("codex"));
             }
         }
 
