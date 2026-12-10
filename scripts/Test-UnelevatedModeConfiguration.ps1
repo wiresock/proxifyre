@@ -116,8 +116,22 @@ foreach ($assertion in @(
     Assert-ContainsOrdinal $routingPolicySource $assertion 'The native routing-policy truth table'
 }
 
-# Application matching lives in match_owner_to_app (process_routing_policy.h). Within that
-# function, the unresolved-owner guard must return before the empty catch-all pattern matches.
+# Application matching lives in match_owner_to_app (process_routing_policy.h), which first asks
+# owner_eligible_for_match (the same check the child-process inheritance decision uses). The
+# unresolved-owner guard must return inside that check, and the check must run before the
+# empty catch-all pattern matches.
+$eligibleFunctionMatch = [regex]::Match($routingPolicySource,
+    '\[\[nodiscard\]\]\s+inline\s+bool\s+owner_eligible_for_match\(.*?^    \}',
+    [Text.RegularExpressions.RegexOptions]::Singleline -bor
+        [Text.RegularExpressions.RegexOptions]::Multiline)
+if (-not $eligibleFunctionMatch.Success) {
+    throw 'The native owner eligibility function owner_eligible_for_match was not found.'
+}
+if (-not [regex]::IsMatch($eligibleFunctionMatch.Value,
+        'if\s*\(\s*should_bypass_unresolved_process\(\s*rules\.bypass_unresolved_processes,\s*' +
+        'process\.resolved\s*\)\s*\)\s*return\s+false;')) {
+    throw 'The unresolved-owner fail-direct guard must be part of owner_eligible_for_match.'
+}
 $matchFunctionMatch = [regex]::Match($routingPolicySource,
     '\[\[nodiscard\]\]\s+inline\s+bool\s+match_owner_to_app\(.*?^    \}',
     [Text.RegularExpressions.RegexOptions]::Singleline -bor
@@ -127,8 +141,7 @@ if (-not $matchFunctionMatch.Success) {
 }
 $matchFunction = $matchFunctionMatch.Value
 $guardMatch = [regex]::Match($matchFunction,
-    'if\s*\(\s*should_bypass_unresolved_process\(\s*rules\.bypass_unresolved_processes,\s*' +
-    'process\.resolved\s*\)\s*\)\s*return\s+false;')
+    'if\s*\(\s*!owner_eligible_for_match\(\s*process,\s*rules\s*\)\s*\)\s*return\s+false;')
 $catchAllOffset = $matchFunction.IndexOf('if (app.empty())', [StringComparison]::Ordinal)
 if (-not $guardMatch.Success -or $catchAllOffset -lt 0 -or $guardMatch.Index -ge $catchAllOffset) {
     throw 'The unresolved-owner fail-direct guard must run before catch-all application matching.'
@@ -152,7 +165,10 @@ if (-not [regex]::IsMatch($routerSource,
     throw 'The router must propagate its limited-mode flag into the application matching rules.'
 }
 Assert-ContainsOrdinal $routerSource `
-    'select_proxy_port(match_rules(), *process,' `
+    'const auto rules = match_rules();' `
+    'The router rules snapshot'
+Assert-ContainsOrdinal $routerSource `
+    'select_proxy_port(rules, *process, target_of' `
     'The router proxy selection'
 if ($routerSource.Contains('if (app.empty())', [StringComparison]::Ordinal)) {
     throw 'The router must not keep catch-all application matching outside match_owner_to_app.'

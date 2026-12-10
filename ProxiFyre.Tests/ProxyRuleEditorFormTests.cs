@@ -1,5 +1,10 @@
 using NUnit.Framework;
+using ProxiFyre.Configuration;
 using ProxiFyreUI.Forms;
+using ProxiFyreUI.Infrastructure;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -15,7 +20,51 @@ namespace ProxiFyre.Tests
             Assert.That(ProxyRuleEditorForm.CatchAllOrderingWarning(true, true, false, false), Is.Null);
             Assert.That(ProxyRuleEditorForm.CatchAllOrderingWarning(true, true, true, false), Is.Null);
             Assert.That(ProxyRuleEditorForm.CatchAllOrderingWarning(true, true, true, true),
-                Does.Contain("shadow all later enabled rules"));
+                Does.Contain("shadows every rule after it"));
+        }
+
+        [Test]
+        public void TheEditorSaysWhatTheValidatorSaysAboutACatchAllThatIsNotLast()
+        {
+            foreach (var inheritance in new[] { false, true })
+            {
+                Assert.That(ProxyRuleEditorForm.CatchAllOrderingWarning(true, true, true, true, inheritance),
+                    Is.EqualTo("Warning: " + ConfigurationValidator.CatchAllNotLastMessage(inheritance)));
+            }
+
+            // With includeChildren in use the catch-all is applied after every other rule.
+            var withInheritance = ProxyRuleEditorForm.CatchAllOrderingWarning(true, true, true, true, true);
+            Assert.That(withInheritance, Does.Contain("applied after every other rule"));
+            Assert.That(withInheritance, Does.Not.Contain("will shadow all later enabled rules"));
+
+            // The same message the validator reports for the configuration.
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Proxies[0].IncludeChildren = true;
+            var catchAll = TestModels.ValidRule();
+            catchAll.AppNames = new List<string> { string.Empty };
+            configuration.Proxies.Insert(0, catchAll);
+            var issue = new ConfigurationValidator().Validate(configuration).Issues
+                .First(i => i.Code == "CATCH_ALL_NOT_LAST");
+            Assert.That(withInheritance, Is.EqualTo("Warning: " + issue.Message));
+        }
+
+        [Test]
+        public void ADuplicatedRuleDoesNotKeepFlagsIgnoredWhenTheOriginalWasLoaded()
+        {
+            var rule = TestModels.ValidRule();
+            rule.Id = "keep";
+            rule.IgnoredEnabledFlag = "[true]";
+            rule.IgnoredIncludeChildrenFlag = "\"yes\"";
+            rule.IncludeChildren = true;
+
+            var copy = MainForm.CreateRuleCopy(rule);
+
+            Assert.That(copy.Id, Is.Null);
+            Assert.That(copy.IgnoredEnabledFlag, Is.Null);
+            Assert.That(copy.IgnoredIncludeChildrenFlag, Is.Null);
+            Assert.That(copy.IncludeChildren, Is.True, "the effective value is copied");
+            Assert.That(rule.IgnoredIncludeChildrenFlag, Is.EqualTo("\"yes\""), "the original is untouched");
         }
 
         [Test]
@@ -71,6 +120,160 @@ namespace ProxiFyre.Tests
                 enabled.Checked = true;
                 Assert.That(label.Text, Does.Not.Contain(rule.IgnoredEnabledFlag));
             }
+        }
+
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void IncludeChildrenCheckBoxLoadsAndSavesTheFlag()
+        {
+            var rule = TestModels.ValidRule();
+            rule.IncludeChildren = true;
+            using (var editor = new ProxyRuleEditorForm(rule, 0, null, false))
+            {
+                var includeChildren = Find<CheckBox>(editor, "includeChildrenCheckBox");
+                Assert.That(includeChildren.Checked, Is.True);
+                Assert.That(editor.BuildCandidate().IncludeChildren, Is.True);
+                includeChildren.Checked = false;
+                Assert.That(editor.BuildCandidate().IncludeChildren, Is.False);
+            }
+        }
+
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void IgnoredIncludeChildrenFlagIsReportedUntilTheUserSetsIt()
+        {
+            var rule = TestModels.ValidRule();
+            rule.IgnoredIncludeChildrenFlag = @"""includeChildren"":""on""";
+            using (var editor = new ProxyRuleEditorForm(rule, 0, null, false))
+            {
+                var label = Find<Label>(editor, "validationLabel");
+                Assert.That(label.Text, Does.Contain(rule.IgnoredIncludeChildrenFlag));
+
+                Find<CheckBox>(editor, "includeChildrenCheckBox").Checked = true;
+                Assert.That(label.Text, Does.Not.Contain(rule.IgnoredIncludeChildrenFlag));
+            }
+        }
+
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void NamedEntriesBesideTheCatchAllAreRedundantOnlyWhileNoRuleUsesIncludeChildren()
+        {
+            // Rule 2 of: rule 1 "codex" with includeChildren, rule 2 ["", "node"]. The "node" entry
+            // sends codex's node child to rule 2, so it is not redundant.
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "", "node" };
+            rule.IncludeChildren = false;
+
+            using (var alone = new ProxyRuleEditorForm(rule, 1, null, false, false))
+            using (var besideInheritance = new ProxyRuleEditorForm(rule, 1, null, false, true))
+            {
+                Assert.That(Find<Label>(alone, "validationLabel").Text, Does.Contain("redundant"));
+                Assert.That(Find<Label>(besideInheritance, "validationLabel").Text, Does.Not.Contain("redundant"));
+
+                // includeChildren on the edited rule itself also makes the entries count.
+                Find<CheckBox>(alone, "includeChildrenCheckBox").Checked = true;
+                Assert.That(Find<Label>(alone, "validationLabel").Text, Does.Not.Contain("redundant"));
+            }
+        }
+
+        [Test]
+        [Apartment(System.Threading.ApartmentState.STA)]
+        public void TogglingARuleInTheGridUpdatesTheChildProcessesMarker()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Proxies[0].IncludeChildren = true;
+            var workspace = new ProxiFyreUI.Infrastructure.ConfigurationWorkspace();
+            typeof(ProxiFyreUI.Infrastructure.ConfigurationWorkspace)
+                .GetProperty("Configuration", BindingFlags.Public | BindingFlags.Instance)
+                .SetValue(workspace, configuration);
+
+            using (var form = new MainForm(new UiSettingsStore(), new EngineLocator(),
+                new ProxiFyreServiceController(), workspace, new LogTailer(), new DiagnosticsBuilder()))
+            {
+                var grid = (DataGridView)typeof(MainForm)
+                    .GetField("routingGrid", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
+                var refreshGrid = typeof(MainForm).GetMethod("RefreshRoutingGrid",
+                    BindingFlags.NonPublic | BindingFlags.Instance, null, new[] { typeof(int) }, null);
+                var refreshStates = typeof(MainForm).GetMethod("RefreshRoutingRowStates",
+                    BindingFlags.NonPublic | BindingFlags.Instance);
+                refreshGrid.Invoke(form, new object[] { -1 });
+                var cell = grid.Rows[0].Cells["applicationsColumn"];
+                Assert.That(cell.Value, Is.EqualTo("codex (+ child processes)"));
+
+                // Setting the Enabled check box cell raises CellValueChanged, which runs the form's
+                // real RoutingGrid_CellValueChanged handler: it changes the rule and refreshes the
+                // row states in place (not the whole grid).
+                grid.Rows[0].Cells[0].Value = false;
+                Assert.That(configuration.Proxies[0].Enabled, Is.False, "the handler changed the rule");
+                Assert.That(cell.Value, Is.EqualTo("codex"), "disabled: the flag has no effect");
+                Assert.That(grid.Rows[0].Cells[0].Value, Is.EqualTo(false));
+                Assert.That(grid.Rows[0].Cells["applicationsColumn"], Is.SameAs(cell),
+                    "the row and its cell were not rebuilt");
+
+                grid.Rows[0].Cells[0].Value = true;
+                Assert.That(configuration.Proxies[0].Enabled, Is.True);
+                Assert.That(cell.Value, Is.EqualTo("codex (+ child processes)"), "enabled again");
+
+                // The refresh the handler calls also repairs a rule changed from outside the grid.
+                configuration.Proxies[0].Enabled = false;
+                refreshStates.Invoke(form, null);
+                Assert.That(cell.Value, Is.EqualTo("codex"));
+            }
+        }
+
+        [Test]
+        public void TheGridMarksOnlyRulesOnWhichIncludeChildrenHasAnEffect()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "codex" };
+            Assert.That(MainForm.FormatIncludeChildren(rule), Is.Empty, "flag off");
+
+            rule.IncludeChildren = true;
+            Assert.That(MainForm.FormatIncludeChildren(rule), Is.EqualTo(" (+ child processes)"));
+
+            rule.AppNames = new List<string> { "" };
+            Assert.That(MainForm.FormatIncludeChildren(rule), Is.Empty, "catch-all only");
+
+            rule.AppNames = new List<string> { "codex" };
+            rule.Enabled = false;
+            Assert.That(MainForm.FormatIncludeChildren(rule), Is.Empty, "disabled");
+            Assert.That(MainForm.FormatIncludeChildren(null), Is.Empty);
+        }
+
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void AddingARuleCountsIncludeChildrenOnTheExistingRules()
+        {
+            // Existing rule 1: "codex" with includeChildren. The new rule ["", "node"] sends codex's
+            // node child to its own proxy, so its "node" entry is not redundant.
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Proxies[0].AppNames = new List<string> { "codex" };
+            configuration.Proxies[0].IncludeChildren = true;
+
+            using (var editor = MainForm.CreateAddRuleEditor(configuration))
+            {
+                Assert.That(editor.Text, Is.EqualTo("Add proxy rule"));
+                SetCatchAllWithNode(editor);
+                Assert.That(Find<Label>(editor, "validationLabel").Text, Does.Not.Contain("redundant"));
+            }
+
+            configuration.Proxies[0].IncludeChildren = false;
+            using (var editor = MainForm.CreateAddRuleEditor(configuration))
+            {
+                SetCatchAllWithNode(editor);
+                Assert.That(Find<Label>(editor, "validationLabel").Text, Does.Contain("redundant"));
+            }
+        }
+
+        /// Makes the edited rule ["", "node"]; adding the entry the way the buttons do revalidates.
+        private static void SetCatchAllWithNode(ProxyRuleEditorForm editor)
+        {
+            Find<CheckBox>(editor, "catchAllCheckBox").Checked = true;
+            var addApplications = typeof(ProxyRuleEditorForm).GetMethod("AddApplications",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(addApplications, Is.Not.Null);
+            addApplications.Invoke(editor, new object[] { new[] { "node" } });
         }
 
         private static T Find<T>(Form form, string name) where T : Control

@@ -199,7 +199,7 @@ namespace ProxiFyreUI.Forms
                 var rowIndex = routingGrid.Rows.Add(
                     rule != null && rule.Enabled,
                     index + 1,
-                    FormatApplications(rule?.AppNames),
+                    string.Empty, // the Applications cell, set by ApplyRoutingRowState
                     rule?.Socks5ProxyEndpoint ?? string.Empty,
                     FormatAuthentication(rule),
                     FormatTransport(rule?.Socks5Transport),
@@ -260,6 +260,10 @@ namespace ProxiFyreUI.Forms
             }
             var warnings = messages.Distinct().ToArray();
             row.Cells[warningsColumn.Index].Value = string.Join("; ", warnings);
+            // "(+ child processes)" depends on the enabled state, which the check box in the grid
+            // changes without rebuilding the grid.
+            row.Cells[applicationsColumn.Index].Value =
+                FormatApplications(rule?.AppNames) + FormatIncludeChildren(rule);
             row.DefaultCellStyle.ForeColor = rule != null && !rule.Enabled ? SystemColors.GrayText : Color.Empty;
             row.DefaultCellStyle.BackColor = warnings.Length > 0 ? Color.FromArgb(255, 249, 222) : Color.Empty;
         }
@@ -653,10 +657,8 @@ namespace ProxiFyreUI.Forms
             if (ConfigurationMutationBlocked || !EnsureWorkspaceAvailable())
                 return;
             var configuration = _workspace.Configuration;
-            var count = configuration.Proxies.Count;
-            using (var editor = new ProxyRuleEditorForm(null, count, null, false))
+            using (var editor = CreateAddRuleEditor(configuration))
             {
-                editor.Text = "Add proxy rule";
                 if (ShowConfigurationDialog(editor) != DialogResult.OK)
                     return;
                 if (!CanCommitDialogMutation(configuration))
@@ -665,6 +667,19 @@ namespace ProxiFyreUI.Forms
                 MarkConfigurationChanged();
                 RefreshRoutingGrid(configuration.Proxies.Count - 1);
             }
+        }
+
+        /// <summary>
+        /// The editor for a new rule. It follows every existing rule, so it has no later rules; the
+        /// existing rules decide whether inheritance is in use (the redundant-entries and catch-all
+        /// ordering warnings), as on the Edit path.
+        /// </summary>
+        internal static ProxyRuleEditorForm CreateAddRuleEditor(ProxiFyreConfiguration configuration)
+        {
+            var editor = new ProxyRuleEditorForm(null, configuration.Proxies.Count, null, false,
+                ConfigurationValidator.UsesInheritance(configuration.Proxies));
+            editor.Text = "Add proxy rule";
+            return editor;
         }
 
         private void EditRuleButton_Click(object sender, EventArgs e)
@@ -678,8 +693,10 @@ namespace ProxiFyreUI.Forms
             // The editor does not change the rule's id, so whether DNS uses the rule is fixed
             // while it is open.
             var isDnsProxy = DnsProxyRuleIndex(configuration) == index;
+            var otherRulesUseInheritance = ConfigurationValidator.UsesInheritance(
+                configuration.Proxies.Where((rule, position) => position != index));
             using (var editor = new ProxyRuleEditorForm(configuration.Proxies[index], index,
-                configuration.Proxies.Skip(index + 1), isDnsProxy))
+                configuration.Proxies.Skip(index + 1), isDnsProxy, otherRulesUseInheritance))
             {
                 editor.Text = "Edit proxy rule";
                 if (ShowConfigurationDialog(editor) != DialogResult.OK)
@@ -703,15 +720,24 @@ namespace ProxiFyreUI.Forms
             var index = SelectedRuleIndex;
             if (index < 0 || _workspace.Configuration?.Proxies == null)
                 return;
-            var clone = new ConfigurationSerializer().CloneRule(
-                _workspace.Configuration.Proxies[index]);
-            // Proxy ids are unique; the copy is a different proxy rule that DNS does not reference.
-            clone.Id = null;
-            // The copy was not read from the file, so an enabled flag ignored there is not its own.
-            clone.IgnoredEnabledFlag = null;
+            var clone = CreateRuleCopy(_workspace.Configuration.Proxies[index]);
             _workspace.Configuration.Proxies.Insert(index + 1, clone);
             MarkConfigurationChanged();
             RefreshRoutingGrid(index + 1);
+        }
+
+        /// <summary>
+        /// A copy of a rule for "Duplicate": a different proxy rule that DNS does not reference, and
+        /// not read from the file, so flags ignored when the original was loaded are not its own.
+        /// </summary>
+        internal static ProxyRule CreateRuleCopy(ProxyRule rule)
+        {
+            var clone = new ConfigurationSerializer().CloneRule(rule);
+            // Proxy ids are unique.
+            clone.Id = null;
+            clone.IgnoredEnabledFlag = null;
+            clone.IgnoredIncludeChildrenFlag = null;
+            return clone;
         }
 
         private void RemoveRuleButton_Click(object sender, EventArgs e)
@@ -2441,6 +2467,16 @@ namespace ProxiFyreUI.Forms
                 ? "All unmatched applications"
                 : string.IsNullOrWhiteSpace(value) ? "<invalid blank entry>" : value);
             return string.Join(", ", display);
+        }
+
+        /// <summary>
+        /// The Applications column's suffix for a rule on which includeChildren has an effect: an
+        /// enabled rule with a named entry (not a disabled or catch-all-only rule, where the
+        /// validator reports the flag as without effect).
+        /// </summary>
+        internal static string FormatIncludeChildren(ProxyRule rule)
+        {
+            return ConfigurationValidator.RuleUsesInheritance(rule) ? " (+ child processes)" : string.Empty;
         }
 
         private static string FormatAuthentication(ProxyRule rule)

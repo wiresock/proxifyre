@@ -147,6 +147,9 @@
     <ClInclude Include="..\netlib\src\proxy\app_match_pattern.h">
       <Filter>Header Files\netlib\proxy</Filter>
     </ClInclude>
+    <ClInclude Include="..\netlib\src\proxy\inherited_routing_policy.h">
+      <Filter>Header Files\netlib\proxy</Filter>
+    </ClInclude>
     <ClInclude Include="..\netlib\src\proxy\dns_routing_policy.h">
       <Filter>Header Files\netlib\proxy</Filter>
     </ClInclude>
@@ -171,6 +174,12 @@
     <ClInclude Include="..\netlib\src\iphelper\process_lookup.h">
       <Filter>Header Files\netlib\iphelper</Filter>
     </ClInclude>
+    <ClInclude Include="..\netlib\src\iphelper\process_tree.h">
+      <Filter>Header Files\netlib\iphelper</Filter>
+    </ClInclude>
+    <ClInclude Include="..\netlib\src\iphelper\process_tree_tracker.h">
+      <Filter>Header Files\netlib\iphelper</Filter>
+    </ClInclude>
     <ClInclude Include="..\netlib\src\ndisapi\static_filters.h">
       <Filter>Header Files\netlib\ndisapi</Filter>
     </ClInclude>
@@ -193,6 +202,9 @@
       <Filter>Header Files\netlib\iphelper</Filter>
     </ClInclude>
     <ClInclude Include="..\netlib\src\iphelper\owner_memo.h">
+      <Filter>Header Files\netlib\iphelper</Filter>
+    </ClInclude>
+    <ClInclude Include="..\netlib\src\iphelper\owner_row_carry.h">
       <Filter>Header Files\netlib\iphelper</Filter>
     </ClInclude>
     <ClInclude Include="..\netlib\src\iphelper\network_adapter_info.h">

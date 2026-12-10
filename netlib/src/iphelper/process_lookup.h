@@ -2,6 +2,7 @@
 
 #include "owner_module_resolver.h"
 #include "owner_memo.h"
+#include "owner_row_carry.h"
 #include "../tools/invariant_case.h"
 
 namespace iphelper
@@ -172,10 +173,16 @@ namespace iphelper
          * @brief A row's own owner object for an identity: the identity is copied, the routing
          *        state starts fresh.
          */
-        explicit network_process(const owner_identity& identity)
-            : owner_identity(identity)
+        explicit network_process(const owner_identity& identity, const std::int64_t row_created = 0)
+            : owner_identity(identity), created(row_created)
         {
         }
+
+        /// The row's connection (TCP) or endpoint (UDP) creation timestamp from the owner-module
+        /// table (liCreateTimestamp). Together with the owner's PID and the row's key it identifies
+        /// the same connection in the next capture, so its routing decision can be carried over
+        /// (see owner_row_carry.h). 0 when unknown.
+        std::int64_t created{ 0 };
 
         std::optional<uint16_t> tcp_proxy_port = std::nullopt; // Optional TCP proxy port if the process is associated with a proxy
         std::optional<uint16_t> udp_proxy_port = std::nullopt; // Optional UDP proxy port if the process is associated with a proxy
@@ -185,6 +192,19 @@ namespace iphelper
         std::atomic<bool> excluded{ false };    ///< Whether the process is excluded from proxying
         std::atomic<bool> bypass_tcp{ false };  ///< Whether TCP connections should bypass proxying (no proxy configured)
         std::atomic<bool> bypass_udp{ false };  ///< Whether UDP connections should bypass proxying (no proxy configured)
+
+        /// The rule selected for this connection while child-process inheritance is active (see
+        /// the inheritance overload of proxy::select_proxy_port()). Low 32 bits: rule_unset,
+        /// rule_none, or the proxy index plus rule_proxy_base; high 32 bits: the configuration
+        /// epoch it was decided under (proxy::selected_rule_epoch_shift). The choice of rule
+        /// depends only on the owner and the configuration, not on the transport or family, so it
+        /// is made once and every later packet reuses it without walking the ancestry again. Each
+        /// table capture publishes a new object for the row; process_lookup copies this value to
+        /// it while the row is the same connection (owner_row_carry.h). Not used without inheritance.
+        std::atomic<std::uint64_t> selected_rule{ rule_unset };
+        static constexpr std::uint64_t rule_unset = 0;
+        static constexpr std::uint64_t rule_none = 1;
+        static constexpr std::uint64_t rule_proxy_base = 2;
     };
 
     /**
@@ -926,6 +946,36 @@ namespace iphelper
             return true;
         }
 
+        /// The creation timestamp of a connection-table row (TCP connection or UDP endpoint).
+        template <class Row>
+        static std::int64_t row_created(const Row& row) noexcept
+        {
+            return static_cast<std::int64_t>(row.liCreateTimestamp.QuadPart);
+        }
+
+        /// Publishes @p fresh in place of @p published. The carry runs only when an inherited
+        /// decision has been stored, under a shared lock; the writer lock only swaps.
+        template <class Table, class Mutex>
+        void publish_table(Table& fresh, Table& published, Mutex& mutex, const char* table)
+        {
+            std::size_t carried = 0;
+            if (any_row_decision_stored())
+            {
+                std::shared_lock lock(mutex);
+                carried = apply_row_decision_carry(fresh, published);
+            }
+            {
+                std::unique_lock lock(mutex);
+                published.swap(fresh);
+            }
+            if (carried != 0)
+            {
+                NETLIB_LOG(log_level::debug,
+                    "Process lookup: carried {} routing decisions from the previous {} table ({} in this run)",
+                    carried, table, row_decisions_carried.load(std::memory_order_relaxed));
+            }
+        }
+
         /// <summary>
         /// Returns true if the 16-byte IPv6 address is the unspecified address (::).
         /// </summary>
@@ -983,7 +1033,7 @@ namespace iphelper
                             net::ip_address_v4{ remote_v4 },
                             ntohs(static_cast<uint16_t>(table->table[i].dwLocalPort)),
                             ntohs(static_cast<uint16_t>(table->table[i].dwRemotePort))),
-                        std::make_shared<network_process>(*identity));
+                        std::make_shared<network_process>(*identity, row_created(table->table[i])));
                 }
             }
         }
@@ -1029,7 +1079,7 @@ namespace iphelper
                         net::ip_endpoint<net::ip_address_v4>(
                             net::ip_address_v4{ mapped ? local_v4 : 0u },
                             ntohs(static_cast<uint16_t>(table->table[i].dwLocalPort))),
-                        std::make_shared<network_process>(*identity));
+                        std::make_shared<network_process>(*identity, row_created(table->table[i])));
                 }
             }
         }
@@ -1085,7 +1135,7 @@ namespace iphelper
                                     T{ table->table[i].dwRemoteAddr },
                                     ntohs(static_cast<uint16_t>(table->table[i].dwLocalPort)),
                                     ntohs(static_cast<uint16_t>(table->table[i].dwRemotePort)))]
-                                    = std::make_shared<network_process>(*identity);
+                                    = std::make_shared<network_process>(*identity, row_created(table->table[i]));
                             }
                         }
 
@@ -1107,19 +1157,19 @@ namespace iphelper
                                     ntohs(static_cast<uint16_t>(table->table[i].dwRemotePort)),
                                     table->table[i].dwLocalScopeId,
                                     table->table[i].dwRemoteScopeId)]
-                                    = std::make_shared<network_process>(*identity);
+                                    = std::make_shared<network_process>(*identity, row_created(table->table[i]));
                             }
                         }
                     }
                 }
 
-                // Publish with a non-throwing swap under the reader lock. tcp_to_app then holds the
-                // replaced table, which is destroyed (with the owners only it still references)
-                // when it leaves this scope, after the lock has been released.
-                {
-                    std::unique_lock lock(tcp_to_app_mutex_);
-                    tcp_to_app_.swap(tcp_to_app);
-                }
+                // Publish with a non-throwing swap under the writer lock. tcp_to_app then holds
+                // the replaced table, which is destroyed after the lock has been released.
+                // Inherited decisions are copied first under a shared lock (packet-path readers
+                // are not blocked) and only when a decision has been stored; otherwise this is
+                // the 2.9.0 O(1) swap. A packet that looks up during the carry can still store
+                // on the object the swap then replaces (documented in docs/configuration.md).
+                publish_table(tcp_to_app, tcp_to_app_, tcp_to_app_mutex_, "TCP");
             }
             catch (...) {
                 return false;
@@ -1177,7 +1227,7 @@ namespace iphelper
                                 udp_to_app[net::ip_endpoint<T>(
                                     T{ table->table[i].dwLocalAddr },
                                     ntohs(static_cast<uint16_t>(table->table[i].dwLocalPort)))]
-                                    = std::make_shared<network_process>(*identity);
+                                    = std::make_shared<network_process>(*identity, row_created(table->table[i]));
                             }
                         }
 
@@ -1196,18 +1246,14 @@ namespace iphelper
                                     T{ table->table[i].ucLocalAddr },
                                     ntohs(static_cast<uint16_t>(table->table[i].dwLocalPort)),
                                     0)]
-                                    = std::make_shared<network_process>(*identity);
+                                    = std::make_shared<network_process>(*identity, row_created(table->table[i]));
                             }
                         }
                     }
                 }
 
-                // Publish and retire as in initialize_tcp_table: the replaced table is destroyed
-                // after the lock has been released.
-                {
-                    std::unique_lock lock(udp_to_app_mutex_);
-                    udp_to_app_.swap(udp_to_app);
-                }
+                // Publish and retire as in initialize_tcp_table.
+                publish_table(udp_to_app, udp_to_app_, udp_to_app_mutex_, "UDP");
             }
             catch (...) {
                 return false;

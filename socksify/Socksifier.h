@@ -352,6 +352,15 @@ namespace Socksifier
         bool ExcludeProcessName(String^ excludedEntry);
 
         /// <summary>
+        /// Sets whether descendants of the processes matched by a proxy's application names are
+        /// routed through that proxy too (the rule's includeChildren). Must be called before Start().
+        /// </summary>
+        /// <param name="proxy">The proxy handle.</param>
+        /// <param name="includeChildren">True to route descendants up to 256 process levels.</param>
+        /// <returns>True if the setting was applied, otherwise false.</returns>
+        bool SetIncludeChildren(IntPtr proxy, bool includeChildren);
+
+        /// <summary>
         /// Configures global DNS routing. Must be called before Start().
         /// </summary>
         /// <param name="mode">Direct or Proxy.</param>
@@ -385,6 +394,7 @@ namespace Socksifier
         /// Thread procedure for processing and dispatching log events.
         /// </summary>
         void log_thread();
+        void deliver_pending_logs();
 
         /// <summary>
         /// Gets the current log limit.
@@ -427,6 +437,23 @@ namespace Socksifier
         /// Indicates whether the logger thread is active.
         /// </summary>
         volatile bool logger_thread_active_ = true;
+
+        /// <summary>
+        /// Set by the destructor (Dispose). The finalizer alone does not set it, so it can tell
+        /// that it runs without an explicit Dispose and raises no log events.
+        /// </summary>
+        volatile bool explicit_dispose_ = false;
+
+        /// <summary>
+        /// Set when the finalizer runs without an explicit Dispose: no log events are raised.
+        /// </summary>
+        volatile bool finalizer_only_ = false;
+
+        /// <summary>
+        /// Serializes reading the native log queue and raising LogEvent between the logging thread
+        /// and the final drain in the finalizer.
+        /// </summary>
+        Object^ log_delivery_lock_ = gcnew Object();
 
         /// <summary>
         /// Specifies interval in milliseconds to trigger log_event_ (if not triggered by log size).

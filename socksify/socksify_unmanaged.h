@@ -130,6 +130,15 @@ public:
     [[nodiscard]] bool exclude_process_name(const std::wstring& process_name) const;
 
     /**
+     * @brief Sets the includeChildren flag of a proxy (see
+     *        socks_local_router::set_proxy_include_children()). Must be called before start().
+     * @param proxy_id The handle of the proxy.
+     * @param include_children True to route descendants of matched processes through it.
+     * @return True if the flag was applied, false otherwise.
+     */
+    [[nodiscard]] bool set_include_children(LONG_PTR proxy_id, bool include_children) const;
+
+    /**
      * @brief Configures global DNS routing. Must be called before start().
      * @param mode Direct or Proxy.
      * @param proxy_id Handle returned by add_socks5_proxy() of the proxy that carries DNS in

@@ -128,6 +128,7 @@ namespace ProxiFyre.Configuration
                 Id = EmptyToNull(rule.Id),
                 Enabled = rule.Enabled,
                 AppNames = appNames,
+                IncludeChildren = rule.IncludeChildren,
                 Socks5ProxyEndpoint = rule.Socks5ProxyEndpoint == null ? null : rule.Socks5ProxyEndpoint.Trim(),
                 Username = rule.Username,
                 Password = rule.Password,
