@@ -360,8 +360,8 @@ namespace proxy
 
         /// Keepalive on the control connection (first probe after 60 s idle, then every 10 s), the
         /// same as the DNS relay's: a connection that disappeared silently (NAT timeout, server
-        /// crash) ends with a reset, which the policy sees. Nothing is ever sent on this socket by
-        /// the relay itself, so without it no reset would arrive. SIO_KEEPALIVE_VALS (<mstcpip.h>)
+        /// crash) ends with a WSAETIMEDOUT error, which the policy treats like a reset. Nothing is
+        /// ever sent on this socket by the relay itself, so without it no error would arrive. SIO_KEEPALIVE_VALS (<mstcpip.h>)
         /// works on every supported Windows version.
         void enable_control_keepalive() const noexcept
         {

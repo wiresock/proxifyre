@@ -136,9 +136,14 @@ TEST(UdpControlChannel, RelayDatagramsAfterTheFinKeepTheAssociation)
 
 TEST(UdpControlChannel, ADatagramReceivedBeforeTheFinDoesNotExtendTheGrace)
 {
+    // The last relay datagram came 10 s before the FIN, so the grace must start at the FIN: the
+    // association is not retired on the scan that sees the FIN, nor 4 s later, and is retired
+    // once the grace has run out. (If the grace were counted from the older datagram, a flow that
+    // was quiet for 5 s or more before the FIN would be retired at once, the original freeze.)
     association a{ plain };
-    a.relay_datagram(t0 - 1s);
+    a.relay_datagram(t0 - 10s);
     EXPECT_FALSE(a.poll(peer_eof, t0));
+    EXPECT_FALSE(a.poll(quiet, t0 + 4s));
     EXPECT_TRUE(a.poll(quiet, t0 + 5s));
 }
 
