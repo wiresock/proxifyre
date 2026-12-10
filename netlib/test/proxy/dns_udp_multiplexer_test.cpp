@@ -1108,3 +1108,66 @@ TEST(DnsRelaySession, ClosureAfterUnansweredQueriesIsReportedButNotAnIdleOne)
     EXPECT_EQ(unanswered.association_age(t0 + 60s), 60s);
     EXPECT_EQ(unanswered.on_closed(t0 + 60s), report::no_answer);
 }
+
+// --- Per-stage counter report schedule ---------------------------------------------------------
+
+TEST(DnsStageReportSchedule, PeriodicReportsOnlyWhenSomethingChangedAndTheIntervalPassed)
+{
+    proxy::dns_stage_report_schedule schedule(30s);
+    proxy::dns_relay_stage_snapshot empty;
+    EXPECT_FALSE(schedule.should_report(proxy::dns_stage_report_reason::periodic, empty, t0));
+
+    proxy::dns_relay_stage_snapshot one;
+    one.listener_received = 1;
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::periodic, one, t0 + 1s));
+    // Unchanged: quiet, however long ago the last report was.
+    EXPECT_FALSE(schedule.should_report(proxy::dns_stage_report_reason::periodic, one, t0 + 120s));
+
+    proxy::dns_relay_stage_snapshot two = one;
+    two.relay_sends_ok = 1;
+    // Changed, but the interval since the last report has not passed.
+    EXPECT_FALSE(schedule.should_report(proxy::dns_stage_report_reason::periodic, two, t0 + 20s));
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::periodic, two, t0 + 31s));
+}
+
+TEST(DnsStageReportSchedule, AssociationCloseAlwaysReportsAndStopAlwaysReports)
+{
+    proxy::dns_stage_report_schedule schedule(30s);
+    proxy::dns_relay_stage_snapshot snapshot;
+    snapshot.listener_received = 5;
+
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::association_closed, snapshot, t0));
+    // Same counts: a closure is still reported.
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::association_closed, snapshot, t0 + 1s));
+
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::stopped, snapshot, t0 + 2s));
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::stopped, proxy::dns_relay_stage_snapshot{}, t0 + 3s));
+}
+
+TEST(DnsStageReportSchedule, ClosureResetsThePeriodicBaseline)
+{
+    proxy::dns_stage_report_schedule schedule(30s);
+    proxy::dns_relay_stage_snapshot snapshot;
+    snapshot.relay_sends_ok = 3;
+    EXPECT_TRUE(schedule.should_report(proxy::dns_stage_report_reason::association_closed, snapshot, t0));
+    // The closure reported these counts, so the next periodic check has nothing new.
+    EXPECT_FALSE(schedule.should_report(proxy::dns_stage_report_reason::periodic, snapshot, t0 + 60s));
+}
+
+TEST(DnsRelayStageSnapshot, EqualityCoversEveryField)
+{
+    const proxy::dns_relay_stage_snapshot base;
+    auto changed = base;
+    changed.last_relay_send_error = 10054;
+    EXPECT_NE(base, changed);
+
+    changed = base;
+    changed.answers_delivered = 1;
+    EXPECT_NE(base, changed);
+
+    changed = base;
+    changed.dropped_unavailable = 1;
+    EXPECT_NE(base, changed);
+    EXPECT_EQ(changed.dropped_queries(), 1u);
+    EXPECT_EQ(base, proxy::dns_relay_stage_snapshot{});
+}

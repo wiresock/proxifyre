@@ -11,6 +11,7 @@
 // be unit tested on any platform. The relay supplies time, randomness and raw datagrams.
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -990,5 +991,129 @@ namespace proxy
         std::deque<std::pair<time_point, Item>> items_;
         std::size_t capacity_;
         std::chrono::milliseconds max_wait_;
+    };
+    /**
+     * @brief Cumulative per-stage counts of the DNS relay's UDP path, for diagnosing a lost query.
+     *
+     * Each counter is a relaxed atomic, so the hot path pays one increment. The relay logs a
+     * snapshot at Debug periodically, when an association closes and on stop(). Comparing the
+     * stages shows where a query or answer went missing:
+     *   redirected (router)  ->  listener_received  ->  relay_sends_ok  ->  relay_datagrams_received
+     *   ->  answers_delivered.
+     * Queries dropped inside the relay are split by reason, so
+     *   listener_received = relay_sends_ok + relay_send_failures + dropped queries (+ queries waiting).
+     */
+    struct dns_relay_stage_snapshot
+    {
+        std::uint64_t listener_received{};        ///< datagrams read from the local listener socket
+        std::uint64_t listener_receive_errors{};  ///< recvfrom() errors on the listener other than its timeout
+        std::uint64_t relay_sends_ok{};           ///< queries whose send() on the association's relay socket succeeded
+        std::uint64_t relay_send_failures{};      ///< queries whose send() on the relay socket failed
+        int last_relay_send_error{};              ///< WSA error of the last failed relay send(), 0 if none
+        std::uint64_t relay_datagrams_received{}; ///< non-empty datagrams read from the association's relay socket
+        std::uint64_t answers_delivered{};        ///< answers sent back to the listener socket for a client
+        std::uint64_t answer_delivery_failures{}; ///< answers whose sendto() to the listener socket failed
+        std::uint64_t answers_unmatched{};        ///< relay datagrams that matched no query (unmatched, malformed, question mismatch)
+        std::uint64_t dropped_unauthorized{};
+        std::uint64_t dropped_refused{};
+        std::uint64_t dropped_malformed{};
+        std::uint64_t dropped_unavailable{};
+        std::uint64_t queries_waiting{};           ///< queries held while an association is being opened
+
+        /// Queries accounted for after the listener: sent, failed to send, dropped, or still waiting.
+        [[nodiscard]] std::uint64_t queries_accounted() const noexcept
+        {
+            return relay_sends_ok + relay_send_failures + dropped_queries() + queries_waiting;
+        }
+
+        [[nodiscard]] bool operator==(const dns_relay_stage_snapshot& rhs) const noexcept
+        {
+            return listener_received == rhs.listener_received &&
+                listener_receive_errors == rhs.listener_receive_errors &&
+                relay_sends_ok == rhs.relay_sends_ok &&
+                relay_send_failures == rhs.relay_send_failures &&
+                last_relay_send_error == rhs.last_relay_send_error &&
+                relay_datagrams_received == rhs.relay_datagrams_received &&
+                answers_delivered == rhs.answers_delivered &&
+                answer_delivery_failures == rhs.answer_delivery_failures &&
+                answers_unmatched == rhs.answers_unmatched &&
+                dropped_unauthorized == rhs.dropped_unauthorized &&
+                dropped_refused == rhs.dropped_refused &&
+                dropped_malformed == rhs.dropped_malformed &&
+                dropped_unavailable == rhs.dropped_unavailable &&
+                queries_waiting == rhs.queries_waiting;
+        }
+
+        [[nodiscard]] bool operator!=(const dns_relay_stage_snapshot& rhs) const noexcept
+        {
+            return !(*this == rhs);
+        }
+
+        /// Queries read from the listener that were dropped inside the relay, by any reason.
+        [[nodiscard]] std::uint64_t dropped_queries() const noexcept
+        {
+            return dropped_unauthorized + dropped_refused + dropped_malformed + dropped_unavailable;
+        }
+    };
+
+    /// Why the DNS relay's per-stage counters are being logged.
+    enum class dns_stage_report_reason : std::uint8_t
+    {
+        periodic,           ///< the maintenance thread's periodic check
+        association_closed, ///< the shared association was retired
+        stopped             ///< the relay is stopping (final summary)
+    };
+
+    /**
+     * @brief Decides when the per-stage counters are logged, and remembers the last logged
+     *        snapshot so an unchanged periodic check stays quiet.
+     *
+     * Not thread-safe: only the maintenance thread and stop() (after the threads are joined) use it.
+     */
+    template <typename Clock = std::chrono::steady_clock>
+    class dns_stage_report_schedule
+    {
+    public:
+        using time_point = typename Clock::time_point;
+
+        explicit dns_stage_report_schedule(const std::chrono::seconds interval) : interval_(interval) {}
+
+        /**
+         * @brief Whether @p current should be logged now.
+         * @return true on stop and on an association close (always, so each closure has its
+         *         counts next to it), and on a
+         *         periodic check when the interval has passed and something changed.
+         */
+        [[nodiscard]] bool should_report(const dns_stage_report_reason reason, const dns_relay_stage_snapshot& current,
+            const time_point now)
+        {
+            // Before the first report the baseline is all zeros, so an idle relay stays quiet.
+            const bool changed = last_reported_ ? *last_reported_ != current
+                                                : current != dns_relay_stage_snapshot{};
+            bool report = false;
+            switch (reason)
+            {
+            case dns_stage_report_reason::stopped:
+                report = true;
+                break;
+            case dns_stage_report_reason::association_closed:
+                report = true;
+                break;
+            case dns_stage_report_reason::periodic:
+                report = changed && (!last_report_time_ || now - *last_report_time_ >= interval_);
+                break;
+            }
+            if (report)
+            {
+                last_reported_ = current;
+                last_report_time_ = now;
+            }
+            return report;
+        }
+
+    private:
+        std::chrono::seconds interval_;
+        std::optional<dns_relay_stage_snapshot> last_reported_;
+        std::optional<time_point> last_report_time_;
     };
 }
