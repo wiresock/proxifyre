@@ -13,7 +13,7 @@ ProxiFyre transparently routes selected Windows applications—or all unmatched 
 ## Highlights
 
 - Route applications that have no native proxy support, including UDP and QUIC traffic.
-- Use multiple ordered SOCKS5 proxies with per-application rules and exclusions.
+- Use multiple ordered SOCKS5 proxies with per-application rules, directory and wildcard patterns, optional child-process inheritance, per-rule toggles, and exclusions.
 - Proxy IPv4 and IPv6 destinations over TCP, UDP, or both.
 - Choose normal SOCKS5 or TLS transport, with certificate validation and optional pinning.
 - Keep local network traffic direct with LAN bypass.
@@ -85,7 +85,11 @@ The GUI edits `app-config.json` beside `ProxiFyre.exe`. A minimal configuration 
 }
 ```
 
-An `appNames` entry is an executable name (`chrome`), a path substring (`"C:\\Tools\\"`), or a path pattern that matches the whole executable path (`"C:\\Games\\**"` for a folder and all of its subfolders); `/` and `\` are equivalent. See [path patterns](docs/configuration.md#path-patterns). Rules are evaluated from top to bottom and the first match wins. Put the catch-all rule (`"appNames": [""]`) last; exclusions take priority over every routing rule. Set `"enabled": false` on a rule, or clear its checkbox in the GUI, to keep the rule without sending traffic through that proxy; omitted or `true` leaves the rule active. ProxiFyre 2.7.0 and earlier ignore `enabled` and run disabled rules, so remove them before downgrading. Unsupported destination address families are blocked rather than allowed to leak directly. Set `"includeChildren": true` on a rule to route the processes its applications start, up to 256 process levels, through the same proxy; available since 2.10.0; an exclusion also stops this inheritance at the excluded process, see [child processes](docs/configuration.md#child-processes).
+- **Matching:** An `appNames` entry is an executable name (`chrome`), a path substring (`"C:\\Tools\\"`), or a path pattern that matches the whole executable path (`"C:\\Games\\**"` for a folder and all of its subfolders); `/` and `\` are equivalent. See [path patterns](docs/configuration.md#path-patterns).
+- **Order & exclusions:** Rules are evaluated from top to bottom and the first match wins. Put the catch-all rule (`"appNames": [""]`) last; exclusions take priority over every routing rule.
+- **Disabling rules:** Set `"enabled": false` on a rule, or clear its checkbox in the GUI, to keep it without routing traffic through that proxy (omitted or `true` leaves it active). ProxiFyre 2.7.0 and earlier ignore `enabled` and run disabled rules, so remove them before downgrading.
+- **Child processes:** Set `"includeChildren": true` on a rule to route processes started by its matched applications (up to 256 levels deep) through the same proxy; available since 2.10.0. An exclusion also stops inheritance at the excluded process. See [child processes](docs/configuration.md#child-processes).
+- **Address families:** Unsupported destination address families are blocked rather than allowed to leak directly.
 
 DNS (UDP/TCP port 53) bypasses the proxies by default. To prevent DNS leaks, give a rule an `id` and add a global DNS policy that sends all DNS through that proxy, optionally to a resolver the proxy can reach:
 
