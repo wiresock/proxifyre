@@ -27,6 +27,16 @@ The GUI requests administrator privileges at startup. This is required to manage
 
 The primary service controls include explicit install and uninstall actions. The MSI normally installs `ProxiFyreService` with demand/manual start; the GUI can restore a missing registration from the protected installed payload. **Uninstall service…** requires confirmation, stops a running service first, and removes only the Windows service registration; it does not uninstall the MSI, shortcuts, firewall rules, or Windows Packet Filter. `app-config.json`, its backup, and engine logs are preserved. If another service-management handle delays removal, the GUI reports the Windows deletion-pending state instead of treating the successful uninstall request as a failure. The same service-only action remains available under **Settings / Diagnostics**. Use Windows Apps/Installed apps for a complete product uninstall.
 
+### Service startup type
+
+The **Windows service** group on the **Settings / Diagnostics** tab shows how Windows starts `ProxiFyreService` and lets you change it. **Startup type** offers **Manual** (the MSI default), **Automatic**, and **Automatic (Delayed Start)**; choose one and click **Apply**. The change is written to the Windows service configuration immediately. It is not part of `app-config.json`, so **Save** is not involved, and it never starts or stops the service: to route traffic right away, start the service as usual. Automatic and Automatic (Delayed Start) make Windows start the service at boot, before anyone signs in. Since ProxiFyre 2.10.1, MSI upgrades and repairs keep the startup type (see [Service](installer.md#service)).
+
+Choosing Automatic or Automatic (Delayed Start) lets Windows run the registered engine as LocalSystem at every boot without a further administrator action, so the GUI applies the same checks as **Start**: the registered service executable must be the resolved engine, and Release builds apply the same payload, protected-location, and registration checks before the change is sent. Switching to Manual only narrows when the service runs and needs no engine verification. Only the start type and the delayed-start flag are changed; the image path, account, dependencies, and every other service setting are left as they are. When switching away from Automatic (Delayed Start), the delayed-start flag is cleared.
+
+**Disabled** is not offered. If the service is disabled, or has another startup type set outside ProxiFyre, the selector shows it as, for example, **Disabled (set outside ProxiFyre)** and the GUI leaves it unchanged. Choosing another startup type and clicking **Apply** asks for confirmation before replacing it. The selector is unavailable while the service is not installed, is marked for deletion, or its state or startup type cannot be read. The refresh timer picks up changes made elsewhere, for example in `services.msc` or with `sc config`, and copied diagnostics include the startup type.
+
+The GUI itself does not start with Windows, and it is not needed for proxying: the service does the proxying. With an Automatic startup type, ProxiFyre routes traffic after a restart without the GUI being opened. Starting the GUI at sign-in and starting it minimized are not provided.
+
 ## Engine and configuration discovery
 
 The GUI resolves the engine in this order:
@@ -153,12 +163,13 @@ On a Windows test machine with the appropriate driver and administrator access:
 4. Confirm TLS fields and deliberately added unknown JSON fields survive load/save.
 5. Modify the live JSON externally and verify that save presents conflict choices.
 6. Verify service-not-installed state, then install/start/stop/restart the service where safe.
-7. Confirm invalid configuration blocks apply and an engine startup failure is never displayed as Running.
-8. Follow logs through service restart, append, truncation, and size-based rotation, then open the active file from the Logs toolbar. Confirm that rotation resets the view to the new active file and that archived history remains accessible in the archive directory. Confirm that changing the Logs-tab **View filter** only changes displayed lines, while changing **Engine log level** takes effect after a service restart.
-9. Copy diagnostics and verify that no password or full credential-bearing configuration appears.
-10. Hide the GUI to the notification area, launch `ProxiFyreUI.exe` again, and confirm the existing window is restored without creating a second tray icon.
-11. Exit the GUI and confirm the service continues running.
-12. On Windows 7 SP1 x64, launch the installed UI and confirm the main window is constructed without a managed startup failure before repeating the basic service-state checks.
+7. With the service installed, set **Startup type** to Automatic, Automatic (Delayed Start), and Manual in turn. After each change, confirm that `START_TYPE` from `sc qc ProxiFyreService` and the `DelayedAutostart` value under `HKLM\SYSTEM\CurrentControlSet\Services\ProxiFyreService` match the selection and that the service state did not change. Run `sc config ProxiFyreService start= disabled`, confirm the selector shows **Disabled (set outside ProxiFyre)** without changing it, and that choosing Manual asks for confirmation. Confirm the selector is unavailable while the service is not installed.
+8. Confirm invalid configuration blocks apply and an engine startup failure is never displayed as Running.
+9. Follow logs through service restart, append, truncation, and size-based rotation, then open the active file from the Logs toolbar. Confirm that rotation resets the view to the new active file and that archived history remains accessible in the archive directory. Confirm that changing the Logs-tab **View filter** only changes displayed lines, while changing **Engine log level** takes effect after a service restart.
+10. Copy diagnostics and verify that no password or full credential-bearing configuration appears.
+11. Hide the GUI to the notification area, launch `ProxiFyreUI.exe` again, and confirm the existing window is restored without creating a second tray icon.
+12. Exit the GUI and confirm the service continues running.
+13. On Windows 7 SP1 x64, launch the installed UI and confirm the main window is constructed without a managed startup failure before repeating the basic service-state checks.
 
 ### DNS routing manual validation
 

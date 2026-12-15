@@ -52,6 +52,9 @@ namespace ProxiFyreUI.Infrastructure
             builder.AppendLine("GUI process architecture: " + GetProcessArchitecture());
             builder.AppendLine("Service name: " + ProxiFyrePaths.ServiceName);
             builder.AppendLine("Service state: " + (context.ServiceStatus?.ToString() ?? "Unknown"));
+            if (context.ServiceStatus != null && context.ServiceStatus.IsInstalled)
+                builder.AppendLine("Service startup type: " +
+                                   ServiceStartTypeMapper.ToDisplayString(context.ServiceStatus.StartType));
             if (!string.IsNullOrWhiteSpace(context.ServiceStatus?.Error))
                 builder.AppendLine("Service error: " + Redact(context.ServiceStatus.Error, secrets));
             builder.AppendLine("Engine path: " + (context.EnginePath ?? "Not resolved"));

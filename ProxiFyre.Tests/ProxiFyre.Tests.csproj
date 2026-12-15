@@ -98,6 +98,7 @@
     <Compile Include="ProxyRuleEditorFormTests.cs" />
     <Compile Include="ServiceManagementTests.cs" />
     <Compile Include="ServiceInstallLocationPolicyTests.cs" />
+    <Compile Include="ServiceStartTypeTests.cs" />
     <Compile Include="SingleInstanceCoordinatorTests.cs" />
     <Compile Include="TestModels.cs" />
     <Compile Include="UserVisibleErrorFormatterTests.cs" />
