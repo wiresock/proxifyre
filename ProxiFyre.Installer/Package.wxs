@@ -22,6 +22,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:firewall="http://wixtoolset.org/schemas/v4/wxs/firewall"
      xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util"
      RequiredVersion="6.0.0">
   <Package
       Name="ProxiFyre"
@@ -44,6 +45,14 @@
         IgnoreRemoveFailure="no"
         MigrateFeatures="yes"
         Schedule="afterInstallInitialize" />
+
+    <!--
+      Test hook for rollback: WixFailWhenDeferred runs before InstallFinalize,
+      after RemoveExistingProducts, and fails the installation only when
+      WIXFAILWHENDEFERRED=1 is passed on the command line. It does nothing in
+      a normal installation.
+    -->
+    <util:FailWhenDeferred />
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 

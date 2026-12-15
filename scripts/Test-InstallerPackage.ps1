@@ -249,6 +249,21 @@ try {
         throw 'Rollback of the service start type is left to Windows Installer; a rollback action must not reappear without an ICE63-safe position.'
     }
 
+    # The WiX FailWhenDeferred test hook must stay available so a rolled-back
+    # major upgrade can be reproduced with WIXFAILWHENDEFERRED=1.
+    $failWhenDeferredRows = @(Get-Rows "SELECT ``Action``, ``Source`` FROM ``CustomAction`` WHERE ``Target``='WixFailWhenDeferred'")
+    if ($failWhenDeferredRows.Count -ne 1 -or
+        [string]$failWhenDeferredRows[0][1] -cne $expectedQuietExecBinary) {
+        throw 'The MSI must contain the WiX FailWhenDeferred rollback test hook.'
+    }
+    $failWhenDeferredSequence = @(Get-SequenceRow -Table $executeTable -Action ([string]$failWhenDeferredRows[0][0]))
+    if ($failWhenDeferredSequence.Count -ne 1 -or
+        [string]$failWhenDeferredSequence[0][0] -notmatch 'WIXFAILWHENDEFERRED' -or
+        [int]$failWhenDeferredSequence[0][1] -le (Get-StandardActionSequence -Table $executeTable -Action 'RemoveExistingProducts') -or
+        [int]$failWhenDeferredSequence[0][1] -ge (Get-StandardActionSequence -Table $executeTable -Action 'InstallFinalize')) {
+        throw 'WixFailWhenDeferred must run after RemoveExistingProducts and before InstallFinalize, only when WIXFAILWHENDEFERRED is set.'
+    }
+
     $shortcuts = @(Get-Rows 'SELECT `Name`, `Target` FROM `Shortcut`')
     if ($shortcuts.Count -ne 2 -or @($shortcuts | Where-Object { $_[1] -notmatch 'ProxiFyreUI\.exe' }).Count -ne 0) {
         throw 'Both installer shortcuts must launch ProxiFyreUI.exe.'
