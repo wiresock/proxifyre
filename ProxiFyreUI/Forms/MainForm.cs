@@ -1313,9 +1313,11 @@ namespace ProxiFyreUI.Forms
                     }
                 }
 
-                var result = await _serviceController.SetStartTypeAsync(startType, expectedEnginePath,
-                    registrationGuard, ApplicationConstants.ServiceOperationTimeout,
-                    _lifetimeCancellation.Token);
+                // Pass the startup type the user saw (and confirmed replacing, for Disabled) so the
+                // controller refuses the change if it was altered elsewhere in the meantime.
+                var result = await _serviceController.SetStartTypeAsync(startType,
+                    verifiedStatus.StartType, expectedEnginePath, registrationGuard,
+                    ApplicationConstants.ServiceOperationTimeout, _lifetimeCancellation.Token);
                 ObserveServiceStatus(result.Status ??
                     await _serviceController.GetStatusAsync(_lifetimeCancellation.Token));
                 statusStripLabel.Text = result.Message ??
@@ -1343,6 +1345,17 @@ namespace ProxiFyreUI.Forms
         private void UpdateServiceStartTypeControls()
         {
             var view = ServiceStartTypeSelectionEvaluator.Evaluate(_serviceStatus);
+            if (ServiceStartTypeSelectionEvaluator.ShouldPreserveSelection(_serviceStatus,
+                    _shownServiceStartType))
+            {
+                // Only the startup type read failed: keep the items and any unapplied selection,
+                // but block changes until the next successful read.
+                serviceStartTypeComboBox.Enabled = false;
+                applyServiceStartTypeButton.Enabled = false;
+                if (!string.Equals(serviceStartTypeNoteLabel.Text, view.Note, StringComparison.Ordinal))
+                    serviceStartTypeNoteLabel.Text = view.Note;
+                return;
+            }
             var itemsChanged = serviceStartTypeComboBox.Items.Count != view.Options.Count ||
                                view.Options.Where((option, index) =>
                                    !option.Equals(serviceStartTypeComboBox.Items[index])).Any();

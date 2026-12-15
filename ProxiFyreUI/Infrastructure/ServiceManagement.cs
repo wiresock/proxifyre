@@ -364,8 +364,36 @@ namespace ProxiFyreUI.Infrastructure
             bool delayedAutoStart;
             ServiceStartTypeMapper.ToNative(startType, out nativeStartType, out delayedAutoStart);
             api.ChangeStartType(nativeStartType);
-            api.ChangeDelayedAutoStart(delayedAutoStart);
+            try
+            {
+                api.ChangeDelayedAutoStart(delayedAutoStart);
+            }
+            catch (Exception ex) when (!(ex is ServiceStartTypePartialChangeException))
+            {
+                // The start type is already written. Report that separately so the caller
+                // does not claim that nothing changed.
+                throw new ServiceStartTypePartialChangeException(startType, ex);
+            }
         }
+    }
+
+    /// <summary>
+    /// The start type was written, but the following delayed-auto-start change failed, so
+    /// Windows may now report a different startup type from the one requested (for example
+    /// Automatic instead of Automatic (Delayed Start)).
+    /// </summary>
+    public sealed class ServiceStartTypePartialChangeException : InvalidOperationException
+    {
+        public ServiceStartTypePartialChangeException(ProxiFyreServiceStartType requested,
+            Exception innerException)
+            : base("The service start type was changed, but its delayed-start setting could not be " +
+                   (requested == ProxiFyreServiceStartType.AutomaticDelayed ? "set" : "cleared") +
+                   ". " + (innerException?.Message ?? string.Empty), innerException)
+        {
+            Requested = requested;
+        }
+
+        public ProxiFyreServiceStartType Requested { get; }
     }
 
     public static class ServiceStartTypeChangeEvaluator
@@ -387,6 +415,69 @@ namespace ProxiFyreUI.Infrastructure
                 "Windows accepted the startup type change, but the service now reports " +
                 ServiceStartTypeMapper.ToDisplayString(status.StartType) + " instead of " +
                 ServiceStartTypeMapper.ToDisplayString(requested) + ".");
+        }
+
+        /// <summary>
+        /// Evaluates a change whose start type was written but whose delayed-start update
+        /// failed. The message states what Windows reports now instead of claiming that
+        /// nothing changed.
+        /// </summary>
+        public static ServiceOperationResult EvaluatePartial(ProxiFyreServiceStartType requested,
+            ServiceStatusInfo finalStatus, Exception failure)
+        {
+            var status = finalStatus ?? new ServiceStatusInfo(ProxiFyreServiceState.Error,
+                "The final service state could not be read.");
+            var reason = (failure?.InnerException ?? failure)?.Message;
+            var details = failure?.ToString();
+            if (status.IsInstalled && status.StartType == requested)
+            {
+                // Manual with a stale delayed flag: Windows ignores the flag unless the service
+                // is auto-start, so the requested startup type is in effect.
+                return ServiceOperationResult.Completed(status,
+                    "The ProxiFyre service startup type is now " +
+                    ServiceStartTypeMapper.ToDisplayString(requested) +
+                    ". Windows did not clear the old delayed-start setting, which has no effect " +
+                    "while the service is not Automatic. The service was not started or stopped.",
+                    details);
+            }
+
+            var now = status.IsInstalled && status.StartType != ProxiFyreServiceStartType.Unknown
+                ? "The service is now " + ServiceStartTypeMapper.ToDisplayString(status.StartType) + "."
+                : "The current startup type could not be read; check it in services.msc.";
+            return ServiceOperationResult.Failed(status,
+                "The startup type was only partly changed to " +
+                ServiceStartTypeMapper.ToDisplayString(requested) +
+                ": Windows changed the start type but not the delayed-start setting. " + now +
+                (string.IsNullOrWhiteSpace(reason) ? string.Empty : " " + reason.TrimEnd().TrimEnd('.') + ".") +
+                " The service was not started or stopped.", details);
+        }
+
+        /// <summary>
+        /// Returns a failure when SCM no longer reports the startup type the user saw (and,
+        /// for Disabled, confirmed replacing); otherwise null.
+        /// </summary>
+        public static ServiceOperationResult CheckExpectedCurrent(
+            ProxiFyreServiceStartType expectedCurrent, ServiceStatusInfo status)
+        {
+            if (status != null && status.StartType == expectedCurrent)
+                return null;
+            var reported = status == null
+                ? ProxiFyreServiceStartType.Unknown
+                : status.StartType;
+            if (reported == ProxiFyreServiceStartType.Unknown)
+            {
+                return ServiceOperationResult.Failed(status ?? new ServiceStatusInfo(
+                        ProxiFyreServiceState.Error, "The service state could not be read."),
+                    "The current service startup type could not be verified before the change. " +
+                    "No change was made; try again.");
+            }
+            return ServiceOperationResult.Failed(status ?? new ServiceStatusInfo(
+                    ProxiFyreServiceState.Error, "The service state could not be read."),
+                "The service startup type changed from " +
+                ServiceStartTypeMapper.ToDisplayString(expectedCurrent) + " to " +
+                ServiceStartTypeMapper.ToDisplayString(reported) +
+                " outside ProxiFyreUI before the change could be applied. No change was made; " +
+                "review the current startup type and try again.");
         }
     }
 
@@ -525,6 +616,19 @@ namespace ProxiFyreUI.Infrastructure
                 "The current startup type could not be read. It is checked again automatically.");
         }
 
+        /// <summary>
+        /// True when only the startup type read failed for an installed service that previously
+        /// showed a known type. The GUI then keeps the selector items and any unapplied
+        /// selection (while disabling Apply) instead of resetting them to Unknown.
+        /// </summary>
+        public static bool ShouldPreserveSelection(ServiceStatusInfo status,
+            ServiceStartTypeOption shown)
+        {
+            return status != null && status.HasConcreteInstalledState &&
+                   status.StartType == ProxiFyreServiceStartType.Unknown &&
+                   shown != null && shown.StartType != ProxiFyreServiceStartType.Unknown;
+        }
+
         public static bool CanApply(ServiceStatusInfo status, ServiceStartTypeOption selected)
         {
             if (selected == null || !selected.IsSelectable)
@@ -651,9 +755,11 @@ namespace ProxiFyreUI.Infrastructure
         /// Start)). It never starts or stops the service. Automatic types require the same
         /// verified engine path and registration guard as Start; Manual accepts null for both.
         /// </summary>
+        /// <param name="expectedCurrentStartType">The startup type the user saw before
+        /// choosing; the change is refused when SCM reports anything else.</param>
         Task<ServiceOperationResult> SetStartTypeAsync(ProxiFyreServiceStartType startType,
-            string expectedEnginePath, Func<bool> preLaunchGuard, TimeSpan timeout,
-            CancellationToken cancellationToken);
+            ProxiFyreServiceStartType expectedCurrentStartType, string expectedEnginePath,
+            Func<bool> preLaunchGuard, TimeSpan timeout, CancellationToken cancellationToken);
     }
 
     public sealed class ProxiFyreServiceController : IProxiFyreServiceController
@@ -718,16 +824,19 @@ namespace ProxiFyreUI.Infrastructure
         }
 
         public Task<ServiceOperationResult> SetStartTypeAsync(ProxiFyreServiceStartType startType,
-            string expectedEnginePath, Func<bool> preLaunchGuard, TimeSpan timeout,
-            CancellationToken cancellationToken)
+            ProxiFyreServiceStartType expectedCurrentStartType, string expectedEnginePath,
+            Func<bool> preLaunchGuard, TimeSpan timeout, CancellationToken cancellationToken)
         {
             if (!ServiceStartTypePolicy.IsSelectable(startType))
                 throw new ArgumentOutOfRangeException(nameof(startType), startType,
                     "ProxiFyreUI can set only Manual, Automatic, or Automatic (Delayed Start).");
+            if (expectedCurrentStartType == ProxiFyreServiceStartType.Unknown)
+                throw new ArgumentOutOfRangeException(nameof(expectedCurrentStartType),
+                    expectedCurrentStartType, "The current startup type must be known before it is changed.");
             if (ServiceStartTypePolicy.RequiresVerifiedEngine(startType))
                 ValidateServiceMutationRequest(expectedEnginePath, preLaunchGuard);
-            return RunExclusiveAsync(() => SetStartTypeCore(startType, expectedEnginePath,
-                preLaunchGuard, timeout, cancellationToken), cancellationToken);
+            return RunExclusiveAsync(() => SetStartTypeCore(startType, expectedCurrentStartType,
+                expectedEnginePath, preLaunchGuard, timeout, cancellationToken), cancellationToken);
         }
 
         private async Task<ServiceOperationResult> RunExclusiveAsync(Func<ServiceOperationResult> operation, CancellationToken cancellationToken)
@@ -1099,8 +1208,8 @@ namespace ProxiFyreUI.Infrastructure
         }
 
         private ServiceOperationResult SetStartTypeCore(ProxiFyreServiceStartType startType,
-            string expectedEnginePath, Func<bool> preLaunchGuard, TimeSpan timeout,
-            CancellationToken cancellationToken)
+            ProxiFyreServiceStartType expectedCurrentStartType, string expectedEnginePath,
+            Func<bool> preLaunchGuard, TimeSpan timeout, CancellationToken cancellationToken)
         {
             var operationClock = Stopwatch.StartNew();
             var status = GetStatusCore(cancellationToken);
@@ -1119,11 +1228,15 @@ namespace ProxiFyreUI.Infrastructure
                     "The ProxiFyre service startup type is already " +
                     ServiceStartTypeMapper.ToDisplayString(startType) + ".");
             }
+            var unexpectedCurrent = ServiceStartTypeChangeEvaluator.CheckExpectedCurrent(
+                expectedCurrentStartType, status);
+            if (unexpectedCurrent != null)
+                return unexpectedCurrent;
 
             if (!ServiceStartTypePolicy.RequiresVerifiedEngine(startType))
             {
-                return ApplyStartTypeCore(startType, preLaunchGuard, timeout, operationClock,
-                    cancellationToken);
+                return ApplyStartTypeCore(startType, expectedCurrentStartType, preLaunchGuard,
+                    timeout, operationClock, cancellationToken);
             }
 
             // Automatic start lets Windows run the registered LocalSystem executable at every
@@ -1146,14 +1259,14 @@ namespace ProxiFyreUI.Infrastructure
                 if (locationFailure != null)
                     return locationFailure;
 
-                return ApplyStartTypeCore(startType, preLaunchGuard, timeout, operationClock,
-                    cancellationToken);
+                return ApplyStartTypeCore(startType, expectedCurrentStartType, preLaunchGuard,
+                    timeout, operationClock, cancellationToken);
             }
         }
 
         private ServiceOperationResult ApplyStartTypeCore(ProxiFyreServiceStartType startType,
-            Func<bool> preLaunchGuard, TimeSpan timeout, Stopwatch operationClock,
-            CancellationToken cancellationToken)
+            ProxiFyreServiceStartType expectedCurrentStartType, Func<bool> preLaunchGuard,
+            TimeSpan timeout, Stopwatch operationClock, CancellationToken cancellationToken)
         {
             var decision = ServicePreLaunchPolicy.Evaluate(timeout, () => operationClock.Elapsed,
                 preLaunchGuard);
@@ -1170,13 +1283,25 @@ namespace ProxiFyreUI.Infrastructure
                     "No change was made.");
             }
 
+            // Payload verification can take a moment; compare once more with what the user saw
+            // immediately before the write.
+            var unexpectedCurrent = ServiceStartTypeChangeEvaluator.CheckExpectedCurrent(
+                expectedCurrentStartType, GetStatusCore(cancellationToken));
+            if (unexpectedCurrent != null)
+                return unexpectedCurrent;
+
             try
             {
                 NativeServiceStartConfiguration.Apply(ProxiFyrePaths.ServiceName, startType);
             }
+            catch (ServiceStartTypePartialChangeException ex)
+            {
+                return ServiceStartTypeChangeEvaluator.EvaluatePartial(startType,
+                    GetStatusCore(cancellationToken), ex);
+            }
             catch (Exception ex) when (IsServiceException(ex))
             {
-                return FailureFromException("The service startup type could not be changed.", ex,
+                return FailureFromException("The service startup type was not changed.", ex,
                     cancellationToken);
             }
 

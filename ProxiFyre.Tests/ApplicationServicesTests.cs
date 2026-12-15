@@ -878,8 +878,8 @@ namespace ProxiFyre.Tests
             }
 
             public Task<ServiceOperationResult> SetStartTypeAsync(ProxiFyreServiceStartType startType,
-                string expectedEnginePath, Func<bool> preLaunchGuard, TimeSpan timeout,
-                CancellationToken cancellationToken)
+                ProxiFyreServiceStartType expectedCurrentStartType, string expectedEnginePath,
+                Func<bool> preLaunchGuard, TimeSpan timeout, CancellationToken cancellationToken)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 SetStartTypeCalls++;

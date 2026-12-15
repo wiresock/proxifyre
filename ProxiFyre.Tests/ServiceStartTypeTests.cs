@@ -325,13 +325,20 @@ namespace ProxiFyre.Tests
             using (var controller = new ProxiFyreServiceController())
             {
                 Assert.Throws<ArgumentOutOfRangeException>(() =>
-                    controller.SetStartTypeAsync(ProxiFyreServiceStartType.Disabled, null, null,
+                    controller.SetStartTypeAsync(ProxiFyreServiceStartType.Disabled,
+                        ProxiFyreServiceStartType.Manual, null, null,
+                        TimeSpan.FromSeconds(1), System.Threading.CancellationToken.None));
+                Assert.Throws<ArgumentOutOfRangeException>(() =>
+                    controller.SetStartTypeAsync(ProxiFyreServiceStartType.Manual,
+                        ProxiFyreServiceStartType.Unknown, null, null,
                         TimeSpan.FromSeconds(1), System.Threading.CancellationToken.None));
                 Assert.Throws<ArgumentException>(() =>
-                    controller.SetStartTypeAsync(ProxiFyreServiceStartType.Automatic, null,
+                    controller.SetStartTypeAsync(ProxiFyreServiceStartType.Automatic,
+                        ProxiFyreServiceStartType.Manual, null,
                         () => true, TimeSpan.FromSeconds(1), System.Threading.CancellationToken.None));
                 Assert.Throws<ArgumentNullException>(() =>
                     controller.SetStartTypeAsync(ProxiFyreServiceStartType.AutomaticDelayed,
+                        ProxiFyreServiceStartType.Manual,
                         @"C:\Program Files\ProxiFyre\ProxiFyre.exe", null,
                         TimeSpan.FromSeconds(1), System.Threading.CancellationToken.None));
             }
@@ -358,10 +365,220 @@ namespace ProxiFyre.Tests
             });
         }
 
+        [TestCase(ProxiFyreServiceStartType.AutomaticDelayed, "delayed:True")]
+        [TestCase(ProxiFyreServiceStartType.Automatic, "delayed:False")]
+        [TestCase(ProxiFyreServiceStartType.Manual, "delayed:False")]
+        public void WriterReportsPartialChangeWhenDelayedFlagFails(
+            ProxiFyreServiceStartType startType, string delayedCall)
+        {
+            var api = new RecordingStartConfigurationApi { FailDelayed = true };
+
+            var exception = Assert.Throws<ServiceStartTypePartialChangeException>(() =>
+                ServiceStartTypeWriter.Apply(api, startType));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(api.Calls.Count, Is.EqualTo(2));
+                Assert.That(api.Calls[1], Is.EqualTo(delayedCall));
+                Assert.That(exception.Requested, Is.EqualTo(startType));
+                Assert.That(exception.InnerException,
+                    Is.InstanceOf<System.ComponentModel.Win32Exception>());
+            });
+        }
+
+        [Test]
+        public void PartialChangeStatesWhatWindowsNowReports()
+        {
+            var failure = new ServiceStartTypePartialChangeException(
+                ProxiFyreServiceStartType.AutomaticDelayed,
+                new System.ComponentModel.Win32Exception(5));
+            var result = ServiceStartTypeChangeEvaluator.EvaluatePartial(
+                ProxiFyreServiceStartType.AutomaticDelayed,
+                new ServiceStatusInfo(ProxiFyreServiceState.Stopped, null,
+                    ProxiFyreServiceStartType.Automatic), failure);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.False);
+                Assert.That(result.Message, Does.Contain("only partly changed"));
+                Assert.That(result.Message, Does.Contain("The service is now Automatic."));
+                Assert.That(result.Message, Does.Not.Contain("could not be changed"));
+                Assert.That(result.Message, Does.Contain("not started or stopped"));
+                Assert.That(result.Details, Is.Not.Empty);
+                Assert.That(result.Status.StartType, Is.EqualTo(ProxiFyreServiceStartType.Automatic));
+            });
+        }
+
+        [Test]
+        public void PartialChangeWithUnreadableFinalTypeSaysSo()
+        {
+            var failure = new ServiceStartTypePartialChangeException(
+                ProxiFyreServiceStartType.Automatic, new System.ComponentModel.Win32Exception(5));
+            var unreadable = ServiceStartTypeChangeEvaluator.EvaluatePartial(
+                ProxiFyreServiceStartType.Automatic,
+                new ServiceStatusInfo(ProxiFyreServiceState.Stopped), failure);
+            var missing = ServiceStartTypeChangeEvaluator.EvaluatePartial(
+                ProxiFyreServiceStartType.Automatic, null, failure);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(unreadable.Success, Is.False);
+                Assert.That(unreadable.Message, Does.Contain("could not be read"));
+                Assert.That(missing.Success, Is.False);
+                Assert.That(missing.Status.State, Is.EqualTo(ProxiFyreServiceState.Error));
+            });
+        }
+
+        [Test]
+        public void PartialChangeToManualIsInEffectDespiteStaleDelayedFlag()
+        {
+            var result = ServiceStartTypeChangeEvaluator.EvaluatePartial(
+                ProxiFyreServiceStartType.Manual,
+                new ServiceStatusInfo(ProxiFyreServiceState.Running, null,
+                    ProxiFyreServiceStartType.Manual),
+                new ServiceStartTypePartialChangeException(ProxiFyreServiceStartType.Manual,
+                    new System.ComponentModel.Win32Exception(5)));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.True);
+                Assert.That(result.Message, Does.Contain("now Manual"));
+                Assert.That(result.Message, Does.Contain("delayed-start"));
+            });
+        }
+
+        [Test]
+        public void ExpectedCurrentStartTypeAllowsTheChangeOnlyWhenUnchanged()
+        {
+            var unchanged = ServiceStartTypeChangeEvaluator.CheckExpectedCurrent(
+                ProxiFyreServiceStartType.Manual,
+                new ServiceStatusInfo(ProxiFyreServiceState.Stopped, null,
+                    ProxiFyreServiceStartType.Manual));
+            var disabledMeanwhile = ServiceStartTypeChangeEvaluator.CheckExpectedCurrent(
+                ProxiFyreServiceStartType.Manual,
+                new ServiceStatusInfo(ProxiFyreServiceState.Stopped, null,
+                    ProxiFyreServiceStartType.Disabled));
+            var unreadable = ServiceStartTypeChangeEvaluator.CheckExpectedCurrent(
+                ProxiFyreServiceStartType.Disabled,
+                new ServiceStatusInfo(ProxiFyreServiceState.Stopped));
+            var missing = ServiceStartTypeChangeEvaluator.CheckExpectedCurrent(
+                ProxiFyreServiceStartType.Disabled, null);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(unchanged, Is.Null);
+                Assert.That(disabledMeanwhile, Is.Not.Null);
+                Assert.That(disabledMeanwhile.Success, Is.False);
+                Assert.That(disabledMeanwhile.Message,
+                    Does.Contain("changed from Manual to Disabled"));
+                Assert.That(disabledMeanwhile.Message, Does.Contain("No change was made"));
+                Assert.That(disabledMeanwhile.Status.StartType,
+                    Is.EqualTo(ProxiFyreServiceStartType.Disabled));
+                Assert.That(unreadable.Success, Is.False);
+                Assert.That(unreadable.Message, Does.Contain("could not be verified"));
+                Assert.That(missing.Success, Is.False);
+            });
+        }
+
+        [Test]
+        public void SelectionIsPreservedOnlyWhenTheStartTypeReadFails()
+        {
+            var installedUnknown = new ServiceStatusInfo(ProxiFyreServiceState.Running);
+            var installedKnown = new ServiceStatusInfo(ProxiFyreServiceState.Running, null,
+                ProxiFyreServiceStartType.Automatic);
+            var unknownShown = new ServiceStartTypeOption(ProxiFyreServiceStartType.Unknown,
+                "Unknown", false);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(ServiceStartTypeSelectionEvaluator.ShouldPreserveSelection(
+                    installedUnknown, ServiceStartTypeOption.Manual), Is.True);
+                Assert.That(ServiceStartTypeSelectionEvaluator.ShouldPreserveSelection(
+                    installedUnknown, new ServiceStartTypeOption(ProxiFyreServiceStartType.Disabled,
+                        "Disabled (set outside ProxiFyre)", false)), Is.True);
+                Assert.That(ServiceStartTypeSelectionEvaluator.ShouldPreserveSelection(
+                    installedUnknown, unknownShown), Is.False);
+                Assert.That(ServiceStartTypeSelectionEvaluator.ShouldPreserveSelection(
+                    installedUnknown, null), Is.False);
+                Assert.That(ServiceStartTypeSelectionEvaluator.ShouldPreserveSelection(
+                    installedKnown, ServiceStartTypeOption.Manual), Is.False);
+                Assert.That(ServiceStartTypeSelectionEvaluator.ShouldPreserveSelection(
+                    new ServiceStatusInfo(ProxiFyreServiceState.NotInstalled),
+                    ServiceStartTypeOption.Manual), Is.False);
+                Assert.That(ServiceStartTypeSelectionEvaluator.ShouldPreserveSelection(
+                    new ServiceStatusInfo(ProxiFyreServiceState.Error, "x"),
+                    ServiceStartTypeOption.Manual), Is.False);
+                Assert.That(ServiceStartTypeSelectionEvaluator.ShouldPreserveSelection(
+                    new ServiceStatusInfo(ProxiFyreServiceState.DeletionPending),
+                    ServiceStartTypeOption.Manual), Is.False);
+            });
+        }
+
+        // Integration: exercises the real QueryServiceConfig/QueryServiceConfig2 path against
+        // built-in Windows services and compares it with ServiceController and the registry.
+        [TestCase("EventLog")]
+        [TestCase("Winmgmt")]
+        [TestCase("Schedule")]
+        [TestCase("W32Time")]
+        [TestCase("BITS")]
+        public void NativeQueryMatchesWindowsForBuiltInServices(string serviceName)
+        {
+            System.ServiceProcess.ServiceStartMode startMode;
+            try
+            {
+                using (var controller = new System.ServiceProcess.ServiceController(serviceName))
+                    startMode = controller.StartType;
+            }
+            catch (InvalidOperationException)
+            {
+                Assert.Ignore("The service " + serviceName + " is not installed on this machine.");
+                return;
+            }
+
+            bool delayed;
+            using (var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                       @"SYSTEM\CurrentControlSet\Services\" + serviceName))
+            {
+                var value = key?.GetValue("DelayedAutostart");
+                delayed = value is int && (int)value != 0;
+            }
+
+            ProxiFyreServiceStartType expected;
+            switch (startMode)
+            {
+                case System.ServiceProcess.ServiceStartMode.Automatic:
+                    expected = delayed
+                        ? ProxiFyreServiceStartType.AutomaticDelayed
+                        : ProxiFyreServiceStartType.Automatic;
+                    break;
+                case System.ServiceProcess.ServiceStartMode.Manual:
+                    expected = ProxiFyreServiceStartType.Manual;
+                    break;
+                case System.ServiceProcess.ServiceStartMode.Disabled:
+                    expected = ProxiFyreServiceStartType.Disabled;
+                    break;
+                default:
+                    expected = ProxiFyreServiceStartType.Other;
+                    break;
+            }
+
+            Assert.That(NativeServiceStartConfiguration.Query(serviceName), Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void NativeQueryReportsAMissingService()
+        {
+            var exception = Assert.Throws<System.ComponentModel.Win32Exception>(() =>
+                NativeServiceStartConfiguration.Query("ProxiFyreTestMissing" +
+                                                      Guid.NewGuid().ToString("N")));
+            Assert.That(exception.NativeErrorCode, Is.EqualTo(1060));
+        }
+
         private sealed class RecordingStartConfigurationApi : IServiceStartConfigurationApi
         {
             public List<string> Calls { get; } = new List<string>();
             public bool FailStartType { get; set; }
+            public bool FailDelayed { get; set; }
 
             public void ChangeStartType(uint nativeStartType)
             {
@@ -373,6 +590,8 @@ namespace ProxiFyre.Tests
             public void ChangeDelayedAutoStart(bool delayedAutoStart)
             {
                 Calls.Add("delayed:" + delayedAutoStart);
+                if (FailDelayed)
+                    throw new System.ComponentModel.Win32Exception(5);
             }
         }
     }

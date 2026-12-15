@@ -1,5 +1,6 @@
 using NUnit.Framework;
 using ProxiFyreUI.Forms;
+using ProxiFyreUI.Infrastructure;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -66,6 +67,47 @@ namespace ProxiFyre.Tests
                 var grid = FindControl<DataGridView>(form, "routingGrid");
                 Assert.That(grid.ColumnHeadersHeightSizeMode,
                     Is.EqualTo(DataGridViewColumnHeadersHeightSizeMode.AutoSize));
+            }
+        }
+
+        [Test]
+        public void ServiceStartTypeNoteWrapsWithinItsLabelAtMinimumWidth()
+        {
+            using (var form = new MainForm())
+            {
+                var note = FindControl<Label>(form, "serviceStartTypeNoteLabel");
+                var notes = new[]
+                {
+                    ProxiFyreServiceStartType.Disabled, ProxiFyreServiceStartType.Manual,
+                    ProxiFyreServiceStartType.Unknown
+                }.Select(startType => ServiceStartTypeSelectionEvaluator.Evaluate(
+                    new ServiceStatusInfo(ProxiFyreServiceState.Stopped, null, startType)).Note)
+                    .Concat(new[]
+                    {
+                        ServiceStartTypeSelectionEvaluator.Evaluate(
+                            new ServiceStatusInfo(ProxiFyreServiceState.NotInstalled)).Note,
+                        ServiceStartTypeSelectionEvaluator.Evaluate(
+                            new ServiceStatusInfo(ProxiFyreServiceState.Error, "x")).Note
+                    });
+                // The label is anchored left and right; at the minimum window width it loses
+                // at most the difference between the designed and minimum widths (plus margin
+                // for the window frame).
+                var shrink = form.ClientSize.Width - form.MinimumSize.Width + 40;
+                var minimumWidth = note.Width - shrink;
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(note.AutoSize, Is.False);
+                    Assert.That(note.Anchor & AnchorStyles.Right, Is.EqualTo(AnchorStyles.Right));
+                    Assert.That(note.Bottom, Is.LessThanOrEqualTo(note.Parent.ClientSize.Height));
+                    foreach (var text in notes)
+                    {
+                        var needed = TextRenderer.MeasureText(text, note.Font,
+                            new Size(minimumWidth, int.MaxValue),
+                            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+                        Assert.That(needed.Height, Is.LessThanOrEqualTo(note.Height), text);
+                    }
+                });
             }
         }
 
