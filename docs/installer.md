@@ -122,9 +122,11 @@ The MSI declaratively installs:
 - display name `ProxiFyre Service`;
 - executable `ProxiFyre.exe` from the installed directory;
 - account `LocalSystem`;
-- start type **demand/manual**;
+- start type **demand/manual** for a new installation;
 - error control `normal`;
 - service dependency `NDISRD`.
+
+A major upgrade or repair keeps a start type that an administrator changed after installation. Windows Installer removes the old product, including its service registration, before it registers the new service, and a repair reapplies the authored start type. The MSI therefore reads `Start` and `DelayedAutostart` under `HKLM\SYSTEM\CurrentControlSet\Services\ProxiFyreService` during AppSearch, before anything is removed. After `InstallServices`, a deferred custom action running as LocalSystem reapplies **Automatic**, **Automatic (Delayed Start)**, or **Disabled** with `sc.exe config`. Manual needs no action, and a new installation has no previous service, so it stays demand-start. The command and its output are recorded in the MSI log. A failure to reapply the start type is logged but does not fail or roll back the upgrade; the service is then left as demand-start.
 
 The installer deliberately does not start the service. A new installation has no live proxy configuration yet, so the user first opens ProxiFyreUI, creates or reviews `app-config.json`, and starts the service from the GUI. During uninstall Windows Installer stops the service, waits for it, and removes only the `ProxiFyreService` registration.
 
@@ -220,7 +222,7 @@ Pull requests and manual `workflow_dispatch` runs build the same repository vers
 
 ## Upgrade, repair, and uninstall
 
-The MSI uses a major-upgrade relationship and rejects downgrades. Release tags use canonical `vMAJOR.MINOR.PATCH`; binaries and MSI ProductVersion use the corresponding `MAJOR.MINOR.PATCH` value from `Directory.Build.props`. Use the same processor architecture for an in-place upgrade. A repair or upgrade reconciles the product files, service registration, shortcuts, application-directory ACL, and the two firewall rules without creating duplicate rules.
+The MSI uses a major-upgrade relationship and rejects downgrades. Release tags use canonical `vMAJOR.MINOR.PATCH`; binaries and MSI ProductVersion use the corresponding `MAJOR.MINOR.PATCH` value from `Directory.Build.props`. Use the same processor architecture for an in-place upgrade. A repair or upgrade reconciles the product files, service registration, shortcuts, application-directory ACL, and the two firewall rules without creating duplicate rules. It keeps the service start type selected before the upgrade or repair (see [Service](#service)).
 
 Because `app-config.json`, its backup, and logs are not Windows Installer components, they survive repair, upgrade, and uninstall. An uninstall removes product files, shortcuts, Add/Remove Programs registration, `ProxiFyreService`, and the two ProxiFyre firewall rules. It leaves the user configuration, backup, logs, GUI preferences, Visual C++ runtime, and Windows Packet Filter in place.
 
@@ -309,6 +311,7 @@ Coverage labels used below:
 | Standalone MSI without compatible WPF | MSI exits with the actionable prerequisite message and makes no product installation. | Manual; launch-condition authoring is automated/static. |
 | Setup architecture does not match native Windows | Setup exits with an actionable architecture message before acquiring WPF or changing the machine. | Manual on each mismatched host; the compiled WixStdBA condition is automated/static. |
 | ProxiFyre service installation | `ProxiFyreService` exists as LocalSystem, demand-start, dependent on `NDISRD`, and remains stopped initially. | Service table is automated/static; actual SCM state is manual. |
+| Service start type across upgrade or repair | After a major upgrade or repair, `ProxiFyreService` keeps Automatic, Automatic (Delayed Start), or Disabled if that was set before; Manual stays Manual and a new installation is Manual. | Search, custom-action, and sequencing rows are automated/static; actual SCM state is manual. |
 | ProxiFyre service startup | After a valid configuration is saved, the GUI starts the service and SCM starts the `NDISRD` dependency as required. | Runtime probe/state logic has automated tests; actual driver/service startup is manual. |
 | GUI startup | Start Menu and optional desktop shortcuts launch one elevated `ProxiFyreUI.exe` instance. | Shortcut targets are automated/static; elevation, CLR startup, icon, and single-instance behavior are manual. |
 | Firewall rule creation | Exactly one TCP-In and one UDP-In program rule target installed `ProxiFyre.exe` with all profiles and no fixed port. | Firewall table/count/target are automated/static; Windows Firewall state is manual. |

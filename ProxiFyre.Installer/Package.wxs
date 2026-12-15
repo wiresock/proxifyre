@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <?if $(var.ProductArchitecture) = x86 ?>
   <?define VisualCppRuntimeFolder = "[SystemFolder]" ?>
+  <?define NativeSystemToolFolder = "[SystemFolder]" ?>
 <?else?>
   <?define VisualCppRuntimeFolder = "[System64Folder]" ?>
+  <?define NativeSystemToolFolder = "[System64Folder]" ?>
 <?endif?>
 <!--
   Windows Installer compares a file's language when its version exactly equals
@@ -164,6 +166,85 @@
           Condition="Installed OR NETFRAMEWORKRELEASE &gt;= &quot;#461808&quot;"
           Message="ProxiFyre requires Microsoft .NET Framework 4.7.2 or later." />
     <?endif?>
+
+    <!--
+      Preserve the administrator-selected ProxiFyreService start type across a
+      major upgrade or repair. The authored ServiceInstall start type stays
+      demand, so a new installation is still manual. During a major upgrade,
+      RemoveExistingProducts (scheduled after InstallInitialize) removes the
+      old product and its service registration before InstallServices
+      recreates the service as demand-start; a repair also reapplies the
+      authored start type. AppSearch runs before either of those, so capture
+      the existing configuration here and reapply it after InstallServices.
+
+      The Services key is not subject to WOW64 registry redirection, so the
+      package's default registry view reads the native value on every
+      architecture. Raw REG_DWORD values are returned as "#n".
+    -->
+    <Property Id="PROXIFYRE_SERVICE_START" Secure="yes">
+      <RegistrySearch
+          Id="ProxiFyreServiceStartSearch"
+          Root="HKLM"
+          Key="SYSTEM\CurrentControlSet\Services\ProxiFyreService"
+          Name="Start"
+          Type="raw" />
+    </Property>
+    <Property Id="PROXIFYRE_SERVICE_DELAYED_AUTOSTART" Secure="yes">
+      <RegistrySearch
+          Id="ProxiFyreServiceDelayedAutostartSearch"
+          Root="HKLM"
+          Key="SYSTEM\CurrentControlSet\Services\ProxiFyreService"
+          Name="DelayedAutostart"
+          Type="raw" />
+    </Property>
+
+    <!--
+      Only a non-default start type that existed before this upgrade or repair
+      is reapplied: 2 (automatic), 2 with DelayedAutostart=1 (automatic,
+      delayed start), or 4 (disabled). Demand start (3) needs no action, and a
+      first installation has no previous service to read.
+
+      The deferred action runs sc.exe through WixQuietExec as LocalSystem,
+      after InstallServices and before StartServices, and logs the command
+      output in the MSI log. Return="ignore" is deliberate: the product files
+      and the service are already correctly installed at that point, and
+      rolling back a whole upgrade because a preference could not be reapplied
+      would leave the user worse off than a demand-start service.
+    -->
+    <SetProperty
+        Id="RestoreProxiFyreServiceStartType"
+        Action="SetRestoreProxiFyreServiceStartTypeAuto"
+        Value="&quot;$(NativeSystemToolFolder)sc.exe&quot; config ProxiFyreService start= auto"
+        Sequence="execute"
+        Before="RestoreProxiFyreServiceStartType"
+        Condition="(WIX_UPGRADE_DETECTED OR Installed) AND NOT (REMOVE~=&quot;ALL&quot;) AND ($EngineComponent = 3) AND PROXIFYRE_SERVICE_START = &quot;#2&quot; AND NOT (PROXIFYRE_SERVICE_DELAYED_AUTOSTART = &quot;#1&quot;)" />
+    <SetProperty
+        Id="RestoreProxiFyreServiceStartType"
+        Action="SetRestoreProxiFyreServiceStartTypeDelayedAuto"
+        Value="&quot;$(NativeSystemToolFolder)sc.exe&quot; config ProxiFyreService start= delayed-auto"
+        Sequence="execute"
+        Before="RestoreProxiFyreServiceStartType"
+        Condition="(WIX_UPGRADE_DETECTED OR Installed) AND NOT (REMOVE~=&quot;ALL&quot;) AND ($EngineComponent = 3) AND PROXIFYRE_SERVICE_START = &quot;#2&quot; AND PROXIFYRE_SERVICE_DELAYED_AUTOSTART = &quot;#1&quot;" />
+    <SetProperty
+        Id="RestoreProxiFyreServiceStartType"
+        Action="SetRestoreProxiFyreServiceStartTypeDisabled"
+        Value="&quot;$(NativeSystemToolFolder)sc.exe&quot; config ProxiFyreService start= disabled"
+        Sequence="execute"
+        Before="RestoreProxiFyreServiceStartType"
+        Condition="(WIX_UPGRADE_DETECTED OR Installed) AND NOT (REMOVE~=&quot;ALL&quot;) AND ($EngineComponent = 3) AND PROXIFYRE_SERVICE_START = &quot;#4&quot;" />
+    <CustomAction
+        Id="RestoreProxiFyreServiceStartType"
+        BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+        DllEntry="WixQuietExec"
+        Execute="deferred"
+        Impersonate="no"
+        Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom
+          Action="RestoreProxiFyreServiceStartType"
+          After="InstallServices"
+          Condition="RestoreProxiFyreServiceStartType" />
+    </InstallExecuteSequence>
 
     <StandardDirectory Id="ProgramFiles6432Folder">
       <Directory

@@ -117,6 +117,76 @@ try {
         throw 'ProxiFyreService must stop for install/uninstall and be removed only during uninstall.'
     }
 
+    # Issue #199: a major upgrade removes the old service registration before
+    # InstallServices recreates it as demand-start, so the previous start type
+    # is captured during AppSearch and reapplied after InstallServices.
+    $serviceKey = 'SYSTEM\CurrentControlSet\Services\ProxiFyreService'
+    $expectedStartTypeSearches = @{
+        'ProxiFyreServiceStartSearch' = @('PROXIFYRE_SERVICE_START', 'Start')
+        'ProxiFyreServiceDelayedAutostartSearch' = @('PROXIFYRE_SERVICE_DELAYED_AUTOSTART', 'DelayedAutostart')
+    }
+    $expectedLocatorType = if ($Architecture -eq 'x86') { 2 } else { 18 }
+    foreach ($signature in $expectedStartTypeSearches.Keys) {
+        $propertyName, $valueName = $expectedStartTypeSearches[$signature]
+        $locatorRows = @(Get-Rows "SELECT `Root`, `Key`, `Name`, `Type` FROM `RegLocator` WHERE `Signature_`='$signature'")
+        $appSearchRows = @(Get-Rows "SELECT `Property` FROM `AppSearch` WHERE `Signature_`='$signature'")
+        if ($locatorRows.Count -ne 1 -or [int]$locatorRows[0][0] -ne 2 -or
+            [string]$locatorRows[0][1] -cne $serviceKey -or
+            [string]$locatorRows[0][2] -cne $valueName -or
+            [int]$locatorRows[0][3] -ne $expectedLocatorType -or
+            $appSearchRows.Count -ne 1 -or [string]$appSearchRows[0][0] -cne $propertyName) {
+            throw "The MSI must read the existing ProxiFyreService $valueName value into $propertyName with a native raw registry search."
+        }
+    }
+    $securePropertyList = [string](Get-Scalar "SELECT `Value` FROM `Property` WHERE `Property`='SecureCustomProperties'")
+    $secureProperties = @($securePropertyList -split ';')
+    if ($secureProperties -cnotcontains 'PROXIFYRE_SERVICE_START' -or
+        $secureProperties -cnotcontains 'PROXIFYRE_SERVICE_DELAYED_AUTOSTART') {
+        throw 'The captured service start-type properties must be secure.'
+    }
+
+    $restoreAction = 'RestoreProxiFyreServiceStartType'
+    $expectedQuietExecBinary = switch ($Architecture) {
+        'x86' { 'Wix4UtilCA_X86' }
+        'x64' { 'Wix4UtilCA_X64' }
+        'arm64' { 'Wix4UtilCA_A64' }
+    }
+    $expectedToolFolder = if ($Architecture -eq 'x86') { '[SystemFolder]' } else { '[System64Folder]' }
+    # msidbCustomActionTypeDll + BinaryData (1), Continue (64), InScript (1024), NoImpersonate (2048).
+    $restoreRows = @(Get-Rows "SELECT `Type`, `Source`, `Target` FROM `CustomAction` WHERE `Action`='$restoreAction'")
+    if ($restoreRows.Count -ne 1 -or [int]$restoreRows[0][0] -ne 3137 -or
+        [string]$restoreRows[0][1] -cne $expectedQuietExecBinary -or
+        [string]$restoreRows[0][2] -cne 'WixQuietExec') {
+        throw 'The start-type restoration must be a deferred, no-impersonate, non-failing WixQuietExec action.'
+    }
+    $commonRestoreCondition = '(WIX_UPGRADE_DETECTED OR Installed) AND NOT (REMOVE~="ALL") AND ($EngineComponent = 3)'
+    $expectedSetters = @{
+        'SetRestoreProxiFyreServiceStartTypeAuto' = @('auto', "$commonRestoreCondition AND PROXIFYRE_SERVICE_START = ""#2"" AND NOT (PROXIFYRE_SERVICE_DELAYED_AUTOSTART = ""#1"")")
+        'SetRestoreProxiFyreServiceStartTypeDelayedAuto' = @('delayed-auto', "$commonRestoreCondition AND PROXIFYRE_SERVICE_START = ""#2"" AND PROXIFYRE_SERVICE_DELAYED_AUTOSTART = ""#1""")
+        'SetRestoreProxiFyreServiceStartTypeDisabled' = @('disabled', "$commonRestoreCondition AND PROXIFYRE_SERVICE_START = ""#4""")
+    }
+    $restoreSequence = @(Get-Rows "SELECT `Condition`, `Sequence` FROM `InstallExecuteSequence` WHERE `Action`='$restoreAction'")
+    $installServicesSequence = [int](Get-Scalar "SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action`='InstallServices'")
+    $startServicesSequence = [int](Get-Scalar "SELECT `Sequence` FROM `InstallExecuteSequence` WHERE `Action`='StartServices'")
+    if ($restoreSequence.Count -ne 1 -or [string]$restoreSequence[0][0] -cne $restoreAction -or
+        [int]$restoreSequence[0][1] -le $installServicesSequence -or
+        [int]$restoreSequence[0][1] -ge $startServicesSequence) {
+        throw 'The start-type restoration must run after InstallServices and before StartServices, only when a restore command was selected.'
+    }
+    foreach ($setter in $expectedSetters.Keys) {
+        $startValue, $condition = $expectedSetters[$setter]
+        # msidbCustomActionTypeTextData + msidbCustomActionTypeProperty (51).
+        $setterRows = @(Get-Rows "SELECT `Type`, `Source`, `Target` FROM `CustomAction` WHERE `Action`='$setter'")
+        $setterSequence = @(Get-Rows "SELECT `Condition`, `Sequence` FROM `InstallExecuteSequence` WHERE `Action`='$setter'")
+        if ($setterRows.Count -ne 1 -or [int]$setterRows[0][0] -ne 51 -or
+            [string]$setterRows[0][1] -cne $restoreAction -or
+            [string]$setterRows[0][2] -cne """$($expectedToolFolder)sc.exe"" config ProxiFyreService start= $startValue" -or
+            $setterSequence.Count -ne 1 -or [string]$setterSequence[0][0] -cne $condition -or
+            [int]$setterSequence[0][1] -ge [int]$restoreSequence[0][1]) {
+            throw "The MSI must select the '$startValue' start-type restoration only for a matching previous service configuration."
+        }
+    }
+
     $shortcuts = @(Get-Rows 'SELECT `Name`, `Target` FROM `Shortcut`')
     if ($shortcuts.Count -ne 2 -or @($shortcuts | Where-Object { $_[1] -notmatch 'ProxiFyreUI\.exe' }).Count -ne 0) {
         throw 'Both installer shortcuts must launch ProxiFyreUI.exe.'
