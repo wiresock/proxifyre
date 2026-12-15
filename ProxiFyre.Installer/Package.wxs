@@ -199,39 +199,90 @@
     </Property>
 
     <!--
+      The two search results above are public (secure) properties so they
+      reach the server-side execute sequence after the UI handoff, but
+      AppSearch only overwrites them when the registry value exists. Clear
+      both before AppSearch in each sequence, so a value given on the msiexec
+      command line, such as PROXIFYRE_SERVICE_DELAYED_AUTOSTART=#1, cannot
+      change the reapplied start type. ProxiFyreServiceStartUnset is never
+      defined, so it formats to an empty string, which removes the property.
+    -->
+    <SetProperty
+        Id="PROXIFYRE_SERVICE_START"
+        Action="ClearProxiFyreServiceStart"
+        Value="[ProxiFyreServiceStartUnset]"
+        Sequence="both"
+        Before="AppSearch" />
+    <SetProperty
+        Id="PROXIFYRE_SERVICE_DELAYED_AUTOSTART"
+        Action="ClearProxiFyreServiceDelayedAutostart"
+        Value="[ProxiFyreServiceStartUnset]"
+        Sequence="both"
+        Before="AppSearch" />
+
+    <!--
       Only a non-default start type that existed before this upgrade or repair
       is reapplied: 2 (automatic), 2 with DelayedAutostart=1 (automatic,
       delayed start), or 4 (disabled). Demand start (3) needs no action, and a
-      first installation has no previous service to read.
+      first installation has no previous service to read. The selected sc.exe
+      command is passed as CustomActionData to two actions:
 
-      The deferred action runs sc.exe through WixQuietExec as LocalSystem,
-      after InstallServices and before StartServices, and logs the command
+      - RestoreProxiFyreServiceStartType runs after InstallServices and before
+        StartServices, because InstallServices registers the new service as
+        demand-start.
+      - RollbackProxiFyreServiceStartType is its rollback counterpart for a
+        major upgrade that fails after RemoveExistingProducts. Rollback undoes
+        the script in reverse order, so scheduling it just before
+        RemoveExistingProducts makes it run after Windows Installer has
+        registered the old product's service again.
+
+      Both run sc.exe through WixQuietExec as LocalSystem and log the command
       output in the MSI log. Return="ignore" is deliberate: the product files
-      and the service are already correctly installed at that point, and
-      rolling back a whole upgrade because a preference could not be reapplied
-      would leave the user worse off than a demand-start service.
+      and the service are already correctly installed when the forward action
+      runs, and rolling back a whole upgrade, or failing a rollback, because a
+      preference could not be reapplied would leave the user worse off than a
+      demand-start service.
     -->
     <SetProperty
-        Id="RestoreProxiFyreServiceStartType"
-        Action="SetRestoreProxiFyreServiceStartTypeAuto"
+        Id="ProxiFyreServiceStartTypeCommand"
+        Action="SetProxiFyreServiceStartTypeCommandAuto"
         Value="&quot;$(NativeSystemToolFolder)sc.exe&quot; config ProxiFyreService start= auto"
         Sequence="execute"
-        Before="RestoreProxiFyreServiceStartType"
+        Before="SetRollbackProxiFyreServiceStartType"
         Condition="(WIX_UPGRADE_DETECTED OR Installed) AND NOT (REMOVE~=&quot;ALL&quot;) AND ($EngineComponent = 3) AND PROXIFYRE_SERVICE_START = &quot;#2&quot; AND NOT (PROXIFYRE_SERVICE_DELAYED_AUTOSTART = &quot;#1&quot;)" />
     <SetProperty
-        Id="RestoreProxiFyreServiceStartType"
-        Action="SetRestoreProxiFyreServiceStartTypeDelayedAuto"
+        Id="ProxiFyreServiceStartTypeCommand"
+        Action="SetProxiFyreServiceStartTypeCommandDelayedAuto"
         Value="&quot;$(NativeSystemToolFolder)sc.exe&quot; config ProxiFyreService start= delayed-auto"
         Sequence="execute"
-        Before="RestoreProxiFyreServiceStartType"
+        Before="SetRollbackProxiFyreServiceStartType"
         Condition="(WIX_UPGRADE_DETECTED OR Installed) AND NOT (REMOVE~=&quot;ALL&quot;) AND ($EngineComponent = 3) AND PROXIFYRE_SERVICE_START = &quot;#2&quot; AND PROXIFYRE_SERVICE_DELAYED_AUTOSTART = &quot;#1&quot;" />
     <SetProperty
-        Id="RestoreProxiFyreServiceStartType"
-        Action="SetRestoreProxiFyreServiceStartTypeDisabled"
+        Id="ProxiFyreServiceStartTypeCommand"
+        Action="SetProxiFyreServiceStartTypeCommandDisabled"
         Value="&quot;$(NativeSystemToolFolder)sc.exe&quot; config ProxiFyreService start= disabled"
         Sequence="execute"
-        Before="RestoreProxiFyreServiceStartType"
+        Before="SetRollbackProxiFyreServiceStartType"
         Condition="(WIX_UPGRADE_DETECTED OR Installed) AND NOT (REMOVE~=&quot;ALL&quot;) AND ($EngineComponent = 3) AND PROXIFYRE_SERVICE_START = &quot;#4&quot;" />
+    <SetProperty
+        Id="RollbackProxiFyreServiceStartType"
+        Value="[ProxiFyreServiceStartTypeCommand]"
+        Sequence="execute"
+        Before="RollbackProxiFyreServiceStartType"
+        Condition="ProxiFyreServiceStartTypeCommand" />
+    <SetProperty
+        Id="RestoreProxiFyreServiceStartType"
+        Value="[ProxiFyreServiceStartTypeCommand]"
+        Sequence="execute"
+        Before="RestoreProxiFyreServiceStartType"
+        Condition="ProxiFyreServiceStartTypeCommand" />
+    <CustomAction
+        Id="RollbackProxiFyreServiceStartType"
+        BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+        DllEntry="WixQuietExec"
+        Execute="rollback"
+        Impersonate="no"
+        Return="ignore" />
     <CustomAction
         Id="RestoreProxiFyreServiceStartType"
         BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
@@ -240,6 +291,10 @@
         Impersonate="no"
         Return="ignore" />
     <InstallExecuteSequence>
+      <Custom
+          Action="RollbackProxiFyreServiceStartType"
+          Before="RemoveExistingProducts"
+          Condition="RollbackProxiFyreServiceStartType" />
       <Custom
           Action="RestoreProxiFyreServiceStartType"
           After="InstallServices"
