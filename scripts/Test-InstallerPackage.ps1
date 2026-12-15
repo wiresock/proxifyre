@@ -172,14 +172,16 @@ try {
     }
 
     # The captured values are public so they cross the UI-to-server handoff,
-    # which also makes them settable on the command line. Each sequence must
-    # clear them, unconditionally and before AppSearch, by formatting a
-    # never-defined property to an empty value.
+    # which also makes them settable on the command line. They are cleared,
+    # unconditionally and before AppSearch, by formatting a never-defined
+    # property to an empty value. Type 307 is 51 plus
+    # msidbCustomActionTypeFirstSequence (256): the execute-sequence copy is
+    # skipped after the UI sequence ran, just as AppSearch itself is, so the
+    # values the client found survive the handoff.
     $unsetProperty = 'ProxiFyreServiceStartUnset'
     $authoredStartTypeProperties = @(Get-Rows (
         "SELECT ``Property`` FROM ``Property`` WHERE ``Property``='PROXIFYRE_SERVICE_START' OR " +
-        "``Property``='PROXIFYRE_SERVICE_DELAYED_AUTOSTART' OR ``Property``='$unsetProperty' OR " +
-        "``Property``='ProxiFyreServiceStartTypeCommand'"))
+        "``Property``='PROXIFYRE_SERVICE_DELAYED_AUTOSTART' OR ``Property``='$unsetProperty'"))
     if ($authoredStartTypeProperties.Count -ne 0) {
         throw 'The service start-type properties must not have authored defaults.'
     }
@@ -189,7 +191,7 @@ try {
     }
     foreach ($clearAction in $expectedClearActions.Keys) {
         $clearRows = @(Get-CustomActionRow -Action $clearAction)
-        if ($clearRows.Count -ne 1 -or [int]$clearRows[0][0] -ne 51 -or
+        if ($clearRows.Count -ne 1 -or [int]$clearRows[0][0] -ne 307 -or
             [string]$clearRows[0][1] -cne $expectedClearActions[$clearAction] -or
             [string]$clearRows[0][2] -cne "[$unsetProperty]") {
             throw "The MSI must clear $($expectedClearActions[$clearAction]) with an empty formatted value."
@@ -205,82 +207,28 @@ try {
     }
 
     $restoreAction = 'RestoreProxiFyreServiceStartType'
-    $removeRollbackAction = 'RollbackProxiFyreServiceStartTypeOnRemove'
-    $reinstallRollbackAction = 'RollbackProxiFyreServiceStartTypeOnReinstall'
-    $commandProperty = 'ProxiFyreServiceStartTypeCommand'
     $executeTable = 'InstallExecuteSequence'
-    $installInitializeSequence = Get-StandardActionSequence -Table $executeTable -Action 'InstallInitialize'
-    $removeExistingProductsSequence = Get-StandardActionSequence -Table $executeTable -Action 'RemoveExistingProducts'
-    $deleteServicesSequence = Get-StandardActionSequence -Table $executeTable -Action 'DeleteServices'
     $installServicesSequence = Get-StandardActionSequence -Table $executeTable -Action 'InstallServices'
     $startServicesSequence = Get-StandardActionSequence -Table $executeTable -Action 'StartServices'
-    if ($removeExistingProductsSequence -le $installInitializeSequence -or
-        $removeExistingProductsSequence -ge $deleteServicesSequence) {
-        throw 'RemoveExistingProducts must stay between InstallInitialize and DeleteServices.'
+    # Type bits: Dll + BinaryData (1), Continue (64), InScript (1024), NoImpersonate (2048).
+    $restoreRows = @(Get-CustomActionRow -Action $restoreAction)
+    if ($restoreRows.Count -ne 1 -or [int]$restoreRows[0][0] -ne 3137 -or
+        [string]$restoreRows[0][1] -cne $expectedQuietExecBinary -or
+        [string]$restoreRows[0][2] -cne 'WixQuietExec') {
+        throw 'The start-type restoration must be a deferred, no-impersonate, non-failing WixQuietExec action.'
+    }
+    $restoreSequence = @(Get-SequenceRow -Table $executeTable -Action $restoreAction)
+    if ($restoreSequence.Count -ne 1 -or [string]$restoreSequence[0][0] -cne $restoreAction -or
+        [int]$restoreSequence[0][1] -le $installServicesSequence -or
+        [int]$restoreSequence[0][1] -ge $startServicesSequence) {
+        throw 'The start-type restoration must run after InstallServices and before StartServices, only when a restore command was selected.'
     }
 
-    # Type bits: Dll + BinaryData (1), Continue (64), InScript (1024),
-    # NoImpersonate (2048); a rollback action adds Rollback (256).
-    $deferredActions = @(
-        @{ Action = $restoreAction; Type = 3137; Kind = 'deferred' },
-        @{ Action = $removeRollbackAction; Type = 3393; Kind = 'rollback' },
-        @{ Action = $reinstallRollbackAction; Type = 3393; Kind = 'rollback' }
-    )
-    foreach ($deferred in $deferredActions) {
-        $actionRows = @(Get-CustomActionRow -Action $deferred.Action)
-        if ($actionRows.Count -ne 1 -or [int]$actionRows[0][0] -ne $deferred.Type -or
-            [string]$actionRows[0][1] -cne $expectedQuietExecBinary -or
-            [string]$actionRows[0][2] -cne 'WixQuietExec') {
-            throw "$($deferred.Action) must be a $($deferred.Kind), no-impersonate, non-failing WixQuietExec action."
-        }
-    }
-
-    # A rollback action undoes what follows it, so each one must come right
-    # before the action it protects: during rollback it then runs after that
-    # action has re-registered or reconfigured the service. Neither may sit
-    # between InstallInitialize and RemoveExistingProducts (ICE63).
-    $scheduledActions = @(
-        @{ Action = $restoreAction; After = $installServicesSequence; Before = $startServicesSequence; Name = 'after InstallServices and before StartServices' },
-        @{ Action = $removeRollbackAction; After = $removeExistingProductsSequence; Before = $deleteServicesSequence; Name = 'after RemoveExistingProducts and before DeleteServices' },
-        @{ Action = $reinstallRollbackAction; After = $deleteServicesSequence; Before = $installServicesSequence; Name = 'after DeleteServices and before InstallServices' }
-    )
-    $actionSequences = @{}
-    foreach ($scheduled in $scheduledActions) {
-        $sequenceRow = @(Get-SequenceRow -Table $executeTable -Action $scheduled.Action)
-        if ($sequenceRow.Count -ne 1 -or [string]$sequenceRow[0][0] -cne $scheduled.Action -or
-            [int]$sequenceRow[0][1] -le $scheduled.After -or
-            [int]$sequenceRow[0][1] -ge $scheduled.Before) {
-            throw "$($scheduled.Action) must run $($scheduled.Name), only when its command was selected."
-        }
-        $actionSequences[$scheduled.Action] = [int]$sequenceRow[0][1]
-    }
-
-    $copySetters = @{
-        $removeRollbackAction = 'ProxiFyreServiceStartTypeCommand AND REMOVE~="ALL" AND ($EngineComponent = 2)'
-        $reinstallRollbackAction = 'ProxiFyreServiceStartTypeCommand AND Installed AND NOT (REMOVE~="ALL") AND ($EngineComponent = 3)'
-        $restoreAction = 'ProxiFyreServiceStartTypeCommand AND NOT (REMOVE~="ALL") AND ($EngineComponent = 3)'
-    }
-    $copySetterSequences = @()
-    foreach ($targetAction in $copySetters.Keys) {
-        $copySetter = "Set$targetAction"
-        $copyRows = @(Get-CustomActionRow -Action $copySetter)
-        $copySequence = @(Get-SequenceRow -Table $executeTable -Action $copySetter)
-        if ($copyRows.Count -ne 1 -or [int]$copyRows[0][0] -ne 51 -or
-            [string]$copyRows[0][1] -cne $targetAction -or
-            [string]$copyRows[0][2] -cne "[$commandProperty]" -or
-            $copySequence.Count -ne 1 -or [string]$copySequence[0][0] -cne $copySetters[$targetAction] -or
-            [int]$copySequence[0][1] -ge $actionSequences[$targetAction]) {
-            throw "The MSI must pass the selected start-type command to $targetAction as CustomActionData."
-        }
-        $copySetterSequences += [int]$copySequence[0][1]
-    }
-    $firstCopySetterSequence = ($copySetterSequences | Measure-Object -Minimum).Minimum
-
-    $commonSelectionCondition = '(WIX_UPGRADE_DETECTED OR Installed)'
+    $commonRestoreCondition = '(WIX_UPGRADE_DETECTED OR Installed) AND NOT (REMOVE~="ALL") AND ($EngineComponent = 3)'
     $expectedSetters = @{
-        'SetProxiFyreServiceStartTypeCommandAuto' = @('auto', "$commonSelectionCondition AND PROXIFYRE_SERVICE_START = ""#2"" AND NOT (PROXIFYRE_SERVICE_DELAYED_AUTOSTART = ""#1"")")
-        'SetProxiFyreServiceStartTypeCommandDelayedAuto' = @('delayed-auto', "$commonSelectionCondition AND PROXIFYRE_SERVICE_START = ""#2"" AND PROXIFYRE_SERVICE_DELAYED_AUTOSTART = ""#1""")
-        'SetProxiFyreServiceStartTypeCommandDisabled' = @('disabled', "$commonSelectionCondition AND PROXIFYRE_SERVICE_START = ""#4""")
+        'SetRestoreProxiFyreServiceStartTypeAuto' = @('auto', "$commonRestoreCondition AND PROXIFYRE_SERVICE_START = ""#2"" AND NOT (PROXIFYRE_SERVICE_DELAYED_AUTOSTART = ""#1"")")
+        'SetRestoreProxiFyreServiceStartTypeDelayedAuto' = @('delayed-auto', "$commonRestoreCondition AND PROXIFYRE_SERVICE_START = ""#2"" AND PROXIFYRE_SERVICE_DELAYED_AUTOSTART = ""#1""")
+        'SetRestoreProxiFyreServiceStartTypeDisabled' = @('disabled', "$commonRestoreCondition AND PROXIFYRE_SERVICE_START = ""#4""")
     }
     foreach ($setter in $expectedSetters.Keys) {
         $startValue, $condition = $expectedSetters[$setter]
@@ -288,13 +236,17 @@ try {
         $setterRows = @(Get-CustomActionRow -Action $setter)
         $setterSequence = @(Get-SequenceRow -Table $executeTable -Action $setter)
         if ($setterRows.Count -ne 1 -or [int]$setterRows[0][0] -ne 51 -or
-            [string]$setterRows[0][1] -cne $commandProperty -or
+            [string]$setterRows[0][1] -cne $restoreAction -or
             [string]$setterRows[0][2] -cne """$($expectedToolFolder)sc.exe"" config ProxiFyreService start= $startValue" -or
             $setterSequence.Count -ne 1 -or [string]$setterSequence[0][0] -cne $condition -or
-            [int]$setterSequence[0][1] -le $removeExistingProductsSequence -or
-            [int]$setterSequence[0][1] -ge $firstCopySetterSequence) {
-            throw "The MSI must select the '$startValue' start-type command only for a matching previous service configuration."
+            [int]$setterSequence[0][1] -ge [int]$restoreSequence[0][1]) {
+            throw "The MSI must select the '$startValue' start-type restoration only for a matching previous service configuration."
         }
+    }
+    $rollbackActions = @(Get-Rows 'SELECT `Action` FROM `CustomAction`' |
+        Where-Object { ([string]$_[0]).StartsWith('RollbackProxiFyreServiceStartType') })
+    if ($rollbackActions.Count -ne 0) {
+        throw 'Rollback of the service start type is left to Windows Installer; a rollback action must not reappear without an ICE63-safe position.'
     }
 
     $shortcuts = @(Get-Rows 'SELECT `Name`, `Target` FROM `Shortcut`')
