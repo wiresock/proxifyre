@@ -31,42 +31,42 @@ WiX 6 runs WixStdBA in a separate process, whose window does not inherit `Bundle
 
 ## Architecture-specific artifacts
 
-For version `2.10.0`, the packaging script emits these four current-version files beneath `bin\installer\<x86|x64|ARM64>\Release\`:
+For version `2.10.1`, the packaging script emits these four current-version files beneath `bin\installer\<x86|x64|ARM64>\Release\`:
 
 ```text
-ProxiFyre-2.10.0-win-x86.msi
-ProxiFyre-2.10.0-win-x86.msi.sha256
-ProxiFyre-2.10.0-win-x86-setup.exe
-ProxiFyre-2.10.0-win-x86-setup.exe.sha256
+ProxiFyre-2.10.1-win-x86.msi
+ProxiFyre-2.10.1-win-x86.msi.sha256
+ProxiFyre-2.10.1-win-x86-setup.exe
+ProxiFyre-2.10.1-win-x86-setup.exe.sha256
 ```
 
 The x64 and ARM64 directories use `x64` and `arm64` in the corresponding filenames. Use the package matching the machine's native Windows architecture. The bootstrapper checks that architecture before acquisition because Windows Packet Filter is a kernel driver; for example, the x86 setup deliberately does not use Windows' x86 emulation on an x64 machine. All five first-party architecture-bound runtime PE files (`ProxiFyre.exe`, the native UI host, both managed assemblies, and `socksify.dll`) plus the two native setup-helper DLLs are checked against the requested architecture before packaging.
 
 WiX materializes the verified, uncompressed Visual C++ and Windows Packet Filter source payloads while linking the bundle. The packaging script confines those layout byproducts to its guarded temporary staging directory and deletes them after validation. The script creates only the four current-version `ProxiFyre-*` files above; it does not clean unrelated or older files already in the selected output directory, and `-Force` replaces only those exact four paths. It refuses to build when either external prerequisite filename is already present in that directory so a stale layout cannot silently become an offline package. Setup must acquire missing prerequisites from their pinned official URLs or find them in Burn's package cache.
 
-For the `v2.10.0` tag, the release workflow publishes exactly these 18 build assets; GitHub also adds its two standard source-code archives:
+For the `v2.10.1` tag, the release workflow publishes exactly these 18 build assets; GitHub also adds its two standard source-code archives:
 
 ```text
-ProxiFyre-v2.10.0-x86.zip
-ProxiFyre-v2.10.0-x86.zip.sha256
-ProxiFyre-2.10.0-win-x86.msi
-ProxiFyre-2.10.0-win-x86.msi.sha256
-ProxiFyre-2.10.0-win-x86-setup.exe
-ProxiFyre-2.10.0-win-x86-setup.exe.sha256
+ProxiFyre-v2.10.1-x86.zip
+ProxiFyre-v2.10.1-x86.zip.sha256
+ProxiFyre-2.10.1-win-x86.msi
+ProxiFyre-2.10.1-win-x86.msi.sha256
+ProxiFyre-2.10.1-win-x86-setup.exe
+ProxiFyre-2.10.1-win-x86-setup.exe.sha256
 
-ProxiFyre-v2.10.0-x64.zip
-ProxiFyre-v2.10.0-x64.zip.sha256
-ProxiFyre-2.10.0-win-x64.msi
-ProxiFyre-2.10.0-win-x64.msi.sha256
-ProxiFyre-2.10.0-win-x64-setup.exe
-ProxiFyre-2.10.0-win-x64-setup.exe.sha256
+ProxiFyre-v2.10.1-x64.zip
+ProxiFyre-v2.10.1-x64.zip.sha256
+ProxiFyre-2.10.1-win-x64.msi
+ProxiFyre-2.10.1-win-x64.msi.sha256
+ProxiFyre-2.10.1-win-x64-setup.exe
+ProxiFyre-2.10.1-win-x64-setup.exe.sha256
 
-ProxiFyre-v2.10.0-ARM64.zip
-ProxiFyre-v2.10.0-ARM64.zip.sha256
-ProxiFyre-2.10.0-win-arm64.msi
-ProxiFyre-2.10.0-win-arm64.msi.sha256
-ProxiFyre-2.10.0-win-arm64-setup.exe
-ProxiFyre-2.10.0-win-arm64-setup.exe.sha256
+ProxiFyre-v2.10.1-ARM64.zip
+ProxiFyre-v2.10.1-ARM64.zip.sha256
+ProxiFyre-2.10.1-win-arm64.msi
+ProxiFyre-2.10.1-win-arm64.msi.sha256
+ProxiFyre-2.10.1-win-arm64-setup.exe
+ProxiFyre-2.10.1-win-arm64-setup.exe.sha256
 ```
 
 Installer filenames use the normalized lowercase architecture tokens `x86`, `x64`, and `arm64`. ZIP filenames retain the workflow matrix labels `x86`, `x64`, and `ARM64` and include the leading `v` from the release tag. Pull-request and manual non-tag runs use `ProxiFyre-ci-<run-id>-<matrix-platform>.zip` instead; they never publish a GitHub release. No release asset contains an offline copy of the Visual C++ or Windows Packet Filter installers.
@@ -122,9 +122,13 @@ The MSI declaratively installs:
 - display name `ProxiFyre Service`;
 - executable `ProxiFyre.exe` from the installed directory;
 - account `LocalSystem`;
-- start type **demand/manual**;
+- start type **demand/manual** for a new installation;
 - error control `normal`;
 - service dependency `NDISRD`.
+
+A major upgrade or repair keeps a start type that an administrator changed after installation. Windows Installer removes the old product, including its service registration, before it registers the new service, and a repair reapplies the authored start type. The MSI therefore reads `Start` and `DelayedAutostart` under `HKLM\SYSTEM\CurrentControlSet\Services\ProxiFyreService` during AppSearch, before anything is removed. After `InstallServices`, a deferred custom action running as LocalSystem reapplies **Automatic**, **Automatic (Delayed Start)**, or **Disabled** with `sc.exe config`. Manual needs no action, and a new installation has no previous service, so it stays demand-start. Both values are cleared before AppSearch, so they cannot be supplied on the msiexec command line. The command and its output are recorded in the MSI log. A failure to reapply the start type is logged but does not fail or roll back the upgrade; the service is then left as demand-start.
+
+An upgrade or repair keeps the start type but does not start the service again: Windows Installer stops the running service before it replaces the files, and the installer never starts it. Start it from the GUI or with `sc start ProxiFyreService`, or restart Windows if the service is set to start automatically. If an upgrade fails and Windows Installer rolls back, the previous version is restored with its `Start` value, but `DelayedAutostart` is not restored, so an Automatic (Delayed Start) service comes back as plain Automatic; Automatic and Disabled survive a rollback unchanged (verified in a live run).
 
 The installer deliberately does not start the service. A new installation has no live proxy configuration yet, so the user first opens ProxiFyreUI, creates or reviews `app-config.json`, and starts the service from the GUI. During uninstall Windows Installer stops the service, waits for it, and removes only the `ProxiFyreService` registration.
 
@@ -203,7 +207,7 @@ Windows Packet Filter is a separate third-party product. Its licensing terms and
 Use the MSI directly only when the required .NET Framework, architecture-matched Visual C++ runtime, and Windows Packet Filter have already been provisioned:
 
 ```powershell
-msiexec.exe /i .\ProxiFyre-2.10.0-win-x64.msi
+msiexec.exe /i .\ProxiFyre-2.10.1-win-x64.msi
 ```
 
 On a clean machine without the compatible runtime files or registered driver/file version, the MSI exits with an actionable message directing the user to the setup executable and official prerequisite sources. It does not download prerequisites. It also never downloads .NET Framework: x86 and x64 packages require .NET Framework 4.7.2 or later, and the ARM64 package requires .NET Framework 4.8.1 or later.
@@ -212,15 +216,15 @@ Enterprise deployment can cache and validate .NET Framework and the official Vis
 
 ## Version source and release workflow
 
-`Directory.Build.props` is the repository's authoritative release-version source. For this release it defines `ProxiFyreReleaseVersion` as `2.10.0`, supplies that value as the default MSBuild `Version`, derives the four-part native resource tuple, and supplies the canonical repository identity. An explicit `/p:Version` remains available for controlled build and test scenarios, but the supported packaging script checks the `FileVersion` and `ProductVersion` of all five architecture-bound first-party runtime PE files and both native setup-helper DLLs against the same three-part value passed through `-Version`. It also verifies the MSI product version and Burn registration/display version. This prevents a package named for one release from silently containing binaries or setup helpers from another.
+`Directory.Build.props` is the repository's authoritative release-version source. For this release it defines `ProxiFyreReleaseVersion` as `2.10.1`, supplies that value as the default MSBuild `Version`, derives the four-part native resource tuple, and supplies the canonical repository identity. An explicit `/p:Version` remains available for controlled build and test scenarios, but the supported packaging script checks the `FileVersion` and `ProductVersion` of all five architecture-bound first-party runtime PE files and both native setup-helper DLLs against the same three-part value passed through `-Version`. It also verifies the MSI product version and Burn registration/display version. This prevents a package named for one release from silently containing binaries or setup helpers from another.
 
-The release workflow reads `ProxiFyreReleaseVersion` directly rather than deriving a version from an arbitrary tag. A publishing tag must match it byte-for-byte with one leading `v`: repository version `2.10.0` accepts only tag `v2.10.0`. Mismatched tags, extra leading zeroes, and prerelease suffixes fail before compilation. Windows Installer receives the canonical three-part value without `v`; prerelease versions are intentionally unsupported because MSI cannot preserve SemVer prerelease ordering safely.
+The release workflow reads `ProxiFyreReleaseVersion` directly rather than deriving a version from an arbitrary tag. A publishing tag must match it byte-for-byte with one leading `v`: repository version `2.10.1` accepts only tag `v2.10.1`. Mismatched tags, extra leading zeroes, and prerelease suffixes fail before compilation. Windows Installer receives the canonical three-part value without `v`; prerelease versions are intentionally unsupported because MSI cannot preserve SemVer prerelease ordering safely.
 
 Pull requests and manual `workflow_dispatch` runs build the same repository version but label their ZIPs `ci-<run-id>` and do not create a GitHub release. Tag builds run the x86, x64, and ARM64 Release matrix, run the managed test suite on the x64 leg, validate the unsigned payload and both installer packages on every leg, and upload the ZIP, MSI, online setup, and SHA-256 sidecars. The publishing job waits for all three architecture jobs, so a failed leg cannot create a partial release, then generates release notes and uses a draft-upload-publish sequence so the release is not exposed with a partial asset set. Repository-level GitHub release immutability, when enabled, remains a repository setting rather than something this workflow configures. The exact tag asset names are listed under [Architecture-specific artifacts](#architecture-specific-artifacts).
 
 ## Upgrade, repair, and uninstall
 
-The MSI uses a major-upgrade relationship and rejects downgrades. Release tags use canonical `vMAJOR.MINOR.PATCH`; binaries and MSI ProductVersion use the corresponding `MAJOR.MINOR.PATCH` value from `Directory.Build.props`. Use the same processor architecture for an in-place upgrade. A repair or upgrade reconciles the product files, service registration, shortcuts, application-directory ACL, and the two firewall rules without creating duplicate rules.
+The MSI uses a major-upgrade relationship and rejects downgrades. Release tags use canonical `vMAJOR.MINOR.PATCH`; binaries and MSI ProductVersion use the corresponding `MAJOR.MINOR.PATCH` value from `Directory.Build.props`. Use the same processor architecture for an in-place upgrade. A repair or upgrade reconciles the product files, service registration, shortcuts, application-directory ACL, and the two firewall rules without creating duplicate rules. It keeps the service start type selected before the upgrade or repair (see [Service](#service)).
 
 Because `app-config.json`, its backup, and logs are not Windows Installer components, they survive repair, upgrade, and uninstall. An uninstall removes product files, shortcuts, Add/Remove Programs registration, `ProxiFyreService`, and the two ProxiFyre firewall rules. It leaves the user configuration, backup, logs, GUI preferences, Visual C++ runtime, and Windows Packet Filter in place.
 
@@ -241,9 +245,9 @@ msbuild .\ProxiFyreSetupBootstrapper\ProxiFyreSetupBootstrapper.vcxproj -t:Resto
 msbuild .\ProxiFyreSetupEngineExtension\ProxiFyreSetupEngineExtension.vcxproj -t:Restore -v:minimal -p:RestoreLockedMode=true -p:RestoreConfigFile="$PWD\NuGet.Installer.Config"
 dotnet restore .\ProxiFyre.Installer\ProxiFyre.Installer.wixproj --configfile .\NuGet.Installer.Config --locked-mode
 dotnet restore .\ProxiFyre.Bundle\ProxiFyre.Bundle.wixproj --configfile .\NuGet.Installer.Config --locked-mode
-msbuild .\socksify.sln -t:Rebuild -v:minimal -p:Configuration=Release -p:Platform=x64 -p:Version=2.10.0
+msbuild .\socksify.sln -t:Rebuild -v:minimal -p:Configuration=Release -p:Platform=x64 -p:Version=2.10.1
 vstest.console.exe .\bin\tests\x64\Release\ProxiFyre.Tests.dll /TestAdapterPath:.\packages\NUnit3TestAdapter.4.6.0\build\net462 /Platform:x64
-pwsh -File .\scripts\Build-Installer.ps1 -Platform x64 -Version 2.10.0 -NoRestore
+pwsh -File .\scripts\Build-Installer.ps1 -Platform x64 -Version 2.10.1 -NoRestore
 ```
 
 Keep the three legacy `packages.config` restores separate from the locked native-helper and WiX restores. A solution-wide NuGet CLI restore does not preserve the reviewed restore boundary for the SDK-style installer projects. `NuGet.Installer.Config` and each package lock file constrain the two native setup helpers and both WiX projects to the reviewed package graph; `-NoRestore` is valid only after all four locked restores above succeed.
@@ -253,7 +257,7 @@ Repeat with `x86` and `ARM64`. Run architecture-specific tests only on a matchin
 ```powershell
 pwsh -File .\scripts\Build-Installer.ps1 `
   -Platform x64 `
-  -Version 2.10.0 `
+  -Version 2.10.1 `
   -WindowsPacketFilterMsiPath C:\staging\Windows.Packet.Filter.3.6.2.1.x64.msi `
   -VisualCppRedistributablePath C:\staging\VC_redist.x64.exe `
   -NoRestore
@@ -268,7 +272,7 @@ Alternatively, pass `-DownloadCacheDirectory <folder>`: a prerequisite found the
 Every published ZIP, MSI, and setup executable has a `.sha256` sidecar. `Build-Installer.ps1` writes the MSI and setup sidecars, and the release workflow writes the ZIP sidecar:
 
 ```powershell
-$artifact = '.\ProxiFyre-2.10.0-win-x64-setup.exe'
+$artifact = '.\ProxiFyre-2.10.1-win-x64-setup.exe'
 $expected = ((Get-Content "$artifact.sha256" -Raw) -split '\s+')[0].ToLowerInvariant()
 $actual = (Get-FileHash $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($actual -cne $expected) { throw "SHA-256 mismatch for $artifact" }
@@ -309,6 +313,7 @@ Coverage labels used below:
 | Standalone MSI without compatible WPF | MSI exits with the actionable prerequisite message and makes no product installation. | Manual; launch-condition authoring is automated/static. |
 | Setup architecture does not match native Windows | Setup exits with an actionable architecture message before acquiring WPF or changing the machine. | Manual on each mismatched host; the compiled WixStdBA condition is automated/static. |
 | ProxiFyre service installation | `ProxiFyreService` exists as LocalSystem, demand-start, dependent on `NDISRD`, and remains stopped initially. | Service table is automated/static; actual SCM state is manual. |
+| Service start type across upgrade or repair | After a major upgrade or repair, `ProxiFyreService` keeps Automatic, Automatic (Delayed Start), or Disabled if that was set before; Manual stays Manual and a new installation is Manual. | Search, custom-action, and sequencing rows are automated/static; actual SCM state is manual. |
 | ProxiFyre service startup | After a valid configuration is saved, the GUI starts the service and SCM starts the `NDISRD` dependency as required. | Runtime probe/state logic has automated tests; actual driver/service startup is manual. |
 | GUI startup | Start Menu and optional desktop shortcuts launch one elevated `ProxiFyreUI.exe` instance. | Shortcut targets are automated/static; elevation, CLR startup, icon, and single-instance behavior are manual. |
 | Firewall rule creation | Exactly one TCP-In and one UDP-In program rule target installed `ProxiFyre.exe` with all profiles and no fixed port. | Firewall table/count/target are automated/static; Windows Firewall state is manual. |
