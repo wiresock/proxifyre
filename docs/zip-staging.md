@@ -2,6 +2,8 @@
 
 The ZIP contains the application payload. Install the architecture-matched .NET Framework, Visual C++ runtime, and Windows Packet Filter first; see the [installer prerequisites](installer.md). Setup remains the recommended deployment method. ZIP staging does not create shortcuts, firewall rules, or a service registration. After staging, open `ProxiFyreUI.exe`, configure the engine, and use **Install Service** if needed.
 
+**Install Service** runs `ProxiFyre.exe install`, which since 2.11.0 registers the service as Manual. Earlier versions did not set a start mode, so Topshelf 4.3 registered the service as Automatic, its built-in default. Use the **Startup type** selector in the GUI to change it afterwards; see [Service startup type](gui.md#service-startup-type).
+
 ## Ownership and permissions
 
 A Release GUI can run from a non-default directory on a directly mounted fixed local volume. The launcher checks the whole directory chain, including the volume root, and the required payload files. It rejects reparse points, user-controlled paths, unexpected executable modules, and modified pinned configuration files. A directory under `Program Files` is not automatically trusted.

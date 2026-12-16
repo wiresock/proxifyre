@@ -447,6 +447,44 @@ namespace ProxiFyre.Tests
             });
         }
 
+        [TestCase(ProxiFyreServiceStartType.Automatic)]
+        [TestCase(ProxiFyreServiceStartType.AutomaticDelayed)]
+        public void PartialChangeToAutomaticTypeIsInEffectWhenReportedAsRequested(
+            ProxiFyreServiceStartType requested)
+        {
+            var result = ServiceStartTypeChangeEvaluator.EvaluatePartial(
+                requested,
+                new ServiceStatusInfo(ProxiFyreServiceState.Stopped, null, requested),
+                new ServiceStartTypePartialChangeException(requested,
+                    new System.ComponentModel.Win32Exception(5)));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Success, Is.True);
+                Assert.That(result.Message, Does.Contain("now " +
+                    ServiceStartTypeMapper.ToDisplayString(requested)));
+                Assert.That(result.Message, Does.Contain("the requested startup type is in effect"));
+                Assert.That(result.Message, Does.Not.Contain("did not clear"));
+                Assert.That(result.Message, Does.Not.Contain("no effect"));
+                Assert.That(result.Message, Does.Contain("not started or stopped"));
+            });
+        }
+
+        [Test]
+        public void PartialChangeToManualKeepsStaleDelayedFlagWording()
+        {
+            var result = ServiceStartTypeChangeEvaluator.EvaluatePartial(
+                ProxiFyreServiceStartType.Manual,
+                new ServiceStatusInfo(ProxiFyreServiceState.Stopped, null,
+                    ProxiFyreServiceStartType.Manual),
+                new ServiceStartTypePartialChangeException(ProxiFyreServiceStartType.Manual,
+                    new System.ComponentModel.Win32Exception(5)));
+
+            Assert.That(result.Message, Does.Contain(
+                "Windows did not clear the old delayed-start setting, which has no effect " +
+                "while the service is not Automatic."));
+        }
+
         [Test]
         public void ExpectedCurrentStartTypeAllowsTheChangeOnlyWhenUnchanged()
         {

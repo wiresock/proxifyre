@@ -431,13 +431,19 @@ namespace ProxiFyreUI.Infrastructure
             var details = failure?.ToString();
             if (status.IsInstalled && status.StartType == requested)
             {
-                // Manual with a stale delayed flag: Windows ignores the flag unless the service
-                // is auto-start, so the requested startup type is in effect.
+                var explanation = requested == ProxiFyreServiceStartType.Manual
+                    // Manual with a stale delayed flag: Windows ignores the flag unless the
+                    // service is auto-start, so the requested startup type is in effect.
+                    ? ". Windows did not clear the old delayed-start setting, which has no effect " +
+                      "while the service is not Automatic."
+                    // Automatic or Automatic (Delayed Start): the reported type already includes
+                    // the delayed-start setting, so the requested type is in effect as reported.
+                    : ". Although Windows reported an error while updating the delayed-start " +
+                      "setting, the requested startup type is in effect.";
                 return ServiceOperationResult.Completed(status,
                     "The ProxiFyre service startup type is now " +
                     ServiceStartTypeMapper.ToDisplayString(requested) +
-                    ". Windows did not clear the old delayed-start setting, which has no effect " +
-                    "while the service is not Automatic. The service was not started or stopped.",
+                    explanation + " The service was not started or stopped.",
                     details);
             }
 
