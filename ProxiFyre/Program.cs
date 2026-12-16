@@ -645,6 +645,11 @@ namespace ProxiFyre
                         });
 
                         x.RunAsLocalSystem();
+                        // Topshelf 4.3 installs services as Automatic unless told otherwise
+                        // (InstallBuilder initializes its start mode to HostStartMode.Automatic).
+                        // Register demand start like the MSI so "install" never makes the
+                        // LocalSystem engine start at boot without an explicit choice.
+                        x.StartManually();
 
                         x.SetDescription("ProxiFyre - SOCKS5 ProxiFyre Service");
                         x.SetDisplayName("ProxiFyre Service");

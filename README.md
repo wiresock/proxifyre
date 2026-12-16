@@ -108,7 +108,7 @@ See the [configuration reference](docs/configuration.md) for matching rules, aut
 
 ## Windows GUI
 
-The GUI manages the existing engine rather than processing packets itself. It can edit and atomically save configuration, install or remove only the service registration, start and stop the service, follow logs, inspect resolved paths and versions, and remain available in the notification area. Only one GUI instance runs per Windows identity and terminal session.
+The GUI manages the existing engine rather than processing packets itself. It can edit and atomically save configuration, install or remove only the service registration, start and stop the service, choose whether the service starts with Windows (Manual, Automatic, or Automatic (Delayed Start)), follow logs, inspect resolved paths and versions, and remain available in the notification area. Only one GUI instance runs per Windows identity and terminal session.
 
 [![ProxiFyre live log viewer](docs/images/proxifyre-ui-logs.png)](docs/images/proxifyre-ui-logs.png)
 

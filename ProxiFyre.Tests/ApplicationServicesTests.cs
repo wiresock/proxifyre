@@ -788,6 +788,7 @@ namespace ProxiFyre.Tests
             public int RestartCalls { get; private set; }
             public int InstallCalls { get; private set; }
             public int UninstallCalls { get; private set; }
+            public int SetStartTypeCalls { get; private set; }
             public string LastInstallEnginePath { get; private set; }
             public string LastStartEnginePath { get; private set; }
             public string LastRestartEnginePath { get; private set; }
@@ -874,6 +875,16 @@ namespace ProxiFyre.Tests
                 cancellationToken.ThrowIfCancellationRequested();
                 UninstallCalls++;
                 throw new InvalidOperationException("Uninstall was not expected in this coordinator test.");
+            }
+
+            public Task<ServiceOperationResult> SetStartTypeAsync(ProxiFyreServiceStartType startType,
+                ProxiFyreServiceStartType expectedCurrentStartType, string expectedEnginePath,
+                Func<bool> preLaunchGuard, TimeSpan timeout, CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                SetStartTypeCalls++;
+                throw new InvalidOperationException(
+                    "Changing the startup type was not expected in this coordinator test.");
             }
 
             public void Dispose()

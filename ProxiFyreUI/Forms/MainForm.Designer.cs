@@ -99,6 +99,11 @@ namespace ProxiFyreUI.Forms
         private System.Windows.Forms.Label architectureValueLabel;
         private System.Windows.Forms.Button copyDiagnosticsButton;
         private System.Windows.Forms.Button uninstallServiceButton;
+        private System.Windows.Forms.GroupBox serviceStartupGroupBox;
+        private System.Windows.Forms.Label serviceStartTypeLabel;
+        private System.Windows.Forms.ComboBox serviceStartTypeComboBox;
+        private System.Windows.Forms.Button applyServiceStartTypeButton;
+        private System.Windows.Forms.Label serviceStartTypeNoteLabel;
         private System.Windows.Forms.Label uninstallNoteLabel;
         private System.Windows.Forms.Panel actionPanel;
         private System.Windows.Forms.Button reloadButton;
@@ -189,6 +194,11 @@ namespace ProxiFyreUI.Forms
             this.settingsTabPage = new System.Windows.Forms.TabPage();
             this.uninstallNoteLabel = new System.Windows.Forms.Label();
             this.uninstallServiceButton = new System.Windows.Forms.Button();
+            this.serviceStartupGroupBox = new System.Windows.Forms.GroupBox();
+            this.serviceStartTypeLabel = new System.Windows.Forms.Label();
+            this.serviceStartTypeComboBox = new System.Windows.Forms.ComboBox();
+            this.applyServiceStartTypeButton = new System.Windows.Forms.Button();
+            this.serviceStartTypeNoteLabel = new System.Windows.Forms.Label();
             this.diagnosticsGroupBox = new System.Windows.Forms.GroupBox();
             this.copyDiagnosticsButton = new System.Windows.Forms.Button();
             this.architectureValueLabel = new System.Windows.Forms.Label();
@@ -260,6 +270,7 @@ namespace ProxiFyreUI.Forms
             this.diagnosticsGroupBox.SuspendLayout();
             this.configurationSettingsGroupBox.SuspendLayout();
             this.dnsGroupBox.SuspendLayout();
+            this.serviceStartupGroupBox.SuspendLayout();
             this.engineSettingsGroupBox.SuspendLayout();
             this.actionPanel.SuspendLayout();
             this.statusStrip.SuspendLayout();
@@ -543,6 +554,7 @@ namespace ProxiFyreUI.Forms
             this.settingsTabPage.AutoScroll = true;
             this.settingsTabPage.Controls.Add(this.uninstallNoteLabel);
             this.settingsTabPage.Controls.Add(this.uninstallServiceButton);
+            this.settingsTabPage.Controls.Add(this.serviceStartupGroupBox);
             this.settingsTabPage.Controls.Add(this.dnsGroupBox);
             this.settingsTabPage.Controls.Add(this.diagnosticsGroupBox);
             this.settingsTabPage.Controls.Add(this.configurationSettingsGroupBox);
@@ -599,8 +611,17 @@ namespace ProxiFyreUI.Forms
             // Shown instead of the explanation while DNS Proxy mode points at a disabled rule.
             this.dnsProxyDisabledLabel.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) | System.Windows.Forms.AnchorStyles.Right))); this.dnsProxyDisabledLabel.ForeColor = System.Drawing.Color.DarkRed; this.dnsProxyDisabledLabel.Location = new System.Drawing.Point(13, 100); this.dnsProxyDisabledLabel.Name = "dnsProxyDisabledLabel"; this.dnsProxyDisabledLabel.Size = new System.Drawing.Size(880, 46); this.dnsProxyDisabledLabel.TabIndex = 8; this.dnsProxyDisabledLabel.Visible = false;
             this.enableDnsProxyRuleButton.Anchor = ((System.Windows.Forms.AnchorStyles)((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Right))); this.enableDnsProxyRuleButton.Location = new System.Drawing.Point(905, 96); this.enableDnsProxyRuleButton.Name = "enableDnsProxyRuleButton"; this.enableDnsProxyRuleButton.Size = new System.Drawing.Size(158, 27); this.enableDnsProxyRuleButton.TabIndex = 9; this.enableDnsProxyRuleButton.Text = "Enable rule"; this.enableDnsProxyRuleButton.UseVisualStyleBackColor = true; this.enableDnsProxyRuleButton.Visible = false; this.enableDnsProxyRuleButton.Click += new System.EventHandler(this.EnableDnsProxyRuleButton_Click);
-            this.uninstallServiceButton.Location = new System.Drawing.Point(10, 522); this.uninstallServiceButton.TabIndex = 4; this.uninstallServiceButton.Size = new System.Drawing.Size(125, 29); this.uninstallServiceButton.Text = "Uninstall service…"; this.uninstallServiceButton.UseVisualStyleBackColor = true; this.uninstallServiceButton.Click += new System.EventHandler(this.UninstallServiceButton_Click);
-            this.uninstallNoteLabel.AutoSize = true; this.uninstallNoteLabel.Location = new System.Drawing.Point(145, 529); this.uninstallNoteLabel.Text = "Uninstalling preserves " + ProxiFyre.Configuration.ProxiFyrePaths.ConfigurationFileName + ", its backup, and all log files.";
+            // Windows service startup type (SCM state, applied immediately; not part of app-config.json).
+            // The note label has a fixed width anchored left/right and room for two lines, so a long
+            // note wraps instead of clipping at the minimum window width.
+            this.serviceStartupGroupBox.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) | System.Windows.Forms.AnchorStyles.Right))); this.serviceStartupGroupBox.Location = new System.Drawing.Point(10, 520); this.serviceStartupGroupBox.Name = "serviceStartupGroupBox"; this.serviceStartupGroupBox.Size = new System.Drawing.Size(1078, 106); this.serviceStartupGroupBox.TabIndex = 4; this.serviceStartupGroupBox.TabStop = false; this.serviceStartupGroupBox.Text = "Windows service";
+            this.serviceStartupGroupBox.Controls.Add(this.serviceStartTypeNoteLabel); this.serviceStartupGroupBox.Controls.Add(this.applyServiceStartTypeButton); this.serviceStartupGroupBox.Controls.Add(this.serviceStartTypeComboBox); this.serviceStartupGroupBox.Controls.Add(this.serviceStartTypeLabel);
+            this.serviceStartTypeLabel.AutoSize = true; this.serviceStartTypeLabel.Location = new System.Drawing.Point(13, 31); this.serviceStartTypeLabel.Name = "serviceStartTypeLabel"; this.serviceStartTypeLabel.TabIndex = 0; this.serviceStartTypeLabel.Text = "Star&tup type:";
+            this.serviceStartTypeComboBox.DropDownStyle = System.Windows.Forms.ComboBoxStyle.DropDownList; this.serviceStartTypeComboBox.Enabled = false; this.serviceStartTypeComboBox.Location = new System.Drawing.Point(122, 27); this.serviceStartTypeComboBox.Name = "serviceStartTypeComboBox"; this.serviceStartTypeComboBox.Size = new System.Drawing.Size(240, 23); this.serviceStartTypeComboBox.TabIndex = 1; this.serviceStartTypeComboBox.SelectedIndexChanged += new System.EventHandler(this.ServiceStartTypeComboBox_SelectedIndexChanged);
+            this.applyServiceStartTypeButton.Enabled = false; this.applyServiceStartTypeButton.Location = new System.Drawing.Point(370, 25); this.applyServiceStartTypeButton.Name = "applyServiceStartTypeButton"; this.applyServiceStartTypeButton.Size = new System.Drawing.Size(80, 27); this.applyServiceStartTypeButton.TabIndex = 2; this.applyServiceStartTypeButton.Text = "&Apply"; this.applyServiceStartTypeButton.UseVisualStyleBackColor = true; this.applyServiceStartTypeButton.Click += new System.EventHandler(this.ApplyServiceStartTypeButton_Click);
+            this.serviceStartTypeNoteLabel.Anchor = ((System.Windows.Forms.AnchorStyles)(((System.Windows.Forms.AnchorStyles.Top | System.Windows.Forms.AnchorStyles.Left) | System.Windows.Forms.AnchorStyles.Right))); this.serviceStartTypeNoteLabel.ForeColor = System.Drawing.SystemColors.GrayText; this.serviceStartTypeNoteLabel.Location = new System.Drawing.Point(13, 60); this.serviceStartTypeNoteLabel.Name = "serviceStartTypeNoteLabel"; this.serviceStartTypeNoteLabel.AutoSize = false; this.serviceStartTypeNoteLabel.AutoEllipsis = true; this.serviceStartTypeNoteLabel.Size = new System.Drawing.Size(1050, 38); this.serviceStartTypeNoteLabel.TabIndex = 3; this.serviceStartTypeNoteLabel.Text = global::ProxiFyreUI.Infrastructure.ServiceStartTypeSelectionEvaluator.DefaultNote;
+            this.uninstallServiceButton.Location = new System.Drawing.Point(10, 636); this.uninstallServiceButton.TabIndex = 5; this.uninstallServiceButton.Size = new System.Drawing.Size(125, 29); this.uninstallServiceButton.Text = "Uninstall service…"; this.uninstallServiceButton.UseVisualStyleBackColor = true; this.uninstallServiceButton.Click += new System.EventHandler(this.UninstallServiceButton_Click);
+            this.uninstallNoteLabel.AutoSize = true; this.uninstallNoteLabel.Location = new System.Drawing.Point(145, 643); this.uninstallNoteLabel.Text = "Uninstalling preserves " + ProxiFyre.Configuration.ProxiFyrePaths.ConfigurationFileName + ", its backup, and all log files.";
             // action/status
             this.actionPanel.Controls.Add(this.operationProgressBar); this.actionPanel.Controls.Add(this.applyRestartButton); this.actionPanel.Controls.Add(this.saveButton); this.actionPanel.Controls.Add(this.validateButton); this.actionPanel.Controls.Add(this.reloadButton); this.actionPanel.Dock = System.Windows.Forms.DockStyle.Bottom; this.actionPanel.Location = new System.Drawing.Point(0, 617); this.actionPanel.Name = "actionPanel"; this.actionPanel.Size = new System.Drawing.Size(1114, 51); this.actionPanel.TabIndex = 2;
             this.reloadButton.Location = new System.Drawing.Point(12, 11); this.reloadButton.Size = new System.Drawing.Size(80, 29); this.reloadButton.Text = "Reload"; this.reloadButton.UseVisualStyleBackColor = true; this.reloadButton.Click += new System.EventHandler(this.ReloadButton_Click);
@@ -649,6 +670,7 @@ namespace ProxiFyreUI.Forms
             this.diagnosticsGroupBox.ResumeLayout(false); this.diagnosticsGroupBox.PerformLayout();
             this.configurationSettingsGroupBox.ResumeLayout(false); this.configurationSettingsGroupBox.PerformLayout();
             this.dnsGroupBox.ResumeLayout(false); this.dnsGroupBox.PerformLayout();
+            this.serviceStartupGroupBox.ResumeLayout(false); this.serviceStartupGroupBox.PerformLayout();
             this.engineSettingsGroupBox.ResumeLayout(false); this.engineSettingsGroupBox.PerformLayout();
             this.actionPanel.ResumeLayout(false);
             this.statusStrip.ResumeLayout(false); this.statusStrip.PerformLayout();

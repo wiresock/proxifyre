@@ -48,6 +48,8 @@ namespace ProxiFyreUI.Forms
         private int _operationDepth;
         private int _configurationDialogDepth;
         private int _refreshingStatus;
+        private ServiceStartTypeOption _shownServiceStartType;
+        private bool _updatingServiceStartTypeControls;
         private int _logViewGeneration;
 
         public MainForm()
@@ -1223,6 +1225,188 @@ namespace ProxiFyreUI.Forms
             }
         }
 
+        private void ServiceStartTypeComboBox_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (_updatingServiceStartTypeControls)
+                return;
+            UpdateServiceStartTypeControls();
+        }
+
+        private async void ApplyServiceStartTypeButton_Click(object sender, EventArgs e)
+        {
+            if (_operationInProgress)
+                return;
+            var selected = serviceStartTypeComboBox.SelectedItem as ServiceStartTypeOption;
+            if (selected == null || !selected.IsSelectable)
+                return;
+
+            // The startup type the window showed the user, captured before Apply re-reads SCM
+            // and updates the selector.
+            var shownStartType = ServiceStartTypeApplyEvaluator.GetShownStartType(
+                _shownServiceStartType, _serviceStatus);
+
+            SetOperationState(true);
+            try
+            {
+                await ApplyServiceStartTypeAsync(selected.StartType, shownStartType);
+            }
+            finally
+            {
+                SetOperationState(false);
+                // Show the state SCM reports now rather than an unapplied selection.
+                _shownServiceStartType = null;
+                await RefreshServiceStatusAsync();
+            }
+        }
+
+        private async Task ApplyServiceStartTypeAsync(ProxiFyreServiceStartType startType,
+            ProxiFyreServiceStartType shownStartType)
+        {
+            try
+            {
+                var verifiedStatus = await GetServiceStatusForMutationAsync();
+                if (verifiedStatus == null)
+                    return;
+                var decision = ServiceStartTypeApplyEvaluator.Evaluate(shownStartType,
+                    verifiedStatus, startType);
+                switch (decision.Action)
+                {
+                    case ServiceStartTypeApplyAction.NotInstalled:
+                    case ServiceStartTypeApplyAction.DeletionPending:
+                        MessageBox.Show(this, decision.Message, "Service startup type",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    case ServiceStartTypeApplyAction.AlreadySelected:
+                        statusStripLabel.Text = decision.Message;
+                        return;
+                    case ServiceStartTypeApplyAction.CurrentUnreadable:
+                        MessageBox.Show(this, decision.Message, "Service startup type",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    case ServiceStartTypeApplyAction.ChangedOutside:
+                        // Report it like the controller's own stale refusal: status strip and
+                        // an error dialog with the same text.
+                        statusStripLabel.Text = decision.Message;
+                        MessageBox.Show(this, decision.Message, "Service startup type",
+                            MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return;
+                }
+                if (decision.Action == ServiceStartTypeApplyAction.ConfirmOutsideType &&
+                    MessageBox.Show(this,
+                        "The ProxiFyre service startup type is " +
+                        ServiceStartTypeMapper.ToDisplayString(shownStartType) +
+                        ". It was set outside ProxiFyre, for example by an administrator or a policy.\r\n\r\n" +
+                        "Change it to " + ServiceStartTypeMapper.ToDisplayString(startType) + "?",
+                        "Change service startup type", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                {
+                    statusStripLabel.Text = "The service startup type was not changed.";
+                    return;
+                }
+
+                string expectedEnginePath = null;
+                Func<bool> registrationGuard = null;
+                if (ServiceStartTypePolicy.RequiresVerifiedEngine(startType))
+                {
+                    // Automatic start runs the registered engine at every boot, so verify the
+                    // registration exactly as Start does before asking SCM for the change.
+                    if (!await EnsureInstalledServiceEngineCurrentAsync("change the service startup type"))
+                        return;
+                    expectedEnginePath = _workspace.EnginePath;
+                    registrationGuard = () => IsRegisteredServiceEngine(expectedEnginePath);
+                    if (string.IsNullOrWhiteSpace(expectedEnginePath) || !registrationGuard())
+                    {
+                        ShowServiceEngineChanged("The service startup type was not changed because the registered " +
+                                                 "ProxiFyre executable changed. Refresh the engine location and try again.");
+                        return;
+                    }
+                }
+
+                // Pass the startup type the user saw (and confirmed replacing, for Disabled) so the
+                // controller refuses the change if it was altered elsewhere in the meantime.
+                var result = await _serviceController.SetStartTypeAsync(startType,
+                    decision.ExpectedCurrentStartType, expectedEnginePath, registrationGuard,
+                    ApplicationConstants.ServiceOperationTimeout, _lifetimeCancellation.Token);
+                ObserveServiceStatus(result.Status ??
+                    await _serviceController.GetStatusAsync(_lifetimeCancellation.Token));
+                statusStripLabel.Text = result.Message ??
+                                        (result.Success
+                                            ? "The service startup type was changed."
+                                            : "The service startup type could not be changed.");
+                UpdateAllStates();
+                if (!result.Success)
+                {
+                    MessageBox.Show(this,
+                        _errorFormatter.FormatServiceFailure(result, Enumerable.Empty<string>(),
+                            CurrentSecrets()),
+                        "Service startup type", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (Exception ex)
+            {
+                ShowError("The service startup type could not be changed.", ex);
+            }
+        }
+
+        private void UpdateServiceStartTypeControls()
+        {
+            var view = ServiceStartTypeSelectionEvaluator.Evaluate(_serviceStatus);
+            if (ServiceStartTypeSelectionEvaluator.ShouldPreserveSelection(_serviceStatus,
+                    _shownServiceStartType))
+            {
+                // Only the startup type read failed: keep the items and any unapplied selection,
+                // but block changes until the next successful read.
+                serviceStartTypeComboBox.Enabled = false;
+                applyServiceStartTypeButton.Enabled = false;
+                if (!string.Equals(serviceStartTypeNoteLabel.Text, view.Note, StringComparison.Ordinal))
+                    serviceStartTypeNoteLabel.Text = view.Note;
+                return;
+            }
+            var itemsChanged = serviceStartTypeComboBox.Items.Count != view.Options.Count ||
+                               view.Options.Where((option, index) =>
+                                   !option.Equals(serviceStartTypeComboBox.Items[index])).Any();
+            // Keep a selection the user has not applied yet while SCM still reports the same
+            // startup type; follow SCM as soon as the reported type changes.
+            if (itemsChanged || !view.Current.Equals(_shownServiceStartType) ||
+                serviceStartTypeComboBox.SelectedIndex < 0)
+            {
+                _updatingServiceStartTypeControls = true;
+                try
+                {
+                    if (itemsChanged)
+                    {
+                        serviceStartTypeComboBox.BeginUpdate();
+                        try
+                        {
+                            serviceStartTypeComboBox.Items.Clear();
+                            serviceStartTypeComboBox.Items.AddRange(view.Options.Cast<object>().ToArray());
+                        }
+                        finally
+                        {
+                            serviceStartTypeComboBox.EndUpdate();
+                        }
+                    }
+                    serviceStartTypeComboBox.SelectedIndex =
+                        serviceStartTypeComboBox.Items.IndexOf(view.Current);
+                }
+                finally
+                {
+                    _updatingServiceStartTypeControls = false;
+                }
+                _shownServiceStartType = view.Current;
+            }
+
+            serviceStartTypeComboBox.Enabled = !_operationInProgress && view.CanChange;
+            applyServiceStartTypeButton.Enabled = !_operationInProgress &&
+                ServiceStartTypeSelectionEvaluator.CanApply(_serviceStatus,
+                    serviceStartTypeComboBox.SelectedItem as ServiceStartTypeOption);
+            if (!string.Equals(serviceStartTypeNoteLabel.Text, view.Note, StringComparison.Ordinal))
+                serviceStartTypeNoteLabel.Text = view.Note;
+        }
+
         private async Task<bool> RunServiceOperationAsync(Func<Task<ServiceOperationResult>> operation,
             bool marksAppliedOnSuccess, bool showSuccess = true,
             string expectedRegisteredEnginePath = null,
@@ -2212,6 +2396,7 @@ namespace ProxiFyreUI.Forms
             logLevelComboBox.Enabled = !ConfigurationMutationBlocked && _workspace.Configuration != null;
             bypassLanCheckBox.Enabled = !ConfigurationMutationBlocked && _workspace.Configuration != null;
             UpdateDnsControlStates();
+            UpdateServiceStartTypeControls();
             trayExitMenuItem.Enabled = !_exitRequested && _configurationDialogDepth == 0;
             UpdateRoutingButtons();
             UpdateExclusionButtons();
