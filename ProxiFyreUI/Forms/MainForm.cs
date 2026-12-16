@@ -1240,10 +1240,15 @@ namespace ProxiFyreUI.Forms
             if (selected == null || !selected.IsSelectable)
                 return;
 
+            // The startup type the window showed the user, captured before Apply re-reads SCM
+            // and updates the selector.
+            var shownStartType = ServiceStartTypeApplyEvaluator.GetShownStartType(
+                _shownServiceStartType, _serviceStatus);
+
             SetOperationState(true);
             try
             {
-                await ApplyServiceStartTypeAsync(selected.StartType);
+                await ApplyServiceStartTypeAsync(selected.StartType, shownStartType);
             }
             finally
             {
@@ -1254,38 +1259,42 @@ namespace ProxiFyreUI.Forms
             }
         }
 
-        private async Task ApplyServiceStartTypeAsync(ProxiFyreServiceStartType startType)
+        private async Task ApplyServiceStartTypeAsync(ProxiFyreServiceStartType startType,
+            ProxiFyreServiceStartType shownStartType)
         {
             try
             {
                 var verifiedStatus = await GetServiceStatusForMutationAsync();
                 if (verifiedStatus == null)
                     return;
-                if (!verifiedStatus.HasConcreteInstalledState)
+                var decision = ServiceStartTypeApplyEvaluator.Evaluate(shownStartType,
+                    verifiedStatus, startType);
+                switch (decision.Action)
                 {
-                    MessageBox.Show(this, verifiedStatus.State == ProxiFyreServiceState.DeletionPending
-                            ? "The ProxiFyre service is marked for deletion; its startup type cannot be changed."
-                            : "The ProxiFyre service is not installed. Install it before choosing its startup type.",
-                        "Service startup type", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return;
+                    case ServiceStartTypeApplyAction.NotInstalled:
+                    case ServiceStartTypeApplyAction.DeletionPending:
+                        MessageBox.Show(this, decision.Message, "Service startup type",
+                            MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        return;
+                    case ServiceStartTypeApplyAction.AlreadySelected:
+                        statusStripLabel.Text = decision.Message;
+                        return;
+                    case ServiceStartTypeApplyAction.CurrentUnreadable:
+                        MessageBox.Show(this, decision.Message, "Service startup type",
+                            MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    case ServiceStartTypeApplyAction.ChangedOutside:
+                        // Report it like the controller's own stale refusal: status strip and
+                        // an error dialog with the same text.
+                        statusStripLabel.Text = decision.Message;
+                        MessageBox.Show(this, decision.Message, "Service startup type",
+                            MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return;
                 }
-                if (verifiedStatus.StartType == startType)
-                {
-                    statusStripLabel.Text = "The ProxiFyre service startup type is already " +
-                                            ServiceStartTypeMapper.ToDisplayString(startType) + ".";
-                    return;
-                }
-                if (verifiedStatus.StartType == ProxiFyreServiceStartType.Unknown)
-                {
-                    MessageBox.Show(this,
-                        "The current startup type of the ProxiFyre service could not be read. No change was made.",
-                        "Service startup type", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return;
-                }
-                if (ServiceStartTypePolicy.RequiresConfirmationToReplace(verifiedStatus.StartType) &&
+                if (decision.Action == ServiceStartTypeApplyAction.ConfirmOutsideType &&
                     MessageBox.Show(this,
                         "The ProxiFyre service startup type is " +
-                        ServiceStartTypeMapper.ToDisplayString(verifiedStatus.StartType) +
+                        ServiceStartTypeMapper.ToDisplayString(shownStartType) +
                         ". It was set outside ProxiFyre, for example by an administrator or a policy.\r\n\r\n" +
                         "Change it to " + ServiceStartTypeMapper.ToDisplayString(startType) + "?",
                         "Change service startup type", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
@@ -1316,7 +1325,7 @@ namespace ProxiFyreUI.Forms
                 // Pass the startup type the user saw (and confirmed replacing, for Disabled) so the
                 // controller refuses the change if it was altered elsewhere in the meantime.
                 var result = await _serviceController.SetStartTypeAsync(startType,
-                    verifiedStatus.StartType, expectedEnginePath, registrationGuard,
+                    decision.ExpectedCurrentStartType, expectedEnginePath, registrationGuard,
                     ApplicationConstants.ServiceOperationTimeout, _lifetimeCancellation.Token);
                 ObserveServiceStatus(result.Status ??
                     await _serviceController.GetStatusAsync(_lifetimeCancellation.Token));

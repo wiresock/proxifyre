@@ -574,6 +574,210 @@ namespace ProxiFyre.Tests
             Assert.That(exception.NativeErrorCode, Is.EqualTo(1060));
         }
 
+        private static ServiceStatusInfo Installed(ProxiFyreServiceStartType startType,
+            ProxiFyreServiceState state = ProxiFyreServiceState.Stopped)
+        {
+            return new ServiceStatusInfo(state, null, startType);
+        }
+
+        [Test]
+        public void ApplyReportsExternalDisableInsteadOfAskingToReplaceIt()
+        {
+            // Live run of PR #208: the window showed Manual, Automatic was selected but not
+            // applied, then the service was disabled with sc config before Apply.
+            var shown = ServiceStartTypeApplyEvaluator.GetShownStartType(
+                new ServiceStartTypeOption(ProxiFyreServiceStartType.Manual, "Manual", true),
+                Installed(ProxiFyreServiceStartType.Manual));
+
+            var decision = ServiceStartTypeApplyEvaluator.Evaluate(shown,
+                Installed(ProxiFyreServiceStartType.Disabled), ProxiFyreServiceStartType.Automatic);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(shown, Is.EqualTo(ProxiFyreServiceStartType.Manual));
+                Assert.That(decision.Action, Is.EqualTo(ServiceStartTypeApplyAction.ChangedOutside));
+                Assert.That(decision.WritesStartType, Is.False);
+                Assert.That(decision.Message, Is.EqualTo(
+                    "The service startup type changed from Manual to Disabled outside ProxiFyreUI " +
+                    "before the change could be applied. No change was made; review the current " +
+                    "startup type and try again."));
+                Assert.That(decision.Message, Is.EqualTo(
+                    ServiceStartTypeChangeEvaluator.CheckExpectedCurrent(
+                        ProxiFyreServiceStartType.Manual,
+                        Installed(ProxiFyreServiceStartType.Disabled)).Message));
+            });
+        }
+
+        [TestCase(ProxiFyreServiceStartType.Manual, ProxiFyreServiceStartType.Automatic,
+            ProxiFyreServiceStartType.AutomaticDelayed)]
+        [TestCase(ProxiFyreServiceStartType.Automatic, ProxiFyreServiceStartType.Manual,
+            ProxiFyreServiceStartType.AutomaticDelayed)]
+        [TestCase(ProxiFyreServiceStartType.AutomaticDelayed, ProxiFyreServiceStartType.Disabled,
+            ProxiFyreServiceStartType.Manual)]
+        [TestCase(ProxiFyreServiceStartType.Disabled, ProxiFyreServiceStartType.Manual,
+            ProxiFyreServiceStartType.Automatic)]
+        [TestCase(ProxiFyreServiceStartType.Manual, ProxiFyreServiceStartType.Automatic,
+            ProxiFyreServiceStartType.Automatic)]
+        [TestCase(ProxiFyreServiceStartType.Disabled, ProxiFyreServiceStartType.Other,
+            ProxiFyreServiceStartType.Manual)]
+        public void ApplyRefusesWhenTheFreshStartTypeDiffersFromTheShownOne(
+            ProxiFyreServiceStartType shown, ProxiFyreServiceStartType fresh,
+            ProxiFyreServiceStartType requested)
+        {
+            var decision = ServiceStartTypeApplyEvaluator.Evaluate(shown, Installed(fresh),
+                requested);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(decision.Action, Is.EqualTo(ServiceStartTypeApplyAction.ChangedOutside));
+                Assert.That(decision.WritesStartType, Is.False);
+                Assert.That(decision.Message, Does.Contain("changed from " +
+                    ServiceStartTypeMapper.ToDisplayString(shown) + " to " +
+                    ServiceStartTypeMapper.ToDisplayString(fresh) + " outside ProxiFyreUI"));
+            });
+        }
+
+        [TestCase(ProxiFyreServiceStartType.Disabled, ProxiFyreServiceStartType.Manual)]
+        [TestCase(ProxiFyreServiceStartType.Disabled, ProxiFyreServiceStartType.Automatic)]
+        [TestCase(ProxiFyreServiceStartType.Other, ProxiFyreServiceStartType.AutomaticDelayed)]
+        public void ApplyKeepsTheConfirmationWhenTheOutsideTypeWasAlreadyShown(
+            ProxiFyreServiceStartType shown, ProxiFyreServiceStartType requested)
+        {
+            var shownOption = ServiceStartTypeSelectionEvaluator.Evaluate(Installed(shown)).Current;
+            var shownStartType = ServiceStartTypeApplyEvaluator.GetShownStartType(shownOption,
+                Installed(shown));
+
+            var decision = ServiceStartTypeApplyEvaluator.Evaluate(shownStartType,
+                Installed(shown), requested);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(shownOption.Text, Does.EndWith("(set outside ProxiFyre)"));
+                Assert.That(shownStartType, Is.EqualTo(shown));
+                Assert.That(decision.Action,
+                    Is.EqualTo(ServiceStartTypeApplyAction.ConfirmOutsideType));
+                Assert.That(decision.WritesStartType, Is.True);
+                Assert.That(decision.ExpectedCurrentStartType, Is.EqualTo(shown));
+            });
+        }
+
+        [TestCase(ProxiFyreServiceStartType.Manual, ProxiFyreServiceStartType.Automatic)]
+        [TestCase(ProxiFyreServiceStartType.Manual, ProxiFyreServiceStartType.AutomaticDelayed)]
+        [TestCase(ProxiFyreServiceStartType.Automatic, ProxiFyreServiceStartType.Manual)]
+        [TestCase(ProxiFyreServiceStartType.AutomaticDelayed, ProxiFyreServiceStartType.Automatic)]
+        public void ApplyProceedsWhenTheShownStartTypeIsUnchanged(
+            ProxiFyreServiceStartType shown, ProxiFyreServiceStartType requested)
+        {
+            var decision = ServiceStartTypeApplyEvaluator.Evaluate(shown,
+                Installed(shown, ProxiFyreServiceState.Running), requested);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(decision.Action, Is.EqualTo(ServiceStartTypeApplyAction.Apply));
+                Assert.That(decision.ExpectedCurrentStartType, Is.EqualTo(shown));
+                Assert.That(decision.Message, Is.Null);
+            });
+        }
+
+        [Test]
+        public void ApplyReportsAlreadySelectedOnlyWhenTheShownTypeIsUnchanged()
+        {
+            var unchanged = ServiceStartTypeApplyEvaluator.Evaluate(
+                ProxiFyreServiceStartType.Automatic, Installed(ProxiFyreServiceStartType.Automatic),
+                ProxiFyreServiceStartType.Automatic);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(unchanged.Action, Is.EqualTo(ServiceStartTypeApplyAction.AlreadySelected));
+                Assert.That(unchanged.Message,
+                    Is.EqualTo("The ProxiFyre service startup type is already Automatic."));
+            });
+        }
+
+        [Test]
+        public void ApplyUsesTheDisplayedStatusWhenNoShownOptionIsRecorded()
+        {
+            var manual = ServiceStartTypeApplyEvaluator.GetShownStartType(null,
+                Installed(ProxiFyreServiceStartType.Manual));
+            var disabled = ServiceStartTypeApplyEvaluator.GetShownStartType(null,
+                Installed(ProxiFyreServiceStartType.Disabled));
+            var missing = ServiceStartTypeApplyEvaluator.GetShownStartType(null,
+                new ServiceStatusInfo(ProxiFyreServiceState.NotInstalled));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(manual, Is.EqualTo(ProxiFyreServiceStartType.Manual));
+                Assert.That(disabled, Is.EqualTo(ProxiFyreServiceStartType.Disabled));
+                Assert.That(missing, Is.EqualTo(ProxiFyreServiceStartType.Unknown));
+            });
+        }
+
+        [Test]
+        public void ApplyKeepsTheShownTypeWhenOnlyTheStartTypeReadFailed()
+        {
+            // The selector keeps showing Manual while only the startup type read fails.
+            var unreadable = Installed(ProxiFyreServiceStartType.Unknown);
+            Assert.That(ServiceStartTypeSelectionEvaluator.ShouldPreserveSelection(unreadable,
+                ServiceStartTypeOption.Manual), Is.True);
+
+            var shown = ServiceStartTypeApplyEvaluator.GetShownStartType(
+                ServiceStartTypeOption.Manual, unreadable);
+
+            Assert.That(shown, Is.EqualTo(ProxiFyreServiceStartType.Manual));
+        }
+
+        [TestCase(ProxiFyreServiceStartType.Manual)]
+        [TestCase(ProxiFyreServiceStartType.Disabled)]
+        public void ApplyMakesNoChangeWhenTheFreshStartTypeCannotBeRead(
+            ProxiFyreServiceStartType shown)
+        {
+            var decision = ServiceStartTypeApplyEvaluator.Evaluate(shown,
+                Installed(ProxiFyreServiceStartType.Unknown), ProxiFyreServiceStartType.Automatic);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(decision.Action,
+                    Is.EqualTo(ServiceStartTypeApplyAction.CurrentUnreadable));
+                Assert.That(decision.WritesStartType, Is.False);
+                Assert.That(decision.Message, Does.Contain("No change was made"));
+            });
+        }
+
+        [Test]
+        public void ApplyMakesNoChangeWhenNoKnownStartTypeWasShown()
+        {
+            var decision = ServiceStartTypeApplyEvaluator.Evaluate(
+                ProxiFyreServiceStartType.Unknown, Installed(ProxiFyreServiceStartType.Manual),
+                ProxiFyreServiceStartType.Automatic);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(decision.Action,
+                    Is.EqualTo(ServiceStartTypeApplyAction.CurrentUnreadable));
+                Assert.That(decision.WritesStartType, Is.False);
+            });
+        }
+
+        [Test]
+        public void ApplyReportsAMissingOrDeletingServiceBeforeComparingStartTypes()
+        {
+            var missing = ServiceStartTypeApplyEvaluator.Evaluate(ProxiFyreServiceStartType.Manual,
+                new ServiceStatusInfo(ProxiFyreServiceState.NotInstalled),
+                ProxiFyreServiceStartType.Automatic);
+            var deleting = ServiceStartTypeApplyEvaluator.Evaluate(ProxiFyreServiceStartType.Manual,
+                Installed(ProxiFyreServiceStartType.Manual, ProxiFyreServiceState.DeletionPending),
+                ProxiFyreServiceStartType.Automatic);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(missing.Action, Is.EqualTo(ServiceStartTypeApplyAction.NotInstalled));
+                Assert.That(missing.WritesStartType, Is.False);
+                Assert.That(missing.Message, Does.StartWith("The ProxiFyre service is not installed."));
+                Assert.That(deleting.Action, Is.EqualTo(ServiceStartTypeApplyAction.DeletionPending));
+                Assert.That(deleting.WritesStartType, Is.False);
+            });
+        }
+
         private sealed class RecordingStartConfigurationApi : IServiceStartConfigurationApi
         {
             public List<string> Calls { get; } = new List<string>();

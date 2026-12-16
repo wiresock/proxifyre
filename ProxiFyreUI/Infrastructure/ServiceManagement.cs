@@ -653,6 +653,124 @@ namespace ProxiFyreUI.Infrastructure
         }
     }
 
+    /// <summary>What Apply does with the startup type after it re-reads SCM.</summary>
+    public enum ServiceStartTypeApplyAction
+    {
+        /// <summary>Write the selected startup type.</summary>
+        Apply,
+        /// <summary>Ask before replacing Disabled or another type set outside ProxiFyre.</summary>
+        ConfirmOutsideType,
+        /// <summary>SCM already reports the selected startup type.</summary>
+        AlreadySelected,
+        /// <summary>SCM reports a startup type other than the one the window showed.</summary>
+        ChangedOutside,
+        /// <summary>The current startup type could not be read.</summary>
+        CurrentUnreadable,
+        /// <summary>The service is not installed.</summary>
+        NotInstalled,
+        /// <summary>The service is marked for deletion.</summary>
+        DeletionPending
+    }
+
+    public sealed class ServiceStartTypeApplyDecision
+    {
+        public ServiceStartTypeApplyDecision(ServiceStartTypeApplyAction action,
+            ProxiFyreServiceStartType expectedCurrentStartType, string message)
+        {
+            Action = action;
+            ExpectedCurrentStartType = expectedCurrentStartType;
+            Message = message;
+        }
+
+        public ServiceStartTypeApplyAction Action { get; }
+
+        /// <summary>
+        /// The startup type the window showed the user; passed to the controller so it refuses
+        /// the change if SCM reports anything else before the write.
+        /// </summary>
+        public ProxiFyreServiceStartType ExpectedCurrentStartType { get; }
+
+        /// <summary>The message for actions that make no change; otherwise null.</summary>
+        public string Message { get; }
+
+        public bool WritesStartType => Action == ServiceStartTypeApplyAction.Apply ||
+                                       Action == ServiceStartTypeApplyAction.ConfirmOutsideType;
+    }
+
+    /// <summary>
+    /// Decides what clicking Apply does. The comparison uses the startup type the window
+    /// showed the user, not the fresh read, so a change made elsewhere after the user chose
+    /// (for example Manual changed to Disabled) is reported for review instead of being
+    /// treated as the value the user saw and confirmed.
+    /// </summary>
+    public static class ServiceStartTypeApplyEvaluator
+    {
+        /// <summary>
+        /// Returns the startup type the selector last displayed from SCM. When the window has
+        /// not recorded it (for example, the refresh after the previous Apply was skipped
+        /// because another refresh was running), it is derived from the status the selector
+        /// was last updated from.
+        /// </summary>
+        public static ProxiFyreServiceStartType GetShownStartType(ServiceStartTypeOption shown,
+            ServiceStatusInfo displayedStatus)
+        {
+            if (shown != null)
+                return shown.StartType;
+            return ServiceStartTypeSelectionEvaluator.Evaluate(displayedStatus).Current.StartType;
+        }
+
+        public static ServiceStartTypeApplyDecision Evaluate(ProxiFyreServiceStartType shownStartType,
+            ServiceStatusInfo freshStatus, ProxiFyreServiceStartType requested)
+        {
+            var fresh = freshStatus ?? new ServiceStatusInfo(ProxiFyreServiceState.Unknown);
+            if (!fresh.IsInstalled)
+            {
+                return new ServiceStartTypeApplyDecision(ServiceStartTypeApplyAction.NotInstalled,
+                    shownStartType,
+                    "The ProxiFyre service is not installed. Install it before choosing its startup type.");
+            }
+            if (fresh.State == ProxiFyreServiceState.DeletionPending)
+            {
+                return new ServiceStartTypeApplyDecision(ServiceStartTypeApplyAction.DeletionPending,
+                    shownStartType,
+                    "The ProxiFyre service is marked for deletion; its startup type cannot be changed.");
+            }
+
+            if (shownStartType == ProxiFyreServiceStartType.Unknown)
+            {
+                // The window did not show a known startup type, so there is nothing the user
+                // could have reviewed. Never write in that case.
+                return new ServiceStartTypeApplyDecision(ServiceStartTypeApplyAction.CurrentUnreadable,
+                    shownStartType,
+                    "The current startup type of the ProxiFyre service could not be read. No change was made.");
+            }
+
+            if (fresh.StartType != shownStartType)
+            {
+                var changed = ServiceStartTypeChangeEvaluator.CheckExpectedCurrent(shownStartType, fresh);
+                return new ServiceStartTypeApplyDecision(
+                    fresh.StartType == ProxiFyreServiceStartType.Unknown
+                        ? ServiceStartTypeApplyAction.CurrentUnreadable
+                        : ServiceStartTypeApplyAction.ChangedOutside,
+                    shownStartType, changed.Message);
+            }
+
+            if (fresh.StartType == requested)
+            {
+                return new ServiceStartTypeApplyDecision(ServiceStartTypeApplyAction.AlreadySelected,
+                    shownStartType,
+                    "The ProxiFyre service startup type is already " +
+                    ServiceStartTypeMapper.ToDisplayString(requested) + ".");
+            }
+
+            return new ServiceStartTypeApplyDecision(
+                ServiceStartTypePolicy.RequiresConfirmationToReplace(shownStartType)
+                    ? ServiceStartTypeApplyAction.ConfirmOutsideType
+                    : ServiceStartTypeApplyAction.Apply,
+                shownStartType, null);
+        }
+    }
+
     public sealed class ServiceStatusInfo
     {
         public ServiceStatusInfo(ProxiFyreServiceState state, string error = null,
