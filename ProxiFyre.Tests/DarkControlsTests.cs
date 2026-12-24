@@ -1,7 +1,9 @@
 using NUnit.Framework;
 using ProxiFyreUI.Infrastructure;
 using System;
+using System.Drawing;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -37,6 +39,145 @@ namespace ProxiFyre.Tests
                 // The panel's Text is the inner box's content; it must not become the name
                 // screen readers and UI Automation clients are given for the panel.
                 Assert.That(textBox.AccessibilityObject.Name, Is.Not.EqualTo("hunter2"));
+            }
+        }
+
+        private const int WmGetFont = 0x0031;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [Test]
+        public void DarkTabHeadersAreSizedForTheFontTheirCaptionsAreDrawnIn()
+        {
+            using (var form = new Form())
+            using (var font = new Font("Segoe UI", 9f))
+            using (var tabControl = new DarkTabControl())
+            {
+                tabControl.Font = font;
+                tabControl.TabPages.Add(new TabPage("Settings / Diagnostics"));
+                form.Controls.Add(tabControl);
+                UiTheme.Dark.ApplyTo(form);
+
+                // WinForms does not send the font to a control that paints itself; without it
+                // the native tab control reports no font and measures with the System font.
+                var nativeFont = SendMessage(tabControl.Handle, WmGetFont, IntPtr.Zero, IntPtr.Zero);
+
+                Assert.That(nativeFont, Is.Not.EqualTo(IntPtr.Zero));
+                using (var measuredWith = Font.FromHfont(nativeFont))
+                    Assert.That(measuredWith.Name, Is.EqualTo(font.Name));
+            }
+        }
+
+        [Test]
+        public void DisabledDarkTextBoxDrawsItsOwnTextAndKeepsAPasswordMasked()
+        {
+            var previous = UiTheme.Current;
+            try
+            {
+                UiTheme.Current = UiTheme.Dark;
+                using (var textBox = new DarkTextBox())
+                {
+                    textBox.UseSystemPasswordChar = true;
+                    textBox.Text = "hunter2";
+
+                    textBox.Enabled = false;
+
+                    // A disabled edit control draws in the system gray; the panel draws the
+                    // text instead, and must draw what the box showed, not the clear text.
+                    Assert.That(textBox.InnerTextBox.Visible, Is.False);
+                    Assert.That(textBox.DisplayText, Has.Length.EqualTo("hunter2".Length));
+                    Assert.That(textBox.DisplayText.Distinct().Count(), Is.EqualTo(1));
+                    Assert.That("hunter2", Does.Not.Contain(textBox.DisplayText.Substring(0, 1)));
+
+                    textBox.Enabled = true;
+
+                    Assert.That(textBox.InnerTextBox.Visible, Is.True);
+                }
+            }
+            finally
+            {
+                UiTheme.Current = previous;
+            }
+        }
+
+        [Test]
+        public void DarkProgressBarIsPaintedFromThePalette()
+        {
+            var previous = UiTheme.Current;
+            try
+            {
+                UiTheme.Current = UiTheme.Dark;
+                using (var form = new Form())
+                using (var progressBar = new DarkProgressBar())
+                using (var bitmap = new Bitmap(120, 16))
+                {
+                    progressBar.Style = ProgressBarStyle.Marquee;
+                    progressBar.Size = bitmap.Size;
+                    form.Controls.Add(progressBar);
+                    UiTheme.Dark.ApplyTo(form);
+
+                    progressBar.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+
+                    // The stock bar ignores colors and stays light; this one draws its frame
+                    // and track itself. The marquee block rests at the left edge.
+                    Assert.That(bitmap.GetPixel(0, 8).ToArgb(), Is.EqualTo(UiTheme.Dark.BorderColor.ToArgb()));
+                    Assert.That(bitmap.GetPixel(100, 8).ToArgb(), Is.EqualTo(UiTheme.Dark.Surface.ToArgb()));
+                }
+            }
+            finally
+            {
+                UiTheme.Current = previous;
+            }
+        }
+
+        [Test]
+        public void MessageBoxCentersOnTheScreenWhenItsOwnerIsNotOnScreen()
+        {
+            using (var owner = new Form())
+            {
+                // A window that exists but is not shown, like a hidden or minimized owner.
+                Assert.That(owner.Handle, Is.Not.EqualTo(IntPtr.Zero));
+
+                using (var form = new DarkMessageBoxForm(
+                    "The service did not start.", "ProxiFyre service", MessageBoxButtons.OK,
+                    MessageBoxIcon.Error, MessageBoxDefaultButton.Button1, owner))
+                {
+                    Assert.That(form.StartPosition, Is.EqualTo(FormStartPosition.CenterScreen));
+                }
+            }
+
+            using (var form = new DarkMessageBoxForm(
+                "The service did not start.", "ProxiFyre service", MessageBoxButtons.OK,
+                MessageBoxIcon.Error, MessageBoxDefaultButton.Button1))
+            {
+                Assert.That(form.StartPosition, Is.EqualTo(FormStartPosition.CenterParent));
+            }
+        }
+
+        [Test]
+        public void MessageBoxHonorsTheTextOptions()
+        {
+            using (var form = new DarkMessageBoxForm(
+                "Saved.", "ProxiFyre", MessageBoxButtons.OK, MessageBoxIcon.None,
+                MessageBoxDefaultButton.Button1))
+            {
+                Assert.That(form.Controls.OfType<Label>().Single().TextAlign, Is.EqualTo(ContentAlignment.TopLeft));
+                Assert.That(form.RightToLeft, Is.EqualTo(RightToLeft.No));
+            }
+
+            using (var form = new DarkMessageBoxForm(
+                "Saved.", "ProxiFyre", MessageBoxButtons.OK, MessageBoxIcon.None,
+                MessageBoxDefaultButton.Button1, null, MessageBoxOptions.RightAlign))
+            {
+                Assert.That(form.Controls.OfType<Label>().Single().TextAlign, Is.EqualTo(ContentAlignment.TopRight));
+            }
+
+            using (var form = new DarkMessageBoxForm(
+                "Saved.", "ProxiFyre", MessageBoxButtons.OK, MessageBoxIcon.None,
+                MessageBoxDefaultButton.Button1, null, MessageBoxOptions.RtlReading))
+            {
+                Assert.That(form.RightToLeft, Is.EqualTo(RightToLeft.Yes));
             }
         }
 

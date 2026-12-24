@@ -18,6 +18,21 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void MissingAppsModeSettingMeansLight()
+        {
+            Assert.That(UiTheme.ReadUsesDarkTheme(null), Is.False);
+        }
+
+        [Test]
+        public void TheDesktopUserLookupWorksOrReportsNothing()
+        {
+            // Exercises the session query the System mode uses to find the desktop user.
+            Assert.DoesNotThrow(() => UiTheme.QuerySessionString(UiTheme.WtsUserName));
+            Assert.DoesNotThrow(() => UiTheme.QuerySessionString(UiTheme.WtsDomainName));
+            Assert.DoesNotThrow(() => UiTheme.GetSystemUsesDarkTheme());
+        }
+
+        [Test]
         public void SystemModeFollowsTheAppsModeUnlessHighContrastIsActive()
         {
             Assert.That(UiTheme.Resolve(UiThemeMode.System, false, () => true).IsDark, Is.True);
