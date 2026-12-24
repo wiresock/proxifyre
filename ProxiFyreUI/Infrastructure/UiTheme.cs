@@ -2,6 +2,7 @@ using Microsoft.Win32;
 using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Windows.Forms;
 
 namespace ProxiFyreUI.Infrastructure
@@ -161,25 +162,105 @@ namespace ProxiFyreUI.Infrastructure
             }
         }
 
+        private const string PersonalizeKeyPath =
+            @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+        private const int WtsCurrentSession = -1;
+        internal const int WtsUserName = 5;
+        internal const int WtsDomainName = 7;
+
+        [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool WTSQuerySessionInformation(
+            IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytesReturned);
+
+        [DllImport("wtsapi32.dll")]
+        private static extern void WTSFreeMemory(IntPtr memory);
+
         /// <summary>
         /// Reads the Windows "Let apps use light or dark mode" personalization
-        /// (AppsUseLightTheme; 0 means dark). Falls back to light when the value is missing or
-        /// unreadable (older Windows builds, locked-down accounts).
+        /// (AppsUseLightTheme; 0 means dark) of the user whose desktop the GUI is shown on.
+        /// The GUI runs elevated, and when a standard user elevates with a separate
+        /// administrator account the process's own HKEY_CURRENT_USER is that administrator's,
+        /// not the desktop user's. Falls back to the process account when the desktop user
+        /// cannot be determined, and to light when the value is missing or unreadable (older
+        /// Windows builds, locked-down accounts).
         /// </summary>
         public static bool GetSystemUsesDarkTheme()
         {
             try
             {
-                using (var key = Registry.CurrentUser.OpenSubKey(
-                    @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                var sid = GetOtherDesktopUserSid();
+                if (sid != null)
                 {
-                    var value = key?.GetValue("AppsUseLightTheme");
-                    return value is int intValue && intValue == 0;
+                    // Present only while that user's registry hive is loaded, which it is
+                    // while they are signed in.
+                    using (var hive = Registry.Users.OpenSubKey(sid))
+                    {
+                        if (hive != null)
+                        {
+                            using (var key = hive.OpenSubKey(PersonalizeKeyPath))
+                                return ReadUsesDarkTheme(key);
+                        }
+                    }
                 }
             }
             catch
             {
+                // Fall back to the process account below.
+            }
+
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(PersonalizeKeyPath))
+                    return ReadUsesDarkTheme(key);
+            }
+            catch
+            {
                 return false;
+            }
+        }
+
+        internal static bool ReadUsesDarkTheme(RegistryKey personalizeKey)
+        {
+            var value = personalizeKey?.GetValue("AppsUseLightTheme");
+            return value is int intValue && intValue == 0;
+        }
+
+        /// <summary>
+        /// The SID of the user signed in to this process's session when that is a different
+        /// account than the one the process runs as; null when they are the same account or
+        /// the session has no user.
+        /// </summary>
+        private static string GetOtherDesktopUserSid()
+        {
+            var user = QuerySessionString(WtsUserName);
+            if (string.IsNullOrEmpty(user))
+                return null;
+            var domain = QuerySessionString(WtsDomainName) ?? string.Empty;
+            if (string.Equals(user, Environment.UserName, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(domain, Environment.UserDomainName, StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            var account = domain.Length == 0 ? new NTAccount(user) : new NTAccount(domain, user);
+            return ((SecurityIdentifier)account.Translate(typeof(SecurityIdentifier))).Value;
+        }
+
+        /// <summary>
+        /// A string property of this process's terminal session, or null when unavailable.
+        /// </summary>
+        internal static string QuerySessionString(int infoClass)
+        {
+            if (!WTSQuerySessionInformation(IntPtr.Zero, WtsCurrentSession, infoClass, out var buffer, out _))
+                return null;
+            try
+            {
+                return Marshal.PtrToStringUni(buffer);
+            }
+            finally
+            {
+                WTSFreeMemory(buffer);
             }
         }
 
@@ -630,6 +711,7 @@ namespace ProxiFyreUI.Infrastructure
                         break;
                     case ProgressBar progressBar:
                         progressBar.BackColor = Surface;
+                        (progressBar as DarkProgressBar)?.ApplyTheme(this);
                         break;
                     case NumericUpDown numericUpDown:
                         numericUpDown.BackColor = Surface;
@@ -743,6 +825,7 @@ namespace ProxiFyreUI.Infrastructure
                         break;
                     case ProgressBar progressBar:
                         progressBar.BackColor = Color.Empty;
+                        (progressBar as DarkProgressBar)?.ApplyTheme(this);
                         break;
                     case NumericUpDown numericUpDown:
                         numericUpDown.BackColor = Color.Empty;
@@ -791,6 +874,19 @@ namespace ProxiFyreUI.Infrastructure
                 }
 
                 base.OnRenderToolStripBorder(e);
+            }
+
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+            {
+                // The stock renderers draw a disabled item's text in the system gray whatever
+                // color is asked for, which is close to unreadable on the dark menu.
+                if (e.Item == null || e.Item.Enabled || e.TextDirection != ToolStripTextDirection.Horizontal)
+                {
+                    base.OnRenderItemText(e);
+                    return;
+                }
+
+                TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, e.TextRectangle, _theme.SubtleText, e.TextFormat);
             }
         }
 

@@ -112,7 +112,29 @@ namespace ProxiFyreUI.Infrastructure
         // restored (already DPI-scaled, if scaling has happened) after light mode removed it.
         private Padding _darkPadding = new Padding(5, 4, 5, 4);
 
+        private const int EmGetMargins = 0x00D4;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+
         public TextBox InnerTextBox { get; } = new TextBox();
+
+        /// <summary>
+        /// The text as the inner box shows it: masked when the box masks its content. Used
+        /// when this panel draws the text itself, so a password is never drawn in clear text.
+        /// </summary>
+        internal string DisplayText
+        {
+            get
+            {
+                var text = InnerTextBox.Text;
+                if (InnerTextBox.UseSystemPasswordChar)
+                    return new string('\u25CF', text.Length);
+                if (InnerTextBox.PasswordChar != '\0')
+                    return new string(InnerTextBox.PasswordChar, text.Length);
+                return text;
+            }
+        }
 
         public DarkTextBox()
         {
@@ -144,7 +166,13 @@ namespace ProxiFyreUI.Infrastructure
 
             InnerTextBox.Enter += (s, e) => Invalidate();
             InnerTextBox.Leave += (s, e) => Invalidate();
-            InnerTextBox.TextChanged += (s, e) => OnTextChanged(EventArgs.Empty);
+            InnerTextBox.TextChanged += (s, e) =>
+            {
+                OnTextChanged(EventArgs.Empty);
+                // While disabled in dark mode the text is drawn by this panel.
+                if (!InnerTextBox.Visible)
+                    Invalidate();
+            };
 
             Controls.Add(InnerTextBox);
 
@@ -246,6 +274,7 @@ namespace ProxiFyreUI.Infrastructure
                 InnerTextBox.BorderStyle = BorderStyle.Fixed3D;
                 InnerTextBox.BackColor = Color.Empty;
                 InnerTextBox.ForeColor = Color.Empty;
+                InnerTextBox.Visible = true;
                 BackColor = Color.Empty;
                 return;
             }
@@ -253,6 +282,10 @@ namespace ProxiFyreUI.Infrastructure
             if (Padding == Padding.Empty)
                 Padding = _darkPadding;
             InnerTextBox.BorderStyle = BorderStyle.None;
+            // A disabled edit control always draws its text in the system gray, whatever
+            // ForeColor says, which is close to unreadable on the dark fill. While disabled
+            // the inner box is hidden and OnPaint draws the text in the palette's color.
+            InnerTextBox.Visible = Enabled;
 
             var disabled = !Enabled || ReadOnly;
             var bg = disabled ? Color.FromArgb(0x23, 0x24, 0x26) : theme.Surface;
@@ -275,6 +308,51 @@ namespace ProxiFyreUI.Infrastructure
             var borderColor = InnerTextBox.Focused ? theme.Selection : theme.BorderColor;
             using (var pen = new Pen(borderColor))
                 e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+
+            if (!Enabled)
+                DrawDisabledText(e.Graphics, theme);
+        }
+
+        /// <summary>
+        /// Draws the text where the hidden inner box would show it: inside the padding,
+        /// inset by the edit control's own left and right margins.
+        /// </summary>
+        private void DrawDisabledText(Graphics g, UiTheme theme)
+        {
+            var text = DisplayText;
+            if (text.Length == 0)
+                return;
+
+            var bounds = new Rectangle(
+                Padding.Left, Padding.Top, Width - Padding.Horizontal, Height - Padding.Vertical);
+            if (InnerTextBox.IsHandleCreated)
+            {
+                var margins = SendMessage(InnerTextBox.Handle, EmGetMargins, IntPtr.Zero, IntPtr.Zero).ToInt64();
+                var left = (int)(margins & 0xFFFF);
+                var right = (int)((margins >> 16) & 0xFFFF);
+                bounds = new Rectangle(bounds.X + left, bounds.Y, bounds.Width - left - right, bounds.Height);
+            }
+            if (bounds.Width <= 0 || bounds.Height <= 0)
+                return;
+
+            var flags = TextFormatFlags.Top | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+            flags |= InnerTextBox.Multiline
+                ? TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl
+                : TextFormatFlags.SingleLine;
+            switch (InnerTextBox.TextAlign)
+            {
+                case HorizontalAlignment.Right:
+                    flags |= TextFormatFlags.Right;
+                    break;
+                case HorizontalAlignment.Center:
+                    flags |= TextFormatFlags.HorizontalCenter;
+                    break;
+                default:
+                    flags |= TextFormatFlags.Left;
+                    break;
+            }
+
+            TextRenderer.DrawText(g, text, Font, bounds, theme.SubtleText, flags);
         }
     }
 
@@ -704,9 +782,13 @@ namespace ProxiFyreUI.Infrastructure
                 var right = Width - 2;
                 var bottom = Height - 2;
 
-                var textSize = e.Graphics.MeasureString(Text, Font);
+                // Measured with the renderer and flags the caption is drawn with below (GDI+
+                // lays text out wider than GDI does), so the gap ends where the caption ends.
                 var gapStart = 7;
-                var gapEnd = (int)(gapStart + textSize.Width) + 3;
+                var gapEnd = string.IsNullOrEmpty(Text)
+                    ? gapStart
+                    : Math.Min(right, gapStart + TextRenderer.MeasureText(
+                        e.Graphics, Text, Font, new Size(int.MaxValue, int.MaxValue), CaptionFlags).Width);
 
                 e.Graphics.DrawLine(border, left, top, gapStart, top);
                 e.Graphics.DrawLine(border, gapEnd, top, right, top);
@@ -722,7 +804,123 @@ namespace ProxiFyreUI.Infrastructure
                 Font,
                 new Rectangle(7, 0, Width - 14, Font.Height),
                 ForeColor,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                CaptionFlags);
+        }
+
+        private const TextFormatFlags CaptionFlags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter;
+    }
+
+    /// <summary>
+    /// A ProgressBar that paints itself in dark mode. A visual-styled progress bar ignores
+    /// BackColor and ForeColor, and the dark Explorer window theme has no progress bar part,
+    /// so the stock bar stays light. In dark mode this control takes over painting (track,
+    /// border and bar from the palette) and animates the marquee itself, since the native
+    /// animation is not drawn while the control is user-painted. In light mode it is a stock
+    /// ProgressBar.
+    /// </summary>
+    public class DarkProgressBar : ProgressBar
+    {
+        private readonly Timer _marqueeTimer = new Timer();
+        private int _marqueeOffset;
+
+        public DarkProgressBar()
+        {
+            _marqueeTimer.Tick += (s, e) =>
+            {
+                var width = ClientSize.Width;
+                _marqueeOffset += Math.Max(1, width / 40);
+                if (_marqueeOffset >= width)
+                    _marqueeOffset = -MarqueeBlockWidth;
+                Invalidate();
+            };
+        }
+
+        private int MarqueeBlockWidth => Math.Max(8, ClientSize.Width / 4);
+
+        /// <summary>
+        /// Switches between stock and owner painting. Called by the theme applier.
+        /// </summary>
+        public void ApplyTheme(UiTheme theme)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, theme.IsDark);
+            UpdateStyles();
+            UpdateMarqueeTimer();
+            Invalidate();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            UpdateMarqueeTimer();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            _marqueeTimer.Stop();
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            UpdateMarqueeTimer();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                _marqueeTimer.Dispose();
+            base.Dispose(disposing);
+        }
+
+        // The marquee only needs to run while a user-painted bar is on screen.
+        private void UpdateMarqueeTimer()
+        {
+            var run = GetStyle(ControlStyles.UserPaint) && IsHandleCreated && Visible && !DesignMode &&
+                      Style == ProgressBarStyle.Marquee && MarqueeAnimationSpeed > 0;
+            if (run)
+            {
+                _marqueeTimer.Interval = Math.Max(15, MarqueeAnimationSpeed);
+                if (!_marqueeTimer.Enabled)
+                    _marqueeOffset = -MarqueeBlockWidth;
+            }
+            _marqueeTimer.Enabled = run;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var theme = UiTheme.Current;
+            if (!theme.IsDark)
+            {
+                base.OnPaint(e);
+                return;
+            }
+
+            var g = e.Graphics;
+            using (var track = new SolidBrush(theme.Surface))
+                g.FillRectangle(track, ClientRectangle);
+
+            var inner = Rectangle.Inflate(ClientRectangle, -1, -1);
+            Rectangle bar;
+            if (Style == ProgressBarStyle.Marquee)
+            {
+                bar = new Rectangle(inner.Left + _marqueeOffset, inner.Top, MarqueeBlockWidth, inner.Height);
+            }
+            else
+            {
+                var range = Maximum - Minimum;
+                var fraction = range > 0 ? (Value - Minimum) / (double)range : 0d;
+                bar = new Rectangle(inner.Left, inner.Top, (int)Math.Round(inner.Width * fraction), inner.Height);
+            }
+            bar.Intersect(inner);
+            if (bar.Width > 0 && bar.Height > 0)
+            {
+                using (var fill = new SolidBrush(theme.Selection))
+                    g.FillRectangle(fill, bar);
+            }
+
+            using (var border = new Pen(theme.BorderColor))
+                g.DrawRectangle(border, 0, 0, Width - 1, Height - 1);
         }
     }
 }

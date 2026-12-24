@@ -11,40 +11,52 @@ namespace ProxiFyreUI.Infrastructure
     /// A drop-in replacement for <see cref="MessageBox.Show"/> that renders a themed dialog
     /// instead of the system-owned Win32 message box (which is always light and ignores the
     /// app's dark palette). The method signatures mirror <see cref="MessageBox.Show"/> so call
-    /// sites can be swapped with a find-and-replace.
+    /// sites can be swapped with a find-and-replace. Of the <see cref="MessageBoxOptions"/>,
+    /// RightAlign and RtlReading are applied to the themed dialog; DefaultDesktopOnly and
+    /// ServiceNotification ask for a box on another desktop, which only the system message
+    /// box can show, so those go to <see cref="MessageBox.Show"/> itself.
     /// </summary>
     public static class DarkMessageBox
     {
+        // What the MessageBox.Show overloads without an options argument pass.
+        private const MessageBoxOptions NoOptions = 0;
+
+        private const MessageBoxOptions SystemOnlyOptions =
+            MessageBoxOptions.DefaultDesktopOnly | MessageBoxOptions.ServiceNotification;
+
         public static DialogResult Show(string text)
-            => Show(null, text, string.Empty, MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, MessageBoxOptions.RightAlign);
+            => Show(null, text, string.Empty, MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, NoOptions);
 
         public static DialogResult Show(string text, string caption)
-            => Show(null, text, caption, MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, MessageBoxOptions.RightAlign);
+            => Show(null, text, caption, MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, NoOptions);
 
         public static DialogResult Show(string text, string caption, MessageBoxButtons buttons)
-            => Show(null, text, caption, buttons, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, MessageBoxOptions.RightAlign);
+            => Show(null, text, caption, buttons, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, NoOptions);
 
         public static DialogResult Show(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
-            => Show(null, text, caption, buttons, icon, MessageBoxDefaultButton.Button1, MessageBoxOptions.RightAlign);
+            => Show(null, text, caption, buttons, icon, MessageBoxDefaultButton.Button1, NoOptions);
 
         public static DialogResult Show(IWin32Window owner, string text)
-            => Show(owner, text, string.Empty, MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, MessageBoxOptions.RightAlign);
+            => Show(owner, text, string.Empty, MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, NoOptions);
 
         public static DialogResult Show(IWin32Window owner, string text, string caption)
-            => Show(owner, text, caption, MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, MessageBoxOptions.RightAlign);
+            => Show(owner, text, caption, MessageBoxButtons.OK, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, NoOptions);
 
         public static DialogResult Show(IWin32Window owner, string text, string caption, MessageBoxButtons buttons)
-            => Show(owner, text, caption, buttons, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, MessageBoxOptions.RightAlign);
+            => Show(owner, text, caption, buttons, MessageBoxIcon.None, MessageBoxDefaultButton.Button1, NoOptions);
 
         public static DialogResult Show(IWin32Window owner, string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon)
-            => Show(owner, text, caption, buttons, icon, MessageBoxDefaultButton.Button1, MessageBoxOptions.RightAlign);
+            => Show(owner, text, caption, buttons, icon, MessageBoxDefaultButton.Button1, NoOptions);
 
         public static DialogResult Show(IWin32Window owner, string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton)
-            => Show(owner, text, caption, buttons, icon, defaultButton, MessageBoxOptions.RightAlign);
+            => Show(owner, text, caption, buttons, icon, defaultButton, NoOptions);
 
         public static DialogResult Show(IWin32Window owner, string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton, MessageBoxOptions options)
         {
-            using (var form = new DarkMessageBoxForm(text, caption, buttons, icon, defaultButton, owner))
+            if ((options & SystemOnlyOptions) != 0)
+                return MessageBox.Show(owner, text, caption, buttons, icon, defaultButton, options);
+
+            using (var form = new DarkMessageBoxForm(text, caption, buttons, icon, defaultButton, owner, options))
             {
                 return owner != null ? form.ShowDialog(owner) : form.ShowDialog();
             }
@@ -85,7 +97,14 @@ namespace ProxiFyreUI.Infrastructure
             TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl |
             TextFormatFlags.Left | TextFormatFlags.NoPrefix;
 
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hwnd);
+
         private readonly bool _isDark;
+        private readonly bool _rightAlign;
         private readonly Font _font;
         private Bitmap _iconBitmap;
         private Panel _scrollPanel;
@@ -93,7 +112,7 @@ namespace ProxiFyreUI.Infrastructure
         private readonly MessageBoxButtons _buttons;
         private readonly MessageBoxIcon _icon;
 
-        public DarkMessageBoxForm(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton, IWin32Window owner = null)
+        public DarkMessageBoxForm(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton, IWin32Window owner = null, MessageBoxOptions options = 0)
         {
             var theme = UiTheme.Current;
             _isDark = theme.IsDark;
@@ -119,7 +138,14 @@ namespace ProxiFyreUI.Infrastructure
             MinimizeBox = false;
             ShowIcon = false;
             ShowInTaskbar = false;
-            StartPosition = FormStartPosition.CenterParent;
+            // Centering on a minimized or hidden owner would use its parked off-screen
+            // rectangle and put the dialog in a corner; center on the owner's monitor then,
+            // as the system message box does.
+            StartPosition = CanCenterOn(owner) ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen;
+            if ((options & MessageBoxOptions.RtlReading) != 0)
+                RightToLeft = RightToLeft.Yes;
+            // Right-to-left reading already puts the text on the right.
+            _rightAlign = (options & MessageBoxOptions.RightAlign) != 0 && RightToLeft != RightToLeft.Yes;
             // Like the native box, a prompt without a Cancel choice has no working close box;
             // it has to be answered. (Alt+F4 still reaches the form: see OnFormClosing.)
             ControlBox = GetCancelResult(buttons) != DialogResult.None;
@@ -408,6 +434,7 @@ namespace ProxiFyreUI.Infrastructure
                 ForeColor = ForeColor,
                 BackColor = BackColor,
                 UseMnemonic = false,
+                TextAlign = _rightAlign ? ContentAlignment.TopRight : ContentAlignment.TopLeft,
                 // Draw with the renderer the text was measured with.
                 UseCompatibleTextRendering = false
             };
@@ -458,6 +485,20 @@ namespace ProxiFyreUI.Infrastructure
             }
 
             ClientSize = new Size(clientWidth, clientHeight);
+        }
+
+        private static bool CanCenterOn(IWin32Window owner)
+        {
+            var control = owner as Control;
+            if (control != null)
+            {
+                if (!control.IsHandleCreated || control.InvokeRequired)
+                    return true;
+                owner = control.TopLevelControl ?? control;
+            }
+
+            var handle = owner?.Handle ?? IntPtr.Zero;
+            return handle == IntPtr.Zero || (IsWindowVisible(handle) && !IsIconic(handle));
         }
 
         /// <summary>

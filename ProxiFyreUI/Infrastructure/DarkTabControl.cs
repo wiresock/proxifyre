@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace ProxiFyreUI.Infrastructure
@@ -14,6 +15,18 @@ namespace ProxiFyreUI.Infrastructure
     /// </summary>
     public class DarkTabControl : TabControl
     {
+        private const int WmSetFont = 0x0030;
+        private const int TcmSetPadding = 0x132B;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteObject(IntPtr handle);
+
+        // The GDI font handed to the native tab control while this control paints itself.
+        private IntPtr _nativeFont;
+
         public DarkTabControl()
         {
             // UserPaint is toggled by ApplyTheme: it must be OFF in light mode so the OS
@@ -34,7 +47,75 @@ namespace ProxiFyreUI.Infrastructure
         {
             SetStyle(ControlStyles.UserPaint, dark);
             UpdateStyles();
+            if (IsHandleCreated && dark)
+            {
+                SetNativeFont();
+                // The header height may have changed; a resize makes the base class drop its
+                // cached page rectangle and lay the pages out again.
+                var size = Size;
+                Size = new Size(size.Width + 1, size.Height);
+                Size = size;
+            }
             Invalidate();
+        }
+
+        // WinForms does not give a control that paints itself (UserPaint) its font: the native
+        // tab control would keep the stock System font and size the headers for it, while
+        // OnPaint draws the captions in this control's font into those rectangles, clipping
+        // them when the two differ (most visibly at high display scaling). So the font is
+        // sent here whenever the base class skips it.
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            if (IsHandleCreated && GetStyle(ControlStyles.UserPaint))
+            {
+                // As in the base class, the padding goes first so the tab control honors both
+                // of its dimensions when it measures the headers for the new font.
+                var padding = Padding;
+                SendMessage(Handle, TcmSetPadding, IntPtr.Zero,
+                    (IntPtr)((padding.Y << 16) | (padding.X & 0xFFFF)));
+                SetNativeFont();
+            }
+
+            // Lays out the pages for the header size that results.
+            base.OnHandleCreated(e);
+        }
+
+        protected override void OnFontChanged(EventArgs e)
+        {
+            if (IsHandleCreated && GetStyle(ControlStyles.UserPaint))
+                SetNativeFont();
+
+            // Drops the cached page rectangle and lays the pages out again.
+            base.OnFontChanged(e);
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            base.OnHandleDestroyed(e);
+            ReleaseNativeFont();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            ReleaseNativeFont();
+        }
+
+        private void SetNativeFont()
+        {
+            var font = Font.ToHfont();
+            SendMessage(Handle, WmSetFont, font, (IntPtr)1);
+            // The previous handle is no longer selected into the control.
+            ReleaseNativeFont();
+            _nativeFont = font;
+        }
+
+        private void ReleaseNativeFont()
+        {
+            if (_nativeFont == IntPtr.Zero)
+                return;
+            DeleteObject(_nativeFont);
+            _nativeFont = IntPtr.Zero;
         }
 
         // The selected tab header shows the keyboard focus cue, so it must be repainted when

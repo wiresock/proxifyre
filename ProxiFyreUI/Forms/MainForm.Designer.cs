@@ -113,7 +113,7 @@ namespace ProxiFyreUI.Forms
         private System.Windows.Forms.Button validateButton;
         private System.Windows.Forms.Button saveButton;
         private System.Windows.Forms.Button applyRestartButton;
-        private System.Windows.Forms.ProgressBar operationProgressBar;
+        private global::ProxiFyreUI.Infrastructure.DarkProgressBar operationProgressBar;
         private System.Windows.Forms.StatusStrip statusStrip;
         private System.Windows.Forms.ToolStripStatusLabel statusStripLabel;
         private System.Windows.Forms.NotifyIcon notifyIcon;
@@ -244,7 +244,7 @@ namespace ProxiFyreUI.Forms
             this.enginePathTextBox = new global::ProxiFyreUI.Infrastructure.DarkTextBox();
             this.enginePathLabel = new global::ProxiFyreUI.Infrastructure.DarkLabel();
             this.actionPanel = new System.Windows.Forms.Panel();
-            this.operationProgressBar = new System.Windows.Forms.ProgressBar();
+            this.operationProgressBar = new global::ProxiFyreUI.Infrastructure.DarkProgressBar();
             this.applyRestartButton = new System.Windows.Forms.Button();
             this.saveButton = new System.Windows.Forms.Button();
             this.validateButton = new System.Windows.Forms.Button();

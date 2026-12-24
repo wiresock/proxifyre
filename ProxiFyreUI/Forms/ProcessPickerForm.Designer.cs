@@ -11,7 +11,7 @@ namespace ProxiFyreUI.Forms
         private System.Windows.Forms.DataGridViewTextBoxColumn idColumn;
         private System.Windows.Forms.DataGridViewTextBoxColumn pathColumn;
         private ProxiFyreUI.Infrastructure.DarkCheckBox useFullPathCheckBox;
-        private System.Windows.Forms.ProgressBar progressBar;
+        private global::ProxiFyreUI.Infrastructure.DarkProgressBar progressBar;
         private global::ProxiFyreUI.Infrastructure.DarkLabel statusLabel;
         private System.Windows.Forms.Button okButton;
         private System.Windows.Forms.Button cancelButton;
@@ -32,7 +32,7 @@ namespace ProxiFyreUI.Forms
             this.idColumn = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.pathColumn = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.useFullPathCheckBox = new ProxiFyreUI.Infrastructure.DarkCheckBox();
-            this.progressBar = new System.Windows.Forms.ProgressBar();
+            this.progressBar = new global::ProxiFyreUI.Infrastructure.DarkProgressBar();
             this.statusLabel = new global::ProxiFyreUI.Infrastructure.DarkLabel();
             this.okButton = new System.Windows.Forms.Button();
             this.cancelButton = new System.Windows.Forms.Button();
