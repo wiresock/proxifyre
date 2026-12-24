@@ -51,6 +51,11 @@ namespace ProxiFyreUI.Forms
         private ServiceStartTypeOption _shownServiceStartType;
         private bool _updatingServiceStartTypeControls;
         private int _logViewGeneration;
+        private UiTheme _theme = UiTheme.Light;
+
+        // Broadcast by Windows when personalization settings change, including the
+        // light/dark apps mode that System theme follows.
+        private const int WmSettingChange = 0x001A;
 
         public MainForm()
             : this(new UiSettingsStore(), new EngineLocator(), new ProxiFyreServiceController(),
@@ -85,6 +90,8 @@ namespace ProxiFyreUI.Forms
                 ? "ProxiFyre"
                 : "ProxiFyre v" + guiVersion;
             Text = _baseWindowTitle;
+            themeComboBox.SelectedIndex = (int)_settings.ThemeMode;
+            ApplyTheme();
             architectureValueLabel.Text = GetArchitectureDescription();
             _applicationIcon = LoadApplicationIcon();
             Icon = _applicationIcon;
@@ -96,6 +103,16 @@ namespace ProxiFyreUI.Forms
         {
             base.OnShown(e);
             await InitializeAsync();
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            // The system palette is re-read on every broadcast; only repaint when the resolved
+            // theme actually flipped, so unrelated setting changes stay cheap.
+            if (m.Msg == WmSettingChange && _settings.ThemeMode == UiThemeMode.System &&
+                !ReferenceEquals(UiTheme.Resolve(UiThemeMode.System), _theme))
+                ApplyTheme();
         }
 
         private async Task InitializeAsync()
@@ -266,8 +283,8 @@ namespace ProxiFyreUI.Forms
             // changes without rebuilding the grid.
             row.Cells[applicationsColumn.Index].Value =
                 FormatApplications(rule?.AppNames) + FormatIncludeChildren(rule);
-            row.DefaultCellStyle.ForeColor = rule != null && !rule.Enabled ? SystemColors.GrayText : Color.Empty;
-            row.DefaultCellStyle.BackColor = warnings.Length > 0 ? Color.FromArgb(255, 249, 222) : Color.Empty;
+            row.DefaultCellStyle.ForeColor = rule != null && !rule.Enabled ? _theme.SubtleText : Color.Empty;
+            row.DefaultCellStyle.BackColor = warnings.Length > 0 ? _theme.WarningBackground : Color.Empty;
         }
 
         /// <summary>
@@ -288,11 +305,17 @@ namespace ProxiFyreUI.Forms
                 rowsMatchRules = routingGrid.Rows[rowIndex].Tag is int tag && tag == rowIndex;
             if (!rowsMatchRules)
             {
-                BeginInvoke(new Action(() =>
+                // Before the window handle exists (e.g. ApplyTheme from the constructor) the
+                // grid is populated by the normal initialization flow, so there is nothing to
+                // defer. BeginInvoke would otherwise throw on a handle-less form.
+                if (IsHandleCreated)
                 {
-                    if (ReferenceEquals(_workspace.Configuration, configuration))
-                        RefreshRoutingGrid(SelectedRuleIndex);
-                }));
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (ReferenceEquals(_workspace.Configuration, configuration))
+                            RefreshRoutingGrid(SelectedRuleIndex);
+                    }));
+                }
                 return;
             }
 
@@ -2337,16 +2360,16 @@ namespace ProxiFyreUI.Forms
             if (IsDisposed)
                 return;
             serviceStateValueLabel.Text = _serviceStatus.ToString();
-            serviceStateValueLabel.ForeColor = _serviceStatus.IsRunning ? Color.DarkGreen :
-                _serviceStatus.State == ProxiFyreServiceState.Error ? Color.DarkRed : SystemColors.ControlText;
+            serviceStateValueLabel.ForeColor = _serviceStatus.IsRunning ? _theme.Success :
+                _serviceStatus.State == ProxiFyreServiceState.Error ? _theme.Error : _theme.Text;
             trayServiceStatusMenuItem.Text = "Service: " + _serviceStatus;
             notifyIcon.Text = TruncateNotifyText("ProxiFyre — Service: " + _serviceStatus);
 
             var validation = _workspace.Configuration == null ? null : _workspace.Validate();
             configurationStateValueLabel.Text = validation == null ? "Not loaded" :
                 validation.HasErrors ? "Configuration invalid" : "Configuration valid";
-            configurationStateValueLabel.ForeColor = validation?.HasErrors == true ? Color.DarkRed :
-                validation != null ? Color.DarkGreen : SystemColors.ControlText;
+            configurationStateValueLabel.ForeColor = validation?.HasErrors == true ? _theme.Error :
+                validation != null ? _theme.Success : _theme.Text;
 
             if (_packetFilterUnavailable)
                 changesStateValueLabel.Text = "Packet filter unavailable";
@@ -2481,6 +2504,37 @@ namespace ProxiFyreUI.Forms
         {
             _settings.MinimizeToTray = minimizeToTrayCheckBox.Checked;
             TrySaveSettings();
+        }
+
+        private void ThemeComboBox_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (themeComboBox.SelectedIndex < 0)
+                return;
+            var mode = (UiThemeMode)themeComboBox.SelectedIndex;
+            if (mode == _settings.ThemeMode)
+                return;
+            _settings.ThemeMode = mode;
+            TrySaveSettings();
+            ApplyTheme();
+        }
+
+        private void ApplyTheme()
+        {
+            _theme = UiTheme.Resolve(_settings.ThemeMode);
+            // Child dialogs created later (rule editor, process picker, input dialogs) resolve
+            // the same theme from this without needing the settings object.
+            UiTheme.CurrentMode = _settings.ThemeMode;
+            _theme.ApplyTo(this);
+            // ApplyTo paints every label with the default text color; the deliberate hint and
+            // warning colors come back from the palette.
+            logLevelRestartNoteLabel.ForeColor = _theme.SubtleText;
+            bypassLanExplanationLabel.ForeColor = _theme.SubtleText;
+            dnsServerOverrideHintLabel.ForeColor = _theme.SubtleText;
+            dnsExplanationLabel.ForeColor = _theme.SubtleText;
+            serviceStartTypeNoteLabel.ForeColor = _theme.SubtleText;
+            dnsProxyDisabledLabel.ForeColor = _theme.Error;
+            RefreshRoutingRowStates();
+            UpdateAllStates();
         }
 
         private bool ConfirmDiscardUnsaved(string action)

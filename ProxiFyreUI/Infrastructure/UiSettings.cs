@@ -14,6 +14,9 @@ namespace ProxiFyreUI.Infrastructure
         public bool MinimizeToTray { get; set; } = true;
 
         public bool FollowLogs { get; set; } = true;
+
+        /// <summary>Light/dark appearance; System follows the Windows setting.</summary>
+        public UiThemeMode ThemeMode { get; set; } = UiThemeMode.System;
     }
 
     public sealed class UiSettingsStore
@@ -48,6 +51,14 @@ namespace ProxiFyreUI.Infrastructure
                     settings.MinimizeToTray = (bool)value;
                 if (values.TryGetValue("followLogs", out value) && value is bool)
                     settings.FollowLogs = (bool)value;
+                if (values.TryGetValue("theme", out value) && value is string theme)
+                {
+                    UiThemeMode mode;
+                    // An unknown value fails closed to following the system, like every other
+                    // malformed setting.
+                    if (Enum.TryParse<UiThemeMode>(theme, true, out mode))
+                        settings.ThemeMode = mode;
+                }
                 return settings;
             }
             catch (IOException)
@@ -83,7 +94,8 @@ namespace ProxiFyreUI.Infrastructure
             {
                 { "selectedEnginePath", settings.SelectedEnginePath },
                 { "minimizeToTray", settings.MinimizeToTray },
-                { "followLogs", settings.FollowLogs }
+                { "followLogs", settings.FollowLogs },
+                { "theme", settings.ThemeMode.ToString().ToLowerInvariant() }
             });
 
             try

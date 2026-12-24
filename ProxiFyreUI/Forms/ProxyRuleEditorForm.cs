@@ -25,6 +25,7 @@ namespace ProxiFyreUI.Forms
         private bool _confirmedInvalidCertificate;
         private string[] _unsupportedProtocols = new string[0];
         private string[] _unsupportedAddressFamilies = new string[0];
+        private UiTheme _theme = UiTheme.Light;
 
         /// <param name="laterRules">The rules after this one in the configuration, in order;
         /// null or empty when the rule is last. They decide the catch-all ordering warning, which
@@ -46,6 +47,22 @@ namespace ProxiFyreUI.Forms
             _initializing = true;
             LoadRule(rule ?? CreateDefaultRule());
             _initializing = false;
+            ValidateInput();
+            ApplyTheme();
+        }
+
+        private void ApplyTheme()
+        {
+            _theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            _theme.ApplyTo(this);
+            // ApplyTo repaints every label with the default text color; the deliberate hint and
+            // warning colors come back from the palette.
+            catchAllExplanationLabel.ForeColor = _theme.Warning;
+            endpointNoteLabel.ForeColor = _theme.SubtleText;
+            trafficNoteLabel.ForeColor = _theme.SubtleText;
+            allowInvalidCertificateCheckBox.ForeColor = _theme.Error;
+            tlsWarningLabel.ForeColor = _theme.Error;
+            // ValidateInput re-derives the validation label's color from the palette.
             ValidateInput();
         }
 
@@ -295,8 +312,8 @@ namespace ProxiFyreUI.Forms
                 : warnings;
             validationLabel.Text = string.Join(Environment.NewLine, lines.Concat(infos).Distinct());
             validationLabel.ForeColor = blocking || allowInvalidCertificateCheckBox.Checked
-                ? System.Drawing.Color.DarkRed
-                : System.Drawing.SystemColors.ControlText;
+                ? _theme.Error
+                : _theme.Text;
             okButton.Enabled = !blocking;
         }
 

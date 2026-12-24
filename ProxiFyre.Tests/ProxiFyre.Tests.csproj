@@ -104,6 +104,7 @@
     <Compile Include="TestModels.cs" />
     <Compile Include="UserVisibleErrorFormatterTests.cs" />
     <Compile Include="UiSettingsStoreTests.cs" />
+    <Compile Include="UiThemeTests.cs" />
     <Compile Include="WindowsPacketFilterProbeTests.cs" />
     <Compile Include="WinFormsFontBootstrapTests.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

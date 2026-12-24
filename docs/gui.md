@@ -94,6 +94,10 @@ The Release GUI verifies the shipped `NLog.config` bytes against a fixed integri
 
 Closing the window hides it in the notification area. The tray menu reflects the real service state and provides open, start, stop, restart, logs, and exit actions. Within each Windows identity and terminal session, ProxiFyre permits one GUI instance; launching it again restores and activates the existing window, including a tray-hidden window. Exiting the GUI does not stop the engine service. Unsaved edits are checked before reload, engine changes, or application exit.
 
+## Appearance (light/dark theme)
+
+The **GUI theme** selector in the **Engine and GUI settings** group on the **Settings / Diagnostics** tab offers **System** (default), **Light**, and **Dark**. **System** follows the Windows *Let apps use light or dark mode* personalization; the GUI re-reads that setting while running and repaints when it changes. **Light** and **Dark** force the respective palette regardless of the Windows setting. The choice is a GUI-only preference persisted in `%LocalAppData%\ProxiFyreUI\ui-settings.json` (like the other GUI preferences), is not written into `app-config.json`, and applies to the main window and its dialogs. An unrecognized stored value falls back to **System**.
+
 ## Build and test
 
 Prerequisites are Visual Studio 2022 with the .NET Framework and C++ desktop workloads, NuGet, vcpkg, the repository's `ms-gsl` and `boost-pool` triplets, PowerShell 7, and a .NET SDK for the pinned WiX Toolset 6.0.2 packages.
