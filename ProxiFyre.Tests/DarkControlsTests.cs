@@ -34,6 +34,62 @@ namespace ProxiFyre.Tests
             }
         }
 
+        [Test]
+        public void LightThemeLeavesTheStockAppearanceInPlace()
+        {
+            using (var form = new Form())
+            using (var button = new Button { UseVisualStyleBackColor = true })
+            using (var checkBox = new CheckBox { UseVisualStyleBackColor = true })
+            using (var tabControl = new TabControl())
+            using (var tabPage = new TabPage { UseVisualStyleBackColor = true })
+            using (var statusStrip = new StatusStrip())
+            using (var numeric = new NumericUpDown())
+            {
+                tabControl.TabPages.Add(tabPage);
+                form.Controls.AddRange(new Control[] { button, checkBox, tabControl, statusStrip, numeric });
+
+                UiTheme.Light.ApplyTo(form);
+
+                // Assigning BackColor turns UseVisualStyleBackColor off, so the theme must
+                // turn it back on last; otherwise buttons and tab pages lose their themed
+                // surface in light mode.
+                Assert.That(button.UseVisualStyleBackColor, Is.True);
+                Assert.That(checkBox.UseVisualStyleBackColor, Is.True);
+                Assert.That(tabPage.UseVisualStyleBackColor, Is.True);
+                // A status strip is system-rendered by default.
+                Assert.That(statusStrip.RenderMode, Is.EqualTo(ToolStripRenderMode.System));
+                Assert.That(numeric.BorderStyle, Is.EqualTo(BorderStyle.Fixed3D));
+            }
+        }
+
+        [Test]
+        public void DarkThemeKeepsTheNumericBorderItsOutlineIsPaintedIn()
+        {
+            using (var form = new Form())
+            using (var numeric = new DarkNumericUpDown())
+            {
+                form.Controls.Add(numeric);
+
+                UiTheme.Dark.ApplyTo(form);
+
+                // Without a border style the inner edit and spin buttons cover the whole
+                // control and clip the themed outline away.
+                Assert.That(numeric.BorderStyle, Is.Not.EqualTo(BorderStyle.None));
+            }
+        }
+
+        [Test]
+        public void MessageBoxChoiceButtonsAnswerToTheirInitialLetter()
+        {
+            using (var form = new DarkMessageBoxForm(
+                "Continue?", "Prompt", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question,
+                MessageBoxDefaultButton.Button1))
+            {
+                var texts = form.Controls.OfType<Button>().OrderBy(b => b.TabIndex).Select(b => b.Text).ToArray();
+                Assert.That(texts, Is.EqualTo(new[] { "&Yes", "&No", "Cancel" }));
+            }
+        }
+
         [TestCase(MessageBoxButtons.OK, MessageBoxDefaultButton.Button1, DialogResult.OK)]
         [TestCase(MessageBoxButtons.OKCancel, MessageBoxDefaultButton.Button2, DialogResult.Cancel)]
         [TestCase(MessageBoxButtons.YesNo, MessageBoxDefaultButton.Button1, DialogResult.Yes)]

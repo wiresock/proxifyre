@@ -1,6 +1,8 @@
 using System;
 using System.Drawing;
+using System.Media;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 
 namespace ProxiFyreUI.Infrastructure
@@ -53,8 +55,10 @@ namespace ProxiFyreUI.Infrastructure
     /// The themed dialog behind <see cref="DarkMessageBox"/>. It reproduces the standard
     /// message box layout (icon, wrapped text, right-aligned buttons) with the active palette
     /// and a dark title bar, and answers the keyboard like the native message box: the
-    /// requested default button has the initial focus (so Enter and Space choose it), and Esc
-    /// only ever chooses Cancel (or OK when OK is the only button).
+    /// requested default button has the initial focus (so Enter and Space choose it), Esc
+    /// only ever chooses Cancel (or OK when OK is the only button), the Yes/No/Retry/Abort/
+    /// Ignore buttons answer to their initial letter, Ctrl+C copies the message, and the
+    /// sound of the icon is played.
     /// </summary>
     internal sealed class DarkMessageBoxForm : Form
     {
@@ -82,11 +86,17 @@ namespace ProxiFyreUI.Infrastructure
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int attributeValue, int attributeSize);
 
         private readonly bool _isDark;
+        private readonly string _messageText;
+        private readonly MessageBoxButtons _buttons;
+        private readonly MessageBoxIcon _icon;
 
         public DarkMessageBoxForm(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton)
         {
             var theme = UiTheme.Current;
             _isDark = theme.IsDark;
+            _messageText = text ?? string.Empty;
+            _buttons = buttons;
+            _icon = icon;
 
             SuspendLayout();
 
@@ -98,14 +108,14 @@ namespace ProxiFyreUI.Infrastructure
             ShowIcon = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
-            // Like the native box, a prompt without a Cancel choice cannot be dismissed with
-            // the close box or Alt+F4; it has to be answered.
+            // Like the native box, a prompt without a Cancel choice has no working close box;
+            // it has to be answered. (Alt+F4 still reaches the form: see OnFormClosing.)
             ControlBox = GetCancelResult(buttons) != DialogResult.None;
 
             BackColor = _isDark ? theme.Background : SystemColors.Control;
             ForeColor = _isDark ? theme.Text : SystemColors.ControlText;
 
-            BuildLayout(theme, text ?? string.Empty, buttons, icon, defaultButton);
+            BuildLayout(theme, _messageText, buttons, icon, defaultButton);
 
             ResumeLayout(false);
             PerformLayout();
@@ -118,6 +128,81 @@ namespace ProxiFyreUI.Infrastructure
             {
                 int value = 1;
                 DwmSetWindowAttribute(Handle, DwmUseImmersiveDarkMode, ref value, sizeof(int));
+            }
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            GetSound(_icon).Play();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            // Closing without pressing a button (Alt+F4; the close box is hidden) reaches a
+            // modal form as DialogResult.Cancel. A prompt with no Cancel choice must not be
+            // dismissed that way: it would return a result its callers never offered.
+            if (DialogResult == DialogResult.Cancel &&
+                GetCancelResult(_buttons) == DialogResult.None &&
+                (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None))
+            {
+                e.Cancel = true;
+            }
+
+            base.OnFormClosing(e);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            // The native message box copies its caption, text and buttons on Ctrl+C; error
+            // messages are routinely pasted into bug reports this way.
+            if (keyData == (Keys.Control | Keys.C) || keyData == (Keys.Control | Keys.Insert))
+            {
+                CopyToClipboard();
+                return true;
+            }
+
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private void CopyToClipboard()
+        {
+            const string separator = "---------------------------";
+            var builder = new StringBuilder();
+            builder.AppendLine(separator);
+            builder.AppendLine(Text);
+            builder.AppendLine(separator);
+            builder.AppendLine(_messageText);
+            builder.AppendLine(separator);
+            foreach (var result in GetButtonResults(_buttons))
+                builder.Append(GetButtonText(result).Replace("&", string.Empty)).Append("   ");
+            builder.AppendLine();
+            builder.AppendLine(separator);
+
+            try
+            {
+                Clipboard.SetText(builder.ToString());
+            }
+            catch (ExternalException)
+            {
+                // The clipboard is held by another process; copying is best effort.
+            }
+        }
+
+        private static SystemSound GetSound(MessageBoxIcon icon)
+        {
+            switch (icon)
+            {
+                case MessageBoxIcon.Error:
+                    return SystemSounds.Hand;
+                case MessageBoxIcon.Warning:
+                    return SystemSounds.Exclamation;
+                case MessageBoxIcon.Question:
+                    return SystemSounds.Question;
+                case MessageBoxIcon.Information:
+                    return SystemSounds.Asterisk;
+                default:
+                    return SystemSounds.Beep;
             }
         }
 
@@ -260,16 +345,19 @@ namespace ProxiFyreUI.Infrastructure
                 // Clicking a button with a DialogResult closes the modal dialog with it.
                 DialogResult = result,
                 Size = new Size(ButtonWidth, ButtonHeight),
-                TabStop = true,
-                UseVisualStyleBackColor = !_isDark,
-                BackColor = _isDark ? theme.ButtonBackground : SystemColors.Control,
-                ForeColor = _isDark ? theme.Text : SystemColors.ControlText,
-                FlatStyle = _isDark ? FlatStyle.Flat : FlatStyle.Standard
+                TabStop = true
             };
+            // In light mode the button is left stock: assigning BackColor, even to the system
+            // color, turns UseVisualStyleBackColor off and with it the themed button face.
             if (_isDark)
             {
+                button.FlatStyle = FlatStyle.Flat;
+                button.BackColor = theme.ButtonBackground;
+                button.ForeColor = theme.Text;
                 button.FlatAppearance.BorderColor = theme.BorderColor;
                 button.FlatAppearance.BorderSize = 1;
+                button.FlatAppearance.MouseOverBackColor = Color.FromArgb(0x42, 0x43, 0x48);
+                button.FlatAppearance.MouseDownBackColor = Color.FromArgb(0x2A, 0x2B, 0x2F);
             }
             return button;
         }
@@ -278,12 +366,13 @@ namespace ProxiFyreUI.Infrastructure
         {
             switch (result)
             {
+                // The mnemonics of the native box; OK and Cancel have none (Enter and Esc).
                 case DialogResult.Cancel: return "Cancel";
-                case DialogResult.Yes: return "Yes";
-                case DialogResult.No: return "No";
-                case DialogResult.Retry: return "Retry";
-                case DialogResult.Abort: return "Abort";
-                case DialogResult.Ignore: return "Ignore";
+                case DialogResult.Yes: return "&Yes";
+                case DialogResult.No: return "&No";
+                case DialogResult.Retry: return "&Retry";
+                case DialogResult.Abort: return "&Abort";
+                case DialogResult.Ignore: return "&Ignore";
                 default: return "OK";
             }
         }

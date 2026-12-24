@@ -367,14 +367,17 @@ namespace ProxiFyreUI.Infrastructure
             if (e.Index < 0 || e.Index >= comboBox.Items.Count)
                 return;
 
-            var text = comboBox.Items[e.Index]?.ToString() ?? string.Empty;
+            // GetItemText honors DisplayMember and FormatString like the stock drawing does.
+            var text = comboBox.GetItemText(comboBox.Items[e.Index]);
 
             if (!comboBox.DroppedDown)
             {
-                // Closed display box: draw the item on the surface with no highlight.
-                using (var background = new SolidBrush(Surface))
+                // Closed display box: draw the item on the surface with no highlight, dimmed
+                // like a disabled text box when the combo box is disabled.
+                var enabled = comboBox.Enabled;
+                using (var background = new SolidBrush(enabled ? Surface : Color.FromArgb(0x23, 0x24, 0x26)))
                     e.Graphics.FillRectangle(background, e.Bounds);
-                TextRenderer.DrawText(e.Graphics, text, comboBox.Font, e.Bounds, Text,
+                TextRenderer.DrawText(e.Graphics, text, comboBox.Font, e.Bounds, enabled ? Text : SubtleText,
                     TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
                 return;
             }
@@ -422,7 +425,12 @@ namespace ProxiFyreUI.Infrastructure
             {
                 strip.BackColor = Color.Empty;
                 strip.ForeColor = Color.Empty;
-                strip.Renderer = null;
+                // Restore the stock render mode rather than clearing the renderer: a null
+                // renderer means the manager's professional renderer, but a StatusStrip is
+                // system-rendered by default.
+                strip.RenderMode = strip is StatusStrip
+                    ? ToolStripRenderMode.System
+                    : ToolStripRenderMode.ManagerRenderMode;
             }
         }
 
@@ -575,8 +583,11 @@ namespace ProxiFyreUI.Infrastructure
                     case NumericUpDown numericUpDown:
                         numericUpDown.BackColor = Surface;
                         numericUpDown.ForeColor = Text;
-                        // Remove the light etched frame the OS draws around the inner edit.
-                        numericUpDown.BorderStyle = BorderStyle.None;
+                        // The border style is kept: it reserves the 2px ring around the inner
+                        // edit and spin buttons in which DarkNumericUpDown paints its themed
+                        // border over the light stock one, and it keeps the stock height.
+                        // Without it the children cover the whole client area and clip that
+                        // border away.
                         break;
                 }
             }
@@ -633,7 +644,6 @@ namespace ProxiFyreUI.Infrastructure
                         groupBox.ForeColor = Color.Empty;
                         break;
                     case Button button:
-                        button.UseVisualStyleBackColor = true;
                         button.FlatStyle = FlatStyle.Standard;
                         button.FlatAppearance.BorderColor = Color.Empty;
                         button.FlatAppearance.BorderSize = 0;
@@ -641,15 +651,19 @@ namespace ProxiFyreUI.Infrastructure
                         button.FlatAppearance.MouseDownBackColor = Color.Empty;
                         button.BackColor = Color.Empty;
                         button.ForeColor = Color.Empty;
+                        // Last: assigning BackColor (even Color.Empty) turns this off, and
+                        // without it the button loses its themed face and hover fill.
+                        button.UseVisualStyleBackColor = true;
                         button.Paint -= ButtonPaintHandler;
                         break;
                     case Label label:
                         label.ForeColor = Color.Empty;
                         break;
                     case CheckBox checkBox:
-                        checkBox.UseVisualStyleBackColor = true;
                         checkBox.BackColor = Color.Empty;
                         checkBox.ForeColor = Color.Empty;
+                        // Last: assigning BackColor turns this off.
+                        checkBox.UseVisualStyleBackColor = true;
                         checkBox.Paint -= CheckBoxPaintHandler;
                         break;
                     case TabControl tabControl:
@@ -659,9 +673,11 @@ namespace ProxiFyreUI.Infrastructure
                         (tabControl as DarkTabControl)?.ApplyTheme(false);
                         break;
                     case TabPage tabPage:
-                        tabPage.UseVisualStyleBackColor = true;
                         tabPage.BackColor = Color.Empty;
                         tabPage.ForeColor = Color.Empty;
+                        // Last: assigning BackColor turns this off, which would leave the page
+                        // gray instead of the themed tab surface.
+                        tabPage.UseVisualStyleBackColor = true;
                         break;
                     case ToolStrip toolStrip:
                         // Covers StatusStrip (a ToolStrip) too. ThemeToolStrip restores the

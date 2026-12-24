@@ -94,6 +94,11 @@ namespace ProxiFyreUI.Infrastructure
         public DarkTextBox()
         {
             Padding = new Padding(5, 4, 5, 4);
+            // The border is drawn in OnPaint, so a resize must repaint the whole panel, not
+            // only the newly exposed strip.
+            SetStyle(ControlStyles.ResizeRedraw, true);
+            // The padding ring around the inner box is part of the text box to the user.
+            Cursor = Cursors.IBeam;
 
             InnerTextBox.BorderStyle = BorderStyle.None;
             InnerTextBox.Dock = DockStyle.Fill;
@@ -173,6 +178,17 @@ namespace ProxiFyreUI.Infrastructure
         {
             base.OnGotFocus(e);
             if (Enabled && !InnerTextBox.Focused)
+                InnerTextBox.Focus();
+        }
+
+        /// <summary>
+        /// A click on the padding ring around the inner box lands on this panel; treat it as
+        /// a click on the text box.
+        /// </summary>
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (InnerTextBox.CanFocus)
                 InnerTextBox.Focus();
         }
 
@@ -315,17 +331,71 @@ namespace ProxiFyreUI.Infrastructure
             var theme = UiTheme.Current;
             if (theme.IsDark && !Enabled)
             {
-                TextRenderer.DrawText(
-                    e.Graphics,
-                    Text,
-                    Font,
-                    ClientRectangle,
-                    theme.SubtleText,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                var bounds = new Rectangle(
+                    Padding.Left,
+                    Padding.Top,
+                    ClientSize.Width - Padding.Horizontal,
+                    ClientSize.Height - Padding.Vertical);
+                TextRenderer.DrawText(e.Graphics, Text, Font, bounds, theme.SubtleText, CreateTextFlags(bounds));
                 return;
             }
 
             base.OnPaint(e);
+        }
+
+        /// <summary>
+        /// The flags the stock Label draws its text with, so a disabled label wraps, aligns
+        /// and trims exactly like the enabled one it replaces.
+        /// </summary>
+        private TextFormatFlags CreateTextFlags(Rectangle bounds)
+        {
+            var flags = TextFormatFlags.Default;
+
+            switch (TextAlign)
+            {
+                case ContentAlignment.TopCenter:
+                case ContentAlignment.MiddleCenter:
+                case ContentAlignment.BottomCenter:
+                    flags |= TextFormatFlags.HorizontalCenter;
+                    break;
+                case ContentAlignment.TopRight:
+                case ContentAlignment.MiddleRight:
+                case ContentAlignment.BottomRight:
+                    flags |= TextFormatFlags.Right;
+                    break;
+            }
+
+            switch (TextAlign)
+            {
+                case ContentAlignment.MiddleLeft:
+                case ContentAlignment.MiddleCenter:
+                case ContentAlignment.MiddleRight:
+                    flags |= TextFormatFlags.VerticalCenter;
+                    break;
+                case ContentAlignment.BottomLeft:
+                case ContentAlignment.BottomCenter:
+                case ContentAlignment.BottomRight:
+                    flags |= TextFormatFlags.Bottom;
+                    break;
+            }
+
+            if (!UseMnemonic)
+                flags |= TextFormatFlags.NoPrefix;
+            else if (!ShowKeyboardCues)
+                flags |= TextFormatFlags.HidePrefix;
+            if (AutoEllipsis)
+                flags |= TextFormatFlags.EndEllipsis;
+            if (RightToLeft == RightToLeft.Yes)
+                flags |= TextFormatFlags.RightToLeft;
+
+            // Like the stock Label, wrap only when the text does not fit on one line; an
+            // auto-sized label is exactly as wide as its unwrapped text.
+            var singleLine = TextRenderer.MeasureText(
+                Text, Font, new Size(int.MaxValue, int.MaxValue), flags);
+            if (singleLine.Width > bounds.Width || Text.IndexOf('\n') >= 0)
+                flags |= TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl;
+
+            return flags;
         }
     }
 
@@ -359,10 +429,18 @@ namespace ProxiFyreUI.Infrastructure
                 return;
             }
 
-            var g = graphics;
+            // The stock cell paints everything but the check box itself: the background
+            // (with the row selection color), the grid lines, the error icon and the focus
+            // cue. Only the light system check box is replaced.
+            base.Paint(
+                graphics, clipBounds, cellBounds, rowIndex, cellState, value, formattedValue,
+                errorText, cellStyle, advancedBorderStyle,
+                paintParts & ~(DataGridViewPaintParts.ContentForeground | DataGridViewPaintParts.ContentBackground));
+            if ((paintParts & DataGridViewPaintParts.ContentForeground) == 0)
+                return;
 
-            using (var background = new SolidBrush(cellStyle.BackColor))
-                g.FillRectangle(background, cellBounds);
+            var g = graphics;
+            var selected = (cellState & DataGridViewElementStates.Selected) != 0;
 
             float scale = cellStyle.Font.Height / 15f;
             int boxSize = Math.Max(9, (int)Math.Round(13 * scale));
@@ -376,9 +454,15 @@ namespace ProxiFyreUI.Infrastructure
             using (var pen = new Pen(theme.BorderColor))
                 g.DrawRectangle(pen, boxRect);
 
-            if (value is bool isChecked && isChecked)
+            // The formatted value is what the stock cell shows (it reflects an edit in
+            // progress); fall back to the raw value.
+            var isChecked = formattedValue is bool formatted ? formatted
+                : formattedValue is CheckState state ? state == CheckState.Checked
+                : value is bool raw && raw;
+            if (isChecked)
             {
-                using (var pen = new Pen(cellStyle.ForeColor, Math.Max(1.5f, 2f * scale)))
+                var checkColor = selected ? cellStyle.SelectionForeColor : cellStyle.ForeColor;
+                using (var pen = new Pen(checkColor, Math.Max(1.5f, 2f * scale)))
                 {
                     g.DrawLines(pen, new[]
                     {
@@ -388,9 +472,6 @@ namespace ProxiFyreUI.Infrastructure
                     });
                 }
             }
-
-            if (IsInEditMode)
-                ControlPaint.DrawFocusRectangle(g, boxRect);
         }
     }
 
@@ -432,7 +513,7 @@ namespace ProxiFyreUI.Infrastructure
             using (var pen = new Pen(borderColor))
                 g.DrawRectangle(pen, boxRect);
 
-            if (Checked)
+            if (CheckState == CheckState.Checked)
             {
                 using (var pen = new Pen(checkColor, Math.Max(1.5f, 2f * scale)))
                 {
@@ -444,15 +525,31 @@ namespace ProxiFyreUI.Infrastructure
                     });
                 }
             }
+            else if (CheckState == CheckState.Indeterminate)
+            {
+                var inset = Math.Max(2, (int)Math.Round(3 * scale));
+                using (var fill = new SolidBrush(checkColor))
+                    g.FillRectangle(fill, boxRect.Left + inset, boxRect.Top + inset,
+                        boxRect.Width - 2 * inset + 1, boxRect.Height - 2 * inset + 1);
+            }
 
+            const TextFormatFlags textFlags =
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
             var textRect = new Rectangle(boxRect.Right + textGap, 0, Width - boxRect.Right - textGap, Height);
-            TextRenderer.DrawText(
-                g,
-                Text,
-                Font,
-                textRect,
-                textColor,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            TextRenderer.DrawText(g, Text, Font, textRect, textColor, textFlags);
+
+            // The stock check box outlines its caption while it has the keyboard focus; without
+            // this nothing shows which check box Space will toggle.
+            if (Focused && ShowFocusCues && textRect.Width > 0)
+            {
+                var textSize = TextRenderer.MeasureText(g, Text, Font, textRect.Size, textFlags);
+                var focusRect = new Rectangle(
+                    textRect.Left - 1,
+                    Math.Max(0, (Height - textSize.Height) / 2),
+                    Math.Min(textSize.Width, textRect.Width) + 1,
+                    Math.Min(textSize.Height, Height));
+                ControlPaint.DrawFocusRectangle(g, focusRect, textColor, BackColor);
+            }
         }
     }
 
