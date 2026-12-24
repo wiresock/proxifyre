@@ -57,7 +57,7 @@ namespace ProxiFyreUI.Forms
         private System.Windows.Forms.Button openLogFileButton;
         private System.Windows.Forms.Button openLogsButton;
         private System.Windows.Forms.Button reloadLogsButton;
-        private System.Windows.Forms.RichTextBox logRichTextBox;
+        private global::ProxiFyreUI.Infrastructure.DarkRichTextBox logRichTextBox;
         private global::ProxiFyreUI.Infrastructure.DarkLabel logStatusLabel;
         private System.Windows.Forms.TabPage settingsTabPage;
         private global::ProxiFyreUI.Infrastructure.DarkGroupBox engineSettingsGroupBox;
@@ -179,7 +179,7 @@ namespace ProxiFyreUI.Forms
             this.removeExclusionButton = new System.Windows.Forms.Button();
             this.exclusionsExplanationLabel = new global::ProxiFyreUI.Infrastructure.DarkLabel();
             this.logsTabPage = new System.Windows.Forms.TabPage();
-            this.logRichTextBox = new System.Windows.Forms.RichTextBox();
+            this.logRichTextBox = new global::ProxiFyreUI.Infrastructure.DarkRichTextBox();
             this.logStatusLabel = new global::ProxiFyreUI.Infrastructure.DarkLabel();
             this.logsToolbarPanel = new System.Windows.Forms.FlowLayoutPanel();
             this.followLogsCheckBox = new ProxiFyreUI.Infrastructure.DarkCheckBox();

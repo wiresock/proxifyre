@@ -25,20 +25,24 @@ namespace ProxiFyreUI.Infrastructure
 
             using (var g = Graphics.FromHwnd(Handle))
             {
-                // Fill the outer ring with the border color. The native (visual-style) border is
-                // drawn light even in dark mode and sits at the control edge, so painting the
-                // ring opaquely fully covers it instead of leaving a bright line.
+                // Fill the outer ring with the border color. The native (visual-style) border
+                // is 2px (a light outer line plus a white inner highlight) and is drawn even
+                // in dark mode, so painting a 2px ring opaquely fully covers it instead of
+                // leaving a bright line.
                 using (var borderBrush = new SolidBrush(theme.BorderColor))
                 {
-                    g.FillRectangle(borderBrush, 0, 0, Width, 1);            // top
-                    g.FillRectangle(borderBrush, 0, Height - 1, Width, 1);   // bottom
-                    g.FillRectangle(borderBrush, 0, 0, 1, Height);           // left
-                    g.FillRectangle(borderBrush, Width - 1, 0, 1, Height);   // right
+                    g.FillRectangle(borderBrush, 0, 0, Width, 2);            // top
+                    g.FillRectangle(borderBrush, 0, Height - 2, Width, 2);   // bottom
+                    g.FillRectangle(borderBrush, 0, 0, 2, Height);           // left
+                    g.FillRectangle(borderBrush, Width - 2, 0, 2, Height);   // right
                 }
 
-                // Cover the white arrow button on the right.
+                // Cover the white arrow button on the right, inside the 2px border ring. The
+                // native button's left edge is a bright vertical line (white plus light gray)
+                // sitting just left of the button face, so extend the fill 1px past the
+                // button on both sides to fully swallow that line without shifting the arrow.
                 int buttonWidth = SystemInformation.VerticalScrollBarWidth;
-                var arrowRect = new Rectangle(Width - buttonWidth - 1, 1, buttonWidth, Height - 2);
+                var arrowRect = new Rectangle(Width - buttonWidth - 3, 2, buttonWidth + 1, Height - 4);
                 using (var brush = new SolidBrush(Enabled ? theme.ButtonBackground : Color.FromArgb(0x26, 0x26, 0x28)))
                     g.FillRectangle(brush, arrowRect);
 
@@ -52,6 +56,71 @@ namespace ProxiFyreUI.Infrastructure
                 };
                 using (var arrowBrush = new SolidBrush(Enabled ? theme.Text : theme.SubtleText))
                     g.FillPolygon(arrowBrush, arrowPoints);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A RichTextBox that replaces the native 3D sunken border (gray top/left, white
+    /// bottom/right) with a themed border in dark mode. The RichEdit control reserves its
+    /// 2px border in the non-client area (via WM_NCCALCSIZE) and keeps it light even when
+    /// BackColor is dark, so a client-area overpaint cannot reach it. Instead, in dark mode
+    /// the non-client border is removed (client == full window) and a 2px themed ring is
+    /// drawn in the client area. In light mode it defers to the stock WinForms appearance.
+    /// </summary>
+    public class DarkRichTextBox : RichTextBox
+    {
+        private const int WmPaint = 0x000F;
+        private const int WmNcCalcSize = 0x0083;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NcCalcSizeParams
+        {
+            public Rect Rgrc0;
+            public Rect Rgrc1;
+            public Rect Rgrc2;
+            public IntPtr Lppos;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Rect
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
+
+            // In dark mode, collapse the non-client area so RichEdit cannot reserve its light
+            // 2px border strip; the client then fills the whole window and we draw our own ring.
+            // Handle all WM_NCCALCSIZE sizing passes (the control sends several during creation).
+            if (theme.IsDark && m.Msg == WmNcCalcSize && m.WParam != new IntPtr(2))
+            {
+                var p = (NcCalcSizeParams)Marshal.PtrToStructure(m.LParam, typeof(NcCalcSizeParams));
+                p.Rgrc0 = p.Rgrc1;
+                Marshal.StructureToPtr(p, m.LParam, false);
+                m.Result = IntPtr.Zero;
+                return;
+            }
+
+            base.WndProc(ref m);
+
+            if (theme.IsDark && m.Msg == WmPaint)
+            {
+                using (var g = Graphics.FromHwnd(Handle))
+                using (var borderBrush = new SolidBrush(theme.BorderColor))
+                {
+                    int w = ClientSize.Width;
+                    int h = ClientSize.Height;
+                    g.FillRectangle(borderBrush, 0, 0, w, 2);            // top
+                    g.FillRectangle(borderBrush, 0, h - 2, w, 2);        // bottom
+                    g.FillRectangle(borderBrush, 0, 0, 2, h);            // left
+                    g.FillRectangle(borderBrush, w - 2, 0, 2, h);        // right
+                }
             }
         }
     }
