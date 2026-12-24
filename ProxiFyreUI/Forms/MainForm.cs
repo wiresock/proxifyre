@@ -105,6 +105,14 @@ namespace ProxiFyreUI.Forms
             await InitializeAsync();
         }
 
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            // The title bar / window frame are drawn by the desktop window manager, so the dark
+            // mode must be requested once the native handle exists.
+            _theme.ApplyToForm(this);
+        }
+
         protected override void WndProc(ref Message m)
         {
             base.WndProc(ref m);
@@ -587,7 +595,9 @@ namespace ProxiFyreUI.Forms
             dnsModeComboBox.Enabled = editable;
             // Settings that apply only to Proxy mode are disabled, not cleared, in Direct mode.
             dnsProxyComboBox.Enabled = editable && proxyMode;
-            dnsServerOverrideTextBox.Enabled = editable && proxyMode;
+            // Use ReadOnly (not Enabled=false) so the text stays a readable muted color
+            // instead of the etched Win32 disabled appearance.
+            dnsServerOverrideTextBox.ReadOnly = !(editable && proxyMode);
             dnsProxyLabel.Enabled = proxyMode;
             dnsServerOverrideLabel.Enabled = proxyMode;
             dnsServerOverrideHintLabel.Enabled = proxyMode;
@@ -2525,6 +2535,9 @@ namespace ProxiFyreUI.Forms
             // the same theme from this without needing the settings object.
             UiTheme.CurrentMode = _settings.ThemeMode;
             _theme.ApplyTo(this);
+            // The tray context menu is a component, not a child of the form's control tree, so
+            // ApplyTo never reaches it; theme it explicitly.
+            _theme.ApplyToToolStrip(trayContextMenu);
             // ApplyTo paints every label with the default text color; the deliberate hint and
             // warning colors come back from the palette.
             logLevelRestartNoteLabel.ForeColor = _theme.SubtleText;

@@ -1,0 +1,74 @@
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace ProxiFyreUI.Infrastructure
+{
+    /// <summary>
+    /// A TabControl that takes over its own painting in dark mode. The stock WinForms TabControl
+    /// hardcodes light-mode system colors for the background, the 3D border around the tab page
+    /// body, and the tab headers, so a plain BackColor cannot remove the white chrome. This
+    /// control sets UserPaint and draws the background, page border, and tab headers with the
+    /// dark palette. In light mode it defers to the stock WinForms painting so the default
+    /// look is restored after a dark session.
+    /// </summary>
+    public class DarkTabControl : TabControl
+    {
+        public DarkTabControl()
+        {
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.ResizeRedraw |
+                ControlStyles.OptimizedDoubleBuffer,
+                true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            if (!theme.IsDark)
+            {
+                // Stock appearance in light mode.
+                base.OnPaint(e);
+                return;
+            }
+
+            // 1. Fill the entire control background (removes the white strip behind the tabs).
+            using (var background = new SolidBrush(theme.Background))
+                e.Graphics.FillRectangle(background, ClientRectangle);
+
+            // 2. Draw a subtle dark border around the tab page area.
+            var pageRect = DisplayRectangle;
+            pageRect.Inflate(1, 1);
+            ControlPaint.DrawBorder(e.Graphics, pageRect, theme.BorderColor, ButtonBorderStyle.Solid);
+
+            // 3. Draw each tab header.
+            for (int i = 0; i < TabCount; i++)
+            {
+                var tabRect = GetTabRect(i);
+                var isSelected = i == SelectedIndex;
+
+                var tabColor = isSelected ? theme.ButtonBackground : theme.Background;
+                using (var tabBrush = new SolidBrush(tabColor))
+                    e.Graphics.FillRectangle(tabBrush, tabRect);
+
+                ControlPaint.DrawBorder(e.Graphics, tabRect, theme.BorderColor, ButtonBorderStyle.Solid);
+
+                // A short accent line along the bottom edge marks the active tab.
+                if (isSelected)
+                {
+                    using (var accent = new Pen(theme.Selection, 2))
+                        e.Graphics.DrawLine(accent, tabRect.Left, tabRect.Bottom - 2, tabRect.Right - 1, tabRect.Bottom - 2);
+                }
+
+                TextRenderer.DrawText(
+                    e.Graphics,
+                    TabPages[i].Text,
+                    Font,
+                    tabRect,
+                    isSelected ? theme.Text : theme.SubtleText,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            }
+        }
+    }
+}

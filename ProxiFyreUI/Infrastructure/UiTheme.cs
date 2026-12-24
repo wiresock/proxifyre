@@ -1,6 +1,7 @@
 using Microsoft.Win32;
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace ProxiFyreUI.Infrastructure
@@ -50,6 +51,9 @@ namespace ProxiFyreUI.Infrastructure
 
         public Color GridLine { get; }
 
+        /// <summary>Border color for buttons, group boxes, tabs, and the window frame in dark mode.</summary>
+        public Color BorderColor { get; }
+
         public Color Selection { get; }
 
         public Color SelectionText { get; }
@@ -63,19 +67,36 @@ namespace ProxiFyreUI.Infrastructure
         /// <summary>Background for grid rows that carry validation warnings.</summary>
         public Color WarningBackground { get; }
 
+        // Shared renderer that draws tool strips and context menus with the dark palette. Only
+        // used in dark mode; light mode resets strips to the default (system) renderer.
+        private ToolStripProfessionalRenderer _toolStripRenderer;
+
+        // Owner-draw handlers for controls whose chrome is drawn by the OS (tab headers, group
+        // box borders) and can't be recolored with a plain BackColor. Kept per theme so the
+        // closures capture the right palette.
+        private DrawItemEventHandler _tabDrawHandler;
+        private PaintEventHandler _buttonPaintHandler;
+        private PaintEventHandler _checkBoxPaintHandler;
+        private DrawItemEventHandler _comboBoxDrawItemHandler;
+
+        // Hooked to each control's HandleCreated so the OS dark-scrollbar attribute is applied
+        // even when the native handle is created after ApplyTo runs (e.g. from the constructor).
+        private EventHandler _darkScrollbarHandler;
+
         private UiTheme(bool isDark)
         {
             IsDark = isDark;
             if (isDark)
             {
-                Background = Color.FromArgb(32, 32, 32);
-                Surface = Color.FromArgb(43, 43, 43);
-                Text = Color.FromArgb(240, 240, 240);
-                SubtleText = Color.FromArgb(170, 170, 170);
-                ButtonBackground = Color.FromArgb(58, 58, 58);
-                GridLine = Color.FromArgb(64, 64, 64);
-                Selection = Color.FromArgb(0, 120, 215);
-                SelectionText = Color.White;
+                Background = Color.FromArgb(0x20, 0x21, 0x24);    // #202124 main window background
+                Surface = Color.FromArgb(0x29, 0x2A, 0x2D);       // #292A2D table and content area
+                Text = Color.FromArgb(0xE6, 0xE6, 0xE6);          // #E6E6E6 main text
+                SubtleText = Color.FromArgb(0xA0, 0xA1, 0xA5);    // #A0A1A5 secondary/disabled text
+                ButtonBackground = Color.FromArgb(0x35, 0x36, 0x3A); // #35363A buttons and tab surfaces
+                GridLine = Color.FromArgb(0x50, 0x51, 0x58);      // #505158 gridlines
+                BorderColor = Color.FromArgb(0x50, 0x51, 0x58);   // #505158 borders
+                Selection = Color.FromArgb(0x16, 0x77, 0xC8);     // #1677C8 selected table row
+                SelectionText = Color.White;                       // #FFFFFF selected-row text
                 Success = Color.FromArgb(120, 200, 120);
                 Error = Color.FromArgb(230, 120, 120);
                 Warning = Color.FromArgb(220, 180, 90);
@@ -89,6 +110,7 @@ namespace ProxiFyreUI.Infrastructure
                 SubtleText = SystemColors.GrayText;
                 ButtonBackground = SystemColors.Control;
                 GridLine = SystemColors.ControlDark;
+                BorderColor = SystemColors.ControlDark;
                 Selection = SystemColors.Highlight;
                 SelectionText = SystemColors.HighlightText;
                 Success = Color.DarkGreen;
@@ -147,29 +169,281 @@ namespace ProxiFyreUI.Infrastructure
             if (root == null)
                 return;
 
-            ApplyToControl(root);
-            foreach (Control child in root.Controls)
-                ApplyToControl(child);
+            ApplyToControlRecursive(root);
+        }
+
+        /// <summary>
+        /// Themes a menu strip or context menu. These are components, not part of a form's
+        /// control tree, so <see cref="ApplyTo"/> never reaches them.
+        /// </summary>
+        public void ApplyToToolStrip(ToolStrip strip)
+        {
+            if (strip == null)
+                return;
+
+            ThemeToolStrip(strip);
+        }
+
+        /// <summary>
+        /// Asks the desktop window manager to draw the form's title bar and window frame in the
+        /// dark theme (Windows 10 1809+). No-op on older builds or before the handle exists.
+        /// </summary>
+        public void ApplyToForm(Form form)
+        {
+            if (form == null || !form.IsHandleCreated)
+                return;
+
+            int value = IsDark ? 1 : 0;
+            DwmSetWindowAttribute(form.Handle, DwmUseImmersiveDarkMode, ref value, sizeof(int));
+        }
+
+        /// <summary>
+        /// Asks the desktop window manager to draw the control's native scrollbars in the dark
+        /// theme (Windows 10 2004+). RichTextBox, ListBox, and similar controls draw their
+        /// scrollbars via the OS, so the immersive dark mode attribute recolors them.
+        /// Managed-drawn scrollbars (e.g. DataGridView) are unaffected and need owner drawing.
+        /// No-op before the handle exists; the HandleCreated hook covers later-created handles.
+        /// </summary>
+        private void ApplyDarkScrollbars(Control control)
+        {
+            if (control.IsHandleCreated)
+                ApplyDarkScrollbarsToHandle(control.Handle);
+            if (IsDark)
+            {
+                if (_darkScrollbarHandler == null)
+                    _darkScrollbarHandler = OnControlHandleCreated;
+                control.HandleCreated += _darkScrollbarHandler;
+            }
+        }
+
+        private void OnControlHandleCreated(object sender, EventArgs e)
+        {
+            if (sender is Control control && IsDark)
+                ApplyDarkScrollbarsToHandle(control.Handle);
+        }
+
+        /// <summary>
+        /// Recolors a control's native scrollbars in dark mode using both the immersive dark
+        /// mode DWM attribute (Windows 10 2004+) and the SetWindowTheme dark sub-app (Windows
+        /// 10 1903+). Either API alone can be ignored depending on the build, so both are set.
+        /// </summary>
+        private void ApplyDarkScrollbarsToHandle(IntPtr handle)
+        {
+            if (handle == IntPtr.Zero)
+                return;
+
+            int value = IsDark ? 1 : 0;
+            DwmSetWindowAttribute(handle, DwmUseImmersiveDarkMode, ref value, sizeof(int));
+            if (IsDark)
+                SetWindowTheme(handle, "DarkMode_Explorer", null);
+        }
+
+        private DrawItemEventHandler TabDrawHandler
+        {
+            get
+            {
+                if (_tabDrawHandler == null)
+                    _tabDrawHandler = OnTabDrawItem;
+                return _tabDrawHandler;
+            }
+        }
+
+        private PaintEventHandler ButtonPaintHandler
+        {
+            get
+            {
+                if (_buttonPaintHandler == null)
+                    _buttonPaintHandler = OnButtonPaint;
+                return _buttonPaintHandler;
+            }
+        }
+
+        private PaintEventHandler CheckBoxPaintHandler
+        {
+            get
+            {
+                if (_checkBoxPaintHandler == null)
+                    _checkBoxPaintHandler = OnCheckBoxPaint;
+                return _checkBoxPaintHandler;
+            }
+        }
+
+        private DrawItemEventHandler ComboBoxDrawItemHandler
+        {
+            get
+            {
+                if (_comboBoxDrawItemHandler == null)
+                    _comboBoxDrawItemHandler = OnComboBoxDrawItem;
+                return _comboBoxDrawItemHandler;
+            }
+        }
+
+        private void OnTabDrawItem(object sender, DrawItemEventArgs e)
+        {
+            var tabControl = (TabControl)sender;
+            if (e.Index < 0 || e.Index >= tabControl.TabPages.Count)
+                return;
+
+            var rect = tabControl.GetTabRect(e.Index);
+            var selected = e.Index == tabControl.SelectedIndex;
+            using (var background = new SolidBrush(ButtonBackground))
+                e.Graphics.FillRectangle(background, rect);
+            using (var border = new Pen(BorderColor))
+                e.Graphics.DrawRectangle(border, rect.X, rect.Y, rect.Width - 1, rect.Height - 1);
+
+            if (selected)
+            {
+                // A short accent line along the bottom edge marks the active tab.
+                using (var accent = new Pen(Selection, 2))
+                    e.Graphics.DrawLine(accent, rect.X, rect.Bottom - 2, rect.Right - 1, rect.Bottom - 2);
+            }
+
+            var page = tabControl.TabPages[e.Index];
+            using (var textBrush = new SolidBrush(selected ? Text : SubtleText))
+            {
+                var size = e.Graphics.MeasureString(page.Text, tabControl.Font);
+                var x = rect.X + (rect.Width - size.Width) / 2f;
+                var y = rect.Y + (rect.Height - size.Height) / 2f;
+                e.Graphics.DrawString(page.Text, tabControl.Font, textBrush, x, y);
+            }
+        }
+
+        private void OnButtonPaint(object sender, PaintEventArgs e)
+        {
+            var button = (Button)sender;
+            var rect = button.ClientRectangle;
+            using (var background = new SolidBrush(button.Enabled ? ButtonBackground : Color.FromArgb(0x2A, 0x2B, 0x2F)))
+                e.Graphics.FillRectangle(background, rect);
+            using (var border = new Pen(BorderColor))
+                e.Graphics.DrawRectangle(border, 0, 0, rect.Width - 1, rect.Height - 1);
+            var textColor = button.Enabled ? Text : SubtleText;
+            TextRenderer.DrawText(e.Graphics, button.Text, button.Font, rect, textColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
+        private void OnCheckBoxPaint(object sender, PaintEventArgs e)
+        {
+            var checkBox = (CheckBox)sender;
+            var glyphSize = Math.Max(13, checkBox.Font.Height - 4);
+            var glyphRect = new Rectangle(0, (checkBox.ClientSize.Height - glyphSize) / 2, glyphSize, glyphSize);
+            using (var background = new SolidBrush(Surface))
+                e.Graphics.FillRectangle(background, glyphRect);
+            using (var border = new Pen(BorderColor))
+                e.Graphics.DrawRectangle(border, glyphRect);
+            if (checkBox.Checked)
+            {
+                using (var check = new Pen(Selection, 2))
+                {
+                    e.Graphics.DrawLines(check, new[]
+                    {
+                        new Point(glyphRect.Left + 2, glyphRect.Top + glyphSize / 2),
+                        new Point(glyphRect.Left + glyphSize / 2 - 1, glyphRect.Bottom - 3),
+                        new Point(glyphRect.Right - 2, glyphRect.Top + 2)
+                    });
+                }
+            }
+        }
+
+        private void OnComboBoxDrawItem(object sender, DrawItemEventArgs e)
+        {
+            var comboBox = (ComboBox)sender;
+            if (e.Index < 0 || e.Index >= comboBox.Items.Count)
+                return;
+
+            // In the open list the selected row is highlighted; in the closed display box it is not.
+            var selected = comboBox.DroppedDown && e.Index == comboBox.SelectedIndex;
+            using (var background = new SolidBrush(selected ? Selection : Surface))
+                e.Graphics.FillRectangle(background, e.Bounds);
+            var textColor = selected ? SelectionText : Text;
+            var text = comboBox.Items[e.Index]?.ToString() ?? string.Empty;
+            TextRenderer.DrawText(e.Graphics, text, comboBox.Font, e.Bounds, textColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int attributeValue, int attributeSize);
+
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
+        private static extern int SetWindowTheme(IntPtr hwnd, string subAppName, string subIdList);
+
+        private const int DwmUseImmersiveDarkMode = 20;
+
+        private void ApplyToControlRecursive(Control control)
+        {
+            ApplyToControl(control);
+            // DarkTextBox manages its inner TextBox's colors itself (enabled/readonly state);
+            // recursing into it would let the plain TextBox case overwrite those colors.
+            if (control is DarkTextBox)
+                return;
+            foreach (Control child in control.Controls)
+                ApplyToControlRecursive(child);
+        }
+
+        private void ThemeToolStrip(ToolStrip strip)
+        {
+            if (IsDark)
+            {
+                strip.BackColor = Background;
+                strip.ForeColor = Text;
+                strip.Renderer = ToolStripRenderer;
+            }
+            else
+            {
+                strip.BackColor = Color.Empty;
+                strip.ForeColor = Color.Empty;
+                strip.Renderer = null;
+            }
+        }
+
+        private ToolStripProfessionalRenderer ToolStripRenderer
+        {
+            get
+            {
+                if (_toolStripRenderer == null)
+                    _toolStripRenderer = new DarkToolStripRenderer(this);
+                return _toolStripRenderer;
+            }
+        }
+
+        /// <summary>
+        /// Forces a control to a dark surface: sets UseVisualStyleBackColor to false (where the
+        /// property exists) so the OS visual style does not override the BackColor, then sets
+        /// the BackColor to the dark background. Applied as a blanket before per-type refinement
+        /// so no control is left with the OS-default white surface.
+        /// </summary>
+        private void ForceDarkSurface(Control control)
+        {
+            var property = control.GetType().GetProperty("UseVisualStyleBackColor");
+            if (property != null && property.CanWrite)
+                property.SetValue(control, false, null);
+            control.BackColor = Background;
         }
 
         private void ApplyToControl(Control control)
         {
             if (IsDark)
             {
+                // Blanket: force every control to a dark surface so no OS-default white shows
+                // through. The per-type switch below refines specific controls afterwards.
+                ForceDarkSurface(control);
                 switch (control)
                 {
                     case Form form:
                         form.BackColor = Background;
                         form.ForeColor = Text;
+                        ApplyToForm(form);
                         break;
                     case DataGridView grid:
                         grid.BackgroundColor = Surface;
                         grid.GridColor = GridLine;
+                        // Remove the harsh white outer frame the OS draws around the grid.
+                        grid.BorderStyle = BorderStyle.None;
                         grid.DefaultCellStyle.BackColor = Surface;
                         grid.DefaultCellStyle.ForeColor = Text;
                         grid.DefaultCellStyle.SelectionBackColor = Selection;
                         grid.DefaultCellStyle.SelectionForeColor = SelectionText;
                         grid.EnableHeadersVisualStyles = false;
+                        grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single;
                         var headerStyle = new DataGridViewCellStyle
                         {
                             BackColor = Background,
@@ -179,14 +453,24 @@ namespace ProxiFyreUI.Infrastructure
                         };
                         grid.ColumnHeadersDefaultCellStyle = headerStyle;
                         grid.RowHeadersDefaultCellStyle = headerStyle;
+                        // Force dark scrollbars on the grid's native handle (Windows 10 1903+).
+                        ApplyDarkScrollbars(grid);
                         break;
                     case ComboBox comboBox:
                         comboBox.BackColor = Surface;
                         comboBox.ForeColor = Text;
+                        comboBox.DrawMode = DrawMode.OwnerDrawFixed;
+                        comboBox.DrawItem -= ComboBoxDrawItemHandler;
+                        comboBox.DrawItem += ComboBoxDrawItemHandler;
                         break;
                     case RichTextBox richTextBox:
                         richTextBox.BackColor = Surface;
                         richTextBox.ForeColor = Text;
+                        break;
+                    case DarkTextBox darkTextBox:
+                        // DarkTextBox (a Panel wrapping a borderless TextBox) manages its own
+                        // colors and border; refresh them for the current theme.
+                        darkTextBox.RefreshThemeColors();
                         break;
                     case TextBox textBox:
                         textBox.BackColor = Surface;
@@ -195,42 +479,65 @@ namespace ProxiFyreUI.Infrastructure
                     case ListBox listBox:
                         listBox.BackColor = Surface;
                         listBox.ForeColor = Text;
+                        // Remove the light etched frame the OS draws around the list.
+                        listBox.BorderStyle = BorderStyle.None;
                         break;
                     case GroupBox groupBox:
-                        groupBox.BackColor = Background;
+                        // DarkGroupBox (a GroupBox subclass) owner-draws its own border and
+                        // caption in dark mode; only the surface and text colors are set here.
+                        groupBox.BackColor = Surface;
                         groupBox.ForeColor = Text;
                         break;
                     case Button button:
                         button.UseVisualStyleBackColor = false;
+                        button.FlatStyle = FlatStyle.Flat;
+                        button.FlatAppearance.BorderColor = BorderColor;
+                        button.FlatAppearance.BorderSize = 1;
+                        button.FlatAppearance.MouseOverBackColor = Color.FromArgb(0x42, 0x43, 0x48); // #424348
+                        button.FlatAppearance.MouseDownBackColor = Color.FromArgb(0x2A, 0x2B, 0x2F); // #2A2B2F
                         button.BackColor = ButtonBackground;
                         button.ForeColor = Text;
+                        button.Paint -= ButtonPaintHandler;
+                        button.Paint += ButtonPaintHandler;
                         break;
                     case Label label:
                         label.ForeColor = Text;
                         break;
                     case CheckBox checkBox:
+                        checkBox.UseVisualStyleBackColor = false;
+                        checkBox.BackColor = Background;
                         checkBox.ForeColor = Text;
+                        checkBox.Paint -= CheckBoxPaintHandler;
+                        checkBox.Paint += CheckBoxPaintHandler;
                         break;
                     case TabControl tabControl:
-                        tabControl.BackColor = Background;
+                        tabControl.BackColor = Surface;
+                        tabControl.DrawMode = TabDrawMode.OwnerDrawFixed;
+                        tabControl.DrawItem -= TabDrawHandler;
+                        tabControl.DrawItem += TabDrawHandler;
                         break;
                     case TabPage tabPage:
-                        tabPage.BackColor = Background;
+                        tabPage.UseVisualStyleBackColor = false;
+                        tabPage.BackColor = Surface;
                         tabPage.ForeColor = Text;
                         break;
-                    case StatusStrip statusStrip:
-                        statusStrip.BackColor = Background;
-                        statusStrip.ForeColor = Text;
-                        break;
                     case ToolStrip toolStrip:
-                        toolStrip.BackColor = Background;
-                        toolStrip.ForeColor = Text;
+                        // Covers StatusStrip (a ToolStrip) too. The stock renderer draws a
+                        // light system border (a white top line); the themed professional
+                        // renderer draws it with the dark palette.
+                        ThemeToolStrip(toolStrip);
                         break;
                     case Panel panel:
                         panel.BackColor = Background;
                         break;
                     case ProgressBar progressBar:
                         progressBar.BackColor = Surface;
+                        break;
+                    case NumericUpDown numericUpDown:
+                        numericUpDown.BackColor = Surface;
+                        numericUpDown.ForeColor = Text;
+                        // Remove the light etched frame the OS draws around the inner edit.
+                        numericUpDown.BorderStyle = BorderStyle.None;
                         break;
                 }
             }
@@ -242,22 +549,32 @@ namespace ProxiFyreUI.Infrastructure
                     case Form form:
                         form.BackColor = Color.Empty;
                         form.ForeColor = Color.Empty;
+                        ApplyToForm(form);
                         break;
                     case DataGridView grid:
-                        grid.BackgroundColor = Color.Empty;
-                        grid.GridColor = Color.Empty;
+                        // DataGridView rejects Color.Empty for these, so restore the stock
+                        // defaults rather than an empty value.
+                        grid.BackgroundColor = SystemColors.Window;
+                        grid.GridColor = SystemColors.ControlDark;
                         grid.DefaultCellStyle = new DataGridViewCellStyle();
                         grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle();
                         grid.RowHeadersDefaultCellStyle = new DataGridViewCellStyle();
                         grid.EnableHeadersVisualStyles = true;
+                        grid.BorderStyle = BorderStyle.FixedSingle;
                         break;
                     case ComboBox comboBox:
                         comboBox.BackColor = Color.Empty;
                         comboBox.ForeColor = Color.Empty;
+                        comboBox.DrawMode = DrawMode.Normal;
+                        comboBox.DrawItem -= ComboBoxDrawItemHandler;
                         break;
                     case RichTextBox richTextBox:
                         richTextBox.BackColor = Color.Empty;
                         richTextBox.ForeColor = Color.Empty;
+                        break;
+                    case DarkTextBox darkTextBox:
+                        // Restore stock colors for the inner TextBox in light mode.
+                        darkTextBox.RefreshThemeColors();
                         break;
                     case TextBox textBox:
                         textBox.BackColor = Color.Empty;
@@ -266,6 +583,7 @@ namespace ProxiFyreUI.Infrastructure
                     case ListBox listBox:
                         listBox.BackColor = Color.Empty;
                         listBox.ForeColor = Color.Empty;
+                        listBox.BorderStyle = BorderStyle.Fixed3D;
                         break;
                     case GroupBox groupBox:
                         groupBox.BackColor = Color.Empty;
@@ -273,29 +591,38 @@ namespace ProxiFyreUI.Infrastructure
                         break;
                     case Button button:
                         button.UseVisualStyleBackColor = true;
+                        button.FlatStyle = FlatStyle.Standard;
+                        button.FlatAppearance.BorderColor = Color.Empty;
+                        button.FlatAppearance.BorderSize = 0;
+                        button.FlatAppearance.MouseOverBackColor = Color.Empty;
+                        button.FlatAppearance.MouseDownBackColor = Color.Empty;
                         button.BackColor = Color.Empty;
                         button.ForeColor = Color.Empty;
+                        button.Paint -= ButtonPaintHandler;
                         break;
                     case Label label:
                         label.ForeColor = Color.Empty;
                         break;
                     case CheckBox checkBox:
+                        checkBox.UseVisualStyleBackColor = true;
+                        checkBox.BackColor = Color.Empty;
                         checkBox.ForeColor = Color.Empty;
+                        checkBox.Paint -= CheckBoxPaintHandler;
                         break;
                     case TabControl tabControl:
                         tabControl.BackColor = Color.Empty;
+                        tabControl.DrawMode = TabDrawMode.Normal;
+                        tabControl.DrawItem -= TabDrawHandler;
                         break;
                     case TabPage tabPage:
+                        tabPage.UseVisualStyleBackColor = true;
                         tabPage.BackColor = Color.Empty;
                         tabPage.ForeColor = Color.Empty;
                         break;
-                    case StatusStrip statusStrip:
-                        statusStrip.BackColor = Color.Empty;
-                        statusStrip.ForeColor = Color.Empty;
-                        break;
                     case ToolStrip toolStrip:
-                        toolStrip.BackColor = Color.Empty;
-                        toolStrip.ForeColor = Color.Empty;
+                        // Covers StatusStrip (a ToolStrip) too. ThemeToolStrip restores the
+                        // stock renderer and colors in light mode.
+                        ThemeToolStrip(toolStrip);
                         break;
                     case Panel panel:
                         panel.BackColor = Color.Empty;
@@ -303,8 +630,82 @@ namespace ProxiFyreUI.Infrastructure
                     case ProgressBar progressBar:
                         progressBar.BackColor = Color.Empty;
                         break;
+                    case NumericUpDown numericUpDown:
+                        numericUpDown.BackColor = Color.Empty;
+                        numericUpDown.ForeColor = Color.Empty;
+                        numericUpDown.BorderStyle = BorderStyle.Fixed3D;
+                        break;
                 }
             }
+
+            // Recolor native scrollbars (RichTextBox, ListBox, ...) via the OS immersive dark
+            // mode attribute. Applied to every control so no scrollable surface is missed.
+            ApplyDarkScrollbars(control);
+        }
+
+        /// <summary>
+        /// Draws tool strips and context menus with the dark palette. The default professional
+        /// renderer uses light system colors, so a dark menu needs an explicit color table.
+        /// </summary>
+        /// <summary>
+        /// A professional renderer that replaces the light 3D border the stock renderer draws
+        /// around a StatusStrip (a white top line in dark mode) with a single dark line. Other
+        /// tool strips and menus keep the stock professional rendering with the dark palette.
+        /// </summary>
+        private sealed class DarkToolStripRenderer : ToolStripProfessionalRenderer
+        {
+            private readonly UiTheme _theme;
+
+            public DarkToolStripRenderer(UiTheme theme)
+                : base(new DarkProfessionalColorTable(theme))
+            {
+                _theme = theme;
+            }
+
+            protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+            {
+                if (e.ToolStrip is StatusStrip)
+                {
+                    using (var pen = new Pen(_theme.BorderColor))
+                        e.Graphics.DrawLine(
+                            pen,
+                            e.AffectedBounds.Left,
+                            e.AffectedBounds.Top,
+                            e.AffectedBounds.Right - 1,
+                            e.AffectedBounds.Top);
+                    return;
+                }
+
+                base.OnRenderToolStripBorder(e);
+            }
+        }
+
+        private sealed class DarkProfessionalColorTable : ProfessionalColorTable
+        {
+            private readonly UiTheme _theme;
+
+            public DarkProfessionalColorTable(UiTheme theme)
+            {
+                _theme = theme;
+            }
+
+            public override Color ToolStripGradientBegin => _theme.Background;
+            public override Color ToolStripGradientMiddle => _theme.Background;
+            public override Color ToolStripGradientEnd => _theme.Background;
+            public override Color ToolStripBorder => _theme.GridLine;
+            public override Color ToolStripDropDownBackground => _theme.Background;
+            public override Color ImageMarginGradientBegin => _theme.Background;
+            public override Color ImageMarginGradientMiddle => _theme.Background;
+            public override Color ImageMarginGradientEnd => _theme.Background;
+            public override Color MenuBorder => _theme.GridLine;
+            public override Color MenuItemSelected => _theme.Selection;
+            public override Color MenuItemSelectedGradientBegin => _theme.Selection;
+            public override Color MenuItemSelectedGradientEnd => _theme.Selection;
+            public override Color MenuItemPressedGradientBegin => _theme.Selection;
+            public override Color MenuItemPressedGradientEnd => _theme.Selection;
+            public override Color MenuItemBorder => _theme.GridLine;
+            public override Color SeparatorDark => _theme.GridLine;
+            public override Color SeparatorLight => _theme.GridLine;
         }
     }
 }

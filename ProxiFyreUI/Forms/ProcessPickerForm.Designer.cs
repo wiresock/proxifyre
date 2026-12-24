@@ -3,16 +3,16 @@ namespace ProxiFyreUI.Forms
     partial class ProcessPickerForm
     {
         private System.ComponentModel.IContainer components = null;
-        private System.Windows.Forms.Label searchLabel;
-        private System.Windows.Forms.TextBox searchTextBox;
+        private global::ProxiFyreUI.Infrastructure.DarkLabel searchLabel;
+        private global::ProxiFyreUI.Infrastructure.DarkTextBox searchTextBox;
         private System.Windows.Forms.Button refreshButton;
         private System.Windows.Forms.DataGridView processGrid;
         private System.Windows.Forms.DataGridViewTextBoxColumn nameColumn;
         private System.Windows.Forms.DataGridViewTextBoxColumn idColumn;
         private System.Windows.Forms.DataGridViewTextBoxColumn pathColumn;
-        private System.Windows.Forms.CheckBox useFullPathCheckBox;
+        private ProxiFyreUI.Infrastructure.DarkCheckBox useFullPathCheckBox;
         private System.Windows.Forms.ProgressBar progressBar;
-        private System.Windows.Forms.Label statusLabel;
+        private global::ProxiFyreUI.Infrastructure.DarkLabel statusLabel;
         private System.Windows.Forms.Button okButton;
         private System.Windows.Forms.Button cancelButton;
 
@@ -24,16 +24,16 @@ namespace ProxiFyreUI.Forms
 
         private void InitializeComponent()
         {
-            this.searchLabel = new System.Windows.Forms.Label();
-            this.searchTextBox = new System.Windows.Forms.TextBox();
+            this.searchLabel = new global::ProxiFyreUI.Infrastructure.DarkLabel();
+            this.searchTextBox = new global::ProxiFyreUI.Infrastructure.DarkTextBox();
             this.refreshButton = new System.Windows.Forms.Button();
             this.processGrid = new System.Windows.Forms.DataGridView();
             this.nameColumn = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.idColumn = new System.Windows.Forms.DataGridViewTextBoxColumn();
             this.pathColumn = new System.Windows.Forms.DataGridViewTextBoxColumn();
-            this.useFullPathCheckBox = new System.Windows.Forms.CheckBox();
+            this.useFullPathCheckBox = new ProxiFyreUI.Infrastructure.DarkCheckBox();
             this.progressBar = new System.Windows.Forms.ProgressBar();
-            this.statusLabel = new System.Windows.Forms.Label();
+            this.statusLabel = new global::ProxiFyreUI.Infrastructure.DarkLabel();
             this.okButton = new System.Windows.Forms.Button();
             this.cancelButton = new System.Windows.Forms.Button();
             ((System.ComponentModel.ISupportInitialize)(this.processGrid)).BeginInit();
