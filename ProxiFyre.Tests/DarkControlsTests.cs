@@ -101,6 +101,18 @@ namespace ProxiFyre.Tests
             }
         }
 
+        // Gives the test access to the protected painting members.
+        private sealed class ProbedProgressBar : DarkProgressBar
+        {
+            public bool PaintsItself => GetStyle(ControlStyles.UserPaint);
+
+            public void PaintOn(Graphics graphics)
+            {
+                using (var e = new PaintEventArgs(graphics, ClientRectangle))
+                    OnPaint(e);
+            }
+        }
+
         [Test]
         public void DarkProgressBarIsPaintedFromThePalette()
         {
@@ -109,20 +121,29 @@ namespace ProxiFyre.Tests
             {
                 UiTheme.Current = UiTheme.Dark;
                 using (var form = new Form())
-                using (var progressBar = new DarkProgressBar())
+                using (var progressBar = new ProbedProgressBar())
                 using (var bitmap = new Bitmap(120, 16))
+                using (var graphics = Graphics.FromImage(bitmap))
                 {
                     progressBar.Style = ProgressBarStyle.Marquee;
                     progressBar.Size = bitmap.Size;
                     form.Controls.Add(progressBar);
+                    Assert.That(progressBar.PaintsItself, Is.False);
+
                     UiTheme.Dark.ApplyTo(form);
 
-                    progressBar.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
-
-                    // The stock bar ignores colors and stays light; this one draws its frame
-                    // and track itself. The marquee block rests at the left edge.
+                    // The stock bar ignores colors and stays light, so in dark mode the
+                    // control takes over painting and draws its frame and track itself. The
+                    // marquee block rests at the left edge.
+                    Assert.That(progressBar.PaintsItself, Is.True);
+                    progressBar.PaintOn(graphics);
                     Assert.That(bitmap.GetPixel(0, 8).ToArgb(), Is.EqualTo(UiTheme.Dark.BorderColor.ToArgb()));
                     Assert.That(bitmap.GetPixel(100, 8).ToArgb(), Is.EqualTo(UiTheme.Dark.Surface.ToArgb()));
+                    Assert.That(bitmap.GetPixel(10, 8).ToArgb(), Is.EqualTo(UiTheme.Dark.Selection.ToArgb()));
+
+                    UiTheme.Light.ApplyTo(form);
+
+                    Assert.That(progressBar.PaintsItself, Is.False);
                 }
             }
             finally
