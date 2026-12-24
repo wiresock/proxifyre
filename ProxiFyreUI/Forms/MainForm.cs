@@ -2508,12 +2508,16 @@ namespace ProxiFyreUI.Forms
             if (mode == _settings.ThemeMode)
                 return;
             _settings.ThemeMode = mode;
-            TrySaveSettings();
+            // A failed save reports itself in the status strip; do not claim the change then.
+            if (!TrySaveSettings())
+                return;
             // Re-theming the live control tree (handles already created) can crash, so the
-            // choice is persisted and applied on the next start instead of live.
-            DarkMessageBox.Show(this,
-                "The theme change will take effect the next time the application starts.",
-                "Theme", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            // choice is persisted and applied on the next start instead of live. The hint is
+            // not a modal dialog: this handler runs for every arrow-key or mouse-wheel step
+            // through the list.
+            statusStripLabel.Text = ReferenceEquals(UiTheme.Resolve(mode), _theme)
+                ? "Theme preference saved."
+                : "Theme preference saved. It takes effect the next time ProxiFyre UI starts.";
         }
 
         private void ApplyTheme()
@@ -2566,10 +2570,18 @@ namespace ProxiFyreUI.Forms
             }
         }
 
-        private void TrySaveSettings()
+        private bool TrySaveSettings()
         {
-            try { _settingsStore.Save(_settings); }
-            catch (Exception ex) { statusStripLabel.Text = "UI preferences could not be saved: " + ex.Message; }
+            try
+            {
+                _settingsStore.Save(_settings);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                statusStripLabel.Text = "UI preferences could not be saved: " + ex.Message;
+                return false;
+            }
         }
 
         private void TrayOpenMenuItem_Click(object sender, EventArgs e)
