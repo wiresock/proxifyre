@@ -64,13 +64,16 @@ namespace ProxiFyreUI.Infrastructure
                 using (var brush = new SolidBrush(Enabled ? theme.ButtonBackground : Color.FromArgb(0x26, 0x26, 0x28)))
                     g.FillRectangle(brush, arrowRect);
 
-                // Draw a custom chevron arrow.
+                // Draw a custom chevron arrow, sized for this control's monitor like the
+                // button it sits on.
+                var arrowScale = DeviceDpi / 96f;
+                var halfWidth = (int)Math.Round(4 * arrowScale);
                 var center = new Point(arrowRect.Left + arrowRect.Width / 2, arrowRect.Top + arrowRect.Height / 2);
                 var arrowPoints = new[]
                 {
-                    new Point(center.X - 4, center.Y - 2),
-                    new Point(center.X + 4, center.Y - 2),
-                    new Point(center.X, center.Y + 3)
+                    new Point(center.X - halfWidth, center.Y - (int)Math.Round(2 * arrowScale)),
+                    new Point(center.X + halfWidth, center.Y - (int)Math.Round(2 * arrowScale)),
+                    new Point(center.X, center.Y + (int)Math.Round(3 * arrowScale))
                 };
                 using (var arrowBrush = new SolidBrush(Enabled ? theme.Text : theme.SubtleText))
                     g.FillPolygon(arrowBrush, arrowPoints);
@@ -133,6 +136,56 @@ namespace ProxiFyreUI.Infrastructure
                 if (InnerTextBox.PasswordChar != '\0')
                     return new string(InnerTextBox.PasswordChar, text.Length);
                 return text;
+            }
+        }
+
+        private bool IsMasked => InnerTextBox.UseSystemPasswordChar || InnerTextBox.PasswordChar != '\0';
+
+        // True while the inner box is hidden and this panel draws the text (disabled, dark).
+        private bool _paintsOwnText;
+
+        protected override AccessibleObject CreateAccessibilityInstance()
+        {
+            return new DarkTextBoxAccessibleObject(this);
+        }
+
+        /// <summary>
+        /// While the inner box is hidden it is not in the accessibility tree, so the panel
+        /// stands in for it: a read-only text element with the label's name (the base class
+        /// finds the preceding label) and the text as drawn, masked for a password.
+        /// </summary>
+        private sealed class DarkTextBoxAccessibleObject : ControlAccessibleObject
+        {
+            private readonly DarkTextBox _owner;
+
+            public DarkTextBoxAccessibleObject(DarkTextBox owner)
+                : base(owner)
+            {
+                _owner = owner;
+            }
+
+            public override AccessibleRole Role =>
+                _owner._paintsOwnText ? AccessibleRole.Text : base.Role;
+
+            public override string Value
+            {
+                get { return _owner._paintsOwnText ? _owner.DisplayText : base.Value; }
+                set { base.Value = value; }
+            }
+
+            public override AccessibleStates State
+            {
+                get
+                {
+                    var state = base.State;
+                    if (_owner._paintsOwnText)
+                    {
+                        state |= AccessibleStates.ReadOnly;
+                        if (_owner.IsMasked)
+                            state |= AccessibleStates.Protected;
+                    }
+                    return state;
+                }
             }
         }
 
@@ -275,6 +328,7 @@ namespace ProxiFyreUI.Infrastructure
                 InnerTextBox.BackColor = Color.Empty;
                 InnerTextBox.ForeColor = Color.Empty;
                 InnerTextBox.Visible = true;
+                _paintsOwnText = false;
                 BackColor = Color.Empty;
                 return;
             }
@@ -286,6 +340,7 @@ namespace ProxiFyreUI.Infrastructure
             // ForeColor says, which is close to unreadable on the dark fill. While disabled
             // the inner box is hidden and OnPaint draws the text in the palette's color.
             InnerTextBox.Visible = Enabled;
+            _paintsOwnText = !Enabled;
 
             var disabled = !Enabled || ReadOnly;
             var bg = disabled ? Color.FromArgb(0x23, 0x24, 0x26) : theme.Surface;
@@ -843,6 +898,10 @@ namespace ProxiFyreUI.Infrastructure
         public void ApplyTheme(UiTheme theme)
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, theme.IsDark);
+            // Already the default for a control; stated because the marquee repaints many
+            // times a second and a separate background erase would make it flicker.
+            if (theme.IsDark)
+                SetStyle(ControlStyles.AllPaintingInWmPaint, true);
             UpdateStyles();
             UpdateMarqueeTimer();
             Invalidate();

@@ -97,6 +97,27 @@ namespace ProxiFyreUI.Infrastructure
             TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl |
             TextFormatFlags.Left | TextFormatFlags.NoPrefix;
 
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct StockIconInfo
+        {
+            public uint Size;
+            public IntPtr Icon;
+            public int SystemImageIndex;
+            public int IconIndex;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string Path;
+        }
+
+        [DllImport("shell32.dll", ExactSpelling = true)]
+        private static extern int SHGetStockIconInfo(int stockIconId, uint flags, ref StockIconInfo info);
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int SHDefExtractIconW(
+            string iconFile, int iconIndex, uint flags, out IntPtr largeIcon, IntPtr smallIcon, uint iconSize);
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr icon);
+
         [DllImport("user32.dll")]
         private static extern bool IsIconic(IntPtr hwnd);
 
@@ -380,7 +401,7 @@ namespace ProxiFyreUI.Infrastructure
             // The room the monitor leaves for the text, in the same units. The dialog must
             // never grow past the screen: the buttons sit at its bottom edge and would become
             // unreachable.
-            var available = GetAvailableClientSize(owner, scale);
+            var available = GetAvailableClientSize(owner, scale, out var screenScale);
             var maxTextWidth = Math.Max(1, available.Width - textLeft - LayoutPadding);
             var maxTextHeight = Math.Max(1,
                 available.Height - LayoutPadding * 2 - TextButtonGap - ButtonHeight);
@@ -412,7 +433,9 @@ namespace ProxiFyreUI.Infrastructure
 
             if (hasIcon)
             {
-                _iconBitmap = GetIcon(icon).ToBitmap();
+                // Sized in pixels for the monitor the dialog opens on, so the picture box
+                // shows it 1:1 instead of stretching the 32px icon.
+                _iconBitmap = CreateIconBitmap(icon, (int)Math.Round(IconSize * screenScale));
                 Controls.Add(new PictureBox
                 {
                     Image = _iconBitmap,
@@ -520,10 +543,10 @@ namespace ProxiFyreUI.Infrastructure
         /// on (the owner's, else the primary one): a share of the working area, which leaves
         /// room for the title bar and window frame.
         /// </summary>
-        private static Size GetAvailableClientSize(IWin32Window owner, float scale)
+        private static Size GetAvailableClientSize(IWin32Window owner, float scale, out float screenScale)
         {
             var screen = Screen.PrimaryScreen;
-            var screenScale = scale;
+            screenScale = scale;
             var ownerControl = owner as Control;
             if (ownerControl != null && ownerControl.IsHandleCreated && !ownerControl.InvokeRequired)
             {
@@ -576,6 +599,66 @@ namespace ProxiFyreUI.Infrastructure
                 case DialogResult.Abort: return "&Abort";
                 case DialogResult.Ignore: return "&Ignore";
                 default: return "OK";
+            }
+        }
+
+        /// <summary>
+        /// The icon as a bitmap of the given pixel size. SystemIcons only has the 32px icons;
+        /// above that the system's larger artwork is loaded, falling back to the 32px icon
+        /// (which the picture box then stretches) where that is not available.
+        /// </summary>
+        internal static Bitmap CreateIconBitmap(MessageBoxIcon icon, int pixelSize)
+        {
+            if (pixelSize > IconSize)
+            {
+                var handle = IntPtr.Zero;
+                try
+                {
+                    var info = new StockIconInfo { Size = (uint)Marshal.SizeOf(typeof(StockIconInfo)) };
+                    // Flags 0: only the location (file and resource index) of the stock icon.
+                    if (SHGetStockIconInfo(GetStockIconId(icon), 0, ref info) == 0 &&
+                        SHDefExtractIconW(info.Path, info.IconIndex, 0, out handle, IntPtr.Zero, (uint)pixelSize) == 0 &&
+                        handle != IntPtr.Zero)
+                    {
+                        using (var scaled = Icon.FromHandle(handle))
+                            return scaled.ToBitmap();
+                    }
+                }
+                catch (EntryPointNotFoundException)
+                {
+                }
+                catch (DllNotFoundException)
+                {
+                }
+                catch (ArgumentException)
+                {
+                    // The icon could not be converted; use the stock one.
+                }
+                finally
+                {
+                    if (handle != IntPtr.Zero)
+                        DestroyIcon(handle);
+                }
+            }
+
+            return GetIcon(icon).ToBitmap();
+        }
+
+        // SHSTOCKICONID values of the icons the message box uses.
+        private static int GetStockIconId(MessageBoxIcon icon)
+        {
+            switch (icon)
+            {
+                case MessageBoxIcon.Information:
+                    return 79; // SIID_INFO
+                case MessageBoxIcon.Warning:
+                    return 78; // SIID_WARNING
+                case MessageBoxIcon.Error:
+                    return 80; // SIID_ERROR
+                case MessageBoxIcon.Question:
+                    return 23; // SIID_HELP
+                default:
+                    return 2;  // SIID_APPLICATION
             }
         }
 

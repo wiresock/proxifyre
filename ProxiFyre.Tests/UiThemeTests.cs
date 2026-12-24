@@ -1,3 +1,4 @@
+using Microsoft.Win32;
 using NUnit.Framework;
 using ProxiFyreUI.Infrastructure;
 using System;
@@ -21,6 +22,46 @@ namespace ProxiFyre.Tests
         public void MissingAppsModeSettingMeansLight()
         {
             Assert.That(UiTheme.ReadUsesDarkTheme(null), Is.False);
+        }
+
+        [Test]
+        public void DesktopUserHiveIsFoundByTheNamesRecordedAtSignIn()
+        {
+            var root = @"Software\ProxiFyre.Tests." + Guid.NewGuid().ToString("N");
+            try
+            {
+                using (var users = Registry.CurrentUser.CreateSubKey(root))
+                {
+                    AddHive(users, "S-1-5-21-1-1001", "alice", "DESKTOP");
+                    AddHive(users, "S-1-5-21-1-1002", "bob", "DESKTOP");
+                    AddHive(users, "S-1-5-21-2-500", "bob", "CORP");
+                    using (users.CreateSubKey("S-1-5-21-1-1001_Classes"))
+                    using (users.CreateSubKey(".DEFAULT"))
+                    {
+                    }
+
+                    Assert.That(UiTheme.FindUserHive(users, "Alice", "desktop"), Is.EqualTo("S-1-5-21-1-1001"));
+                    Assert.That(UiTheme.FindUserHive(users, "bob", "CORP"), Is.EqualTo("S-1-5-21-2-500"));
+                    // A unique user name is enough when the domain is recorded differently.
+                    Assert.That(UiTheme.FindUserHive(users, "alice", "MicrosoftAccount"), Is.EqualTo("S-1-5-21-1-1001"));
+                    // An ambiguous or unknown user is not guessed.
+                    Assert.That(UiTheme.FindUserHive(users, "bob", "ELSEWHERE"), Is.Null);
+                    Assert.That(UiTheme.FindUserHive(users, "carol", "DESKTOP"), Is.Null);
+                }
+            }
+            finally
+            {
+                Registry.CurrentUser.DeleteSubKeyTree(root, false);
+            }
+        }
+
+        private static void AddHive(RegistryKey users, string sid, string user, string domain)
+        {
+            using (var environment = users.CreateSubKey(sid + @"\Volatile Environment"))
+            {
+                environment.SetValue("USERNAME", user);
+                environment.SetValue("USERDOMAIN", domain);
+            }
         }
 
         [Test]

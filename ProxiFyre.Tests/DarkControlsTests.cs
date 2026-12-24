@@ -203,6 +203,85 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void TextBoxIsNamedByTheLabelInFrontOfIt()
+        {
+            using (var form = new Form())
+            using (var label = new Label())
+            using (var textBox = new DarkTextBox())
+            {
+                label.Text = "&Host:";
+                label.TabIndex = 0;
+                textBox.TabIndex = 1;
+                form.Controls.Add(label);
+                form.Controls.Add(textBox);
+
+                // The edit control sits inside the themed panel; assistive technology must
+                // still be given the field's label as its name.
+                Assert.That(textBox.InnerTextBox.AccessibilityObject.Name, Is.EqualTo("Host:"));
+            }
+        }
+
+        [Test]
+        public void DisabledDarkTextBoxStaysReadableForAssistiveTechnology()
+        {
+            var previous = UiTheme.Current;
+            try
+            {
+                UiTheme.Current = UiTheme.Dark;
+                using (var form = new Form())
+                using (var label = new Label())
+                using (var textBox = new DarkTextBox())
+                using (var passwordLabel = new Label())
+                using (var passwordBox = new DarkTextBox())
+                {
+                    label.Text = "Server &override:";
+                    label.TabIndex = 0;
+                    textBox.TabIndex = 1;
+                    textBox.Text = "9.9.9.9";
+                    passwordLabel.Text = "&Password:";
+                    passwordLabel.TabIndex = 2;
+                    passwordBox.TabIndex = 3;
+                    passwordBox.UseSystemPasswordChar = true;
+                    passwordBox.Text = "hunter2";
+                    form.Controls.AddRange(new Control[] { label, textBox, passwordLabel, passwordBox });
+
+                    Assert.That(textBox.AccessibilityObject.Role, Is.Not.EqualTo(AccessibleRole.Text));
+
+                    textBox.Enabled = false;
+                    passwordBox.Enabled = false;
+
+                    // The inner edit control is hidden while the panel draws the text, so the
+                    // panel stands in for it.
+                    var field = textBox.AccessibilityObject;
+                    Assert.That(field.Role, Is.EqualTo(AccessibleRole.Text));
+                    Assert.That(field.Name, Is.EqualTo("Server override:"));
+                    Assert.That(field.Value, Is.EqualTo("9.9.9.9"));
+                    Assert.That(field.State & AccessibleStates.ReadOnly, Is.EqualTo(AccessibleStates.ReadOnly));
+
+                    var password = passwordBox.AccessibilityObject;
+                    Assert.That(password.Value, Is.Not.EqualTo("hunter2"));
+                    Assert.That(password.State & AccessibleStates.Protected, Is.EqualTo(AccessibleStates.Protected));
+                }
+            }
+            finally
+            {
+                UiTheme.Current = previous;
+            }
+        }
+
+        [Test]
+        public void MessageBoxIconIsLoadedAtTheSizeItIsShownAt()
+        {
+            using (var stock = DarkMessageBoxForm.CreateIconBitmap(MessageBoxIcon.Warning, 32))
+            using (var scaled = DarkMessageBoxForm.CreateIconBitmap(MessageBoxIcon.Warning, 64))
+            {
+                Assert.That(stock.Width, Is.EqualTo(32));
+                // At 200% scaling the 32px icon would be stretched to twice its size.
+                Assert.That(scaled.Size, Is.EqualTo(new Size(64, 64)));
+            }
+        }
+
+        [Test]
         public void MessageBoxExposesItsMessageToAssistiveTechnology()
         {
             using (var form = new DarkMessageBoxForm(
