@@ -1,5 +1,6 @@
 using NUnit.Framework;
 using ProxiFyreUI.Infrastructure;
+using System;
 using System.Linq;
 using System.Threading;
 using System.Windows.Forms;
@@ -59,6 +60,125 @@ namespace ProxiFyre.Tests
                 // A status strip is system-rendered by default.
                 Assert.That(statusStrip.RenderMode, Is.EqualTo(ToolStripRenderMode.System));
                 Assert.That(numeric.BorderStyle, Is.EqualTo(BorderStyle.Fixed3D));
+            }
+        }
+
+        [Test]
+        public void TextBoxIsAStockTextBoxInLightModeAndBorderlessInDarkMode()
+        {
+            var previous = UiTheme.Current;
+            try
+            {
+                UiTheme.Current = UiTheme.Light;
+                using (var textBox = new DarkTextBox())
+                {
+                    // The inner box draws its own system border and fills the panel.
+                    Assert.That(textBox.InnerTextBox.BorderStyle, Is.EqualTo(BorderStyle.Fixed3D));
+                    Assert.That(textBox.Padding, Is.EqualTo(Padding.Empty));
+                }
+
+                UiTheme.Current = UiTheme.Dark;
+                using (var textBox = new DarkTextBox())
+                {
+                    // The panel draws the border around a borderless, inset inner box.
+                    Assert.That(textBox.InnerTextBox.BorderStyle, Is.EqualTo(BorderStyle.None));
+                    Assert.That(textBox.Padding, Is.Not.EqualTo(Padding.Empty));
+                }
+            }
+            finally
+            {
+                UiTheme.Current = previous;
+            }
+        }
+
+        [Test]
+        public void DarkThemeLetsLabelsAndCheckBoxesTakeTheirContainersColor()
+        {
+            using (var form = new Form())
+            using (var tabControl = new TabControl())
+            using (var tabPage = new TabPage())
+            using (var toolbar = new FlowLayoutPanel())
+            using (var label = new Label())
+            using (var checkBox = new CheckBox())
+            using (var toolbarLabel = new Label())
+            {
+                toolbar.Controls.Add(toolbarLabel);
+                tabPage.Controls.AddRange(new Control[] { label, checkBox, toolbar });
+                tabControl.TabPages.Add(tabPage);
+                form.Controls.Add(tabControl);
+
+                UiTheme.Dark.ApplyTo(form);
+
+                // A fixed background color would show as a darker box on the page.
+                Assert.That(tabPage.BackColor, Is.EqualTo(UiTheme.Dark.Surface));
+                Assert.That(label.BackColor, Is.EqualTo(tabPage.BackColor));
+                Assert.That(checkBox.BackColor, Is.EqualTo(tabPage.BackColor));
+                Assert.That(toolbar.BackColor, Is.EqualTo(tabPage.BackColor));
+                Assert.That(toolbarLabel.BackColor, Is.EqualTo(tabPage.BackColor));
+            }
+        }
+
+        [Test]
+        public void ThemesKeepTheStockGridHeaderStyleApartFromItsColors()
+        {
+            using (var stock = new DataGridView())
+            {
+                foreach (var theme in new[] { UiTheme.Light, UiTheme.Dark })
+                {
+                    using (var form = new Form())
+                    using (var grid = new DataGridView())
+                    {
+                        form.Controls.Add(grid);
+
+                        theme.ApplyTo(form);
+
+                        // Header text wraps by default; a bare replacement style loses that.
+                        Assert.That(grid.ColumnHeadersDefaultCellStyle.WrapMode,
+                            Is.EqualTo(stock.ColumnHeadersDefaultCellStyle.WrapMode));
+                        Assert.That(grid.ColumnHeadersDefaultCellStyle.Alignment,
+                            Is.EqualTo(stock.ColumnHeadersDefaultCellStyle.Alignment));
+                    }
+                }
+            }
+        }
+
+        [Test]
+        public void DarkThemeGivesAThemedListBoxAFrame()
+        {
+            using (var form = new Form())
+            using (var listBox = new DarkListBox())
+            {
+                form.Controls.Add(listBox);
+
+                UiTheme.Dark.ApplyTo(form);
+
+                // Without a frame the list is invisible on a page of the same color.
+                Assert.That(listBox.BorderStyle, Is.EqualTo(BorderStyle.FixedSingle));
+            }
+        }
+
+        [Test]
+        public void MessageTooLongForTheScreenScrollsAndKeepsItsButtonsReachable()
+        {
+            var text = string.Join(Environment.NewLine,
+                Enumerable.Repeat("The service reported an error while starting; see the log for details.", 400));
+            using (var form = new DarkMessageBoxForm(
+                text, "ProxiFyre service", MessageBoxButtons.YesNo, MessageBoxIcon.Error,
+                MessageBoxDefaultButton.Button2))
+            {
+                var workingArea = Screen.PrimaryScreen.WorkingArea;
+
+                Assert.That(form.ClientSize.Height, Is.LessThan(workingArea.Height));
+                Assert.That(form.ClientSize.Width, Is.LessThan(workingArea.Width));
+                foreach (var button in form.Controls.OfType<Button>())
+                    Assert.That(form.ClientRectangle.Contains(button.Bounds), Is.True);
+
+                // The text is in a scrolling area, and is taller than that area.
+                var scrollArea = form.Controls.OfType<Panel>().Single();
+                Assert.That(scrollArea.AutoScroll, Is.True);
+                Assert.That(form.ClientRectangle.Contains(scrollArea.Bounds), Is.True);
+                Assert.That(scrollArea.Controls.OfType<Label>().Single().Height,
+                    Is.GreaterThan(scrollArea.Height));
             }
         }
 

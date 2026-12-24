@@ -5,7 +5,7 @@ namespace ProxiFyreUI.Forms
         private System.ComponentModel.IContainer components = null;
         private ProxiFyreUI.Infrastructure.DarkCheckBox enabledCheckBox;
         private global::ProxiFyreUI.Infrastructure.DarkGroupBox applicationsGroupBox;
-        private System.Windows.Forms.ListBox applicationsListBox;
+        private global::ProxiFyreUI.Infrastructure.DarkListBox applicationsListBox;
         private System.Windows.Forms.Button addRunningProcessButton;
         private System.Windows.Forms.Button addExecutableButton;
         private System.Windows.Forms.Button addFullPathButton;
@@ -66,7 +66,7 @@ namespace ProxiFyreUI.Forms
             this.addFolderButton = new System.Windows.Forms.Button();
             this.addExecutableButton = new System.Windows.Forms.Button();
             this.addRunningProcessButton = new System.Windows.Forms.Button();
-            this.applicationsListBox = new System.Windows.Forms.ListBox();
+            this.applicationsListBox = new global::ProxiFyreUI.Infrastructure.DarkListBox();
             this.proxyGroupBox = new global::ProxiFyreUI.Infrastructure.DarkGroupBox();
             this.showPasswordCheckBox = new ProxiFyreUI.Infrastructure.DarkCheckBox();
             this.passwordTextBox = new global::ProxiFyreUI.Infrastructure.DarkTextBox();

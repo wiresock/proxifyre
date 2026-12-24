@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace ProxiFyreUI.Infrastructure
@@ -14,6 +15,20 @@ namespace ProxiFyreUI.Infrastructure
     {
         private const int WmPaint = 0x000F;
 
+        // The border carries the focus cue in dark mode, so it must be repainted when the
+        // focus moves.
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            Invalidate();
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            Invalidate();
+        }
+
         protected override void WndProc(ref Message m)
         {
             base.WndProc(ref m);
@@ -27,8 +42,10 @@ namespace ProxiFyreUI.Infrastructure
                 // Fill the outer ring with the border color. The native (visual-style) border
                 // is 2px (a light outer line plus a white inner highlight) and is drawn even
                 // in dark mode, so painting a 2px ring opaquely fully covers it instead of
-                // leaving a bright line.
-                using (var borderBrush = new SolidBrush(theme.BorderColor))
+                // leaving a bright line. The owner-drawn closed box shows no focus rectangle,
+                // so the ring takes the accent color while the combo box has the keyboard
+                // focus, like the dark text box border.
+                using (var borderBrush = new SolidBrush(Focused ? theme.Selection : theme.BorderColor))
                 {
                     g.FillRectangle(borderBrush, 0, 0, Width, 2);            // top
                     g.FillRectangle(borderBrush, 0, Height - 2, Width, 2);   // bottom
@@ -89,11 +106,15 @@ namespace ProxiFyreUI.Infrastructure
     /// </summary>
     public class DarkTextBox : Panel
     {
+        // The dark-mode padding between the drawn border and the inner box. Kept so it can be
+        // restored (already DPI-scaled, if scaling has happened) after light mode removed it.
+        private Padding _darkPadding = new Padding(5, 4, 5, 4);
+
         public TextBox InnerTextBox { get; } = new TextBox();
 
         public DarkTextBox()
         {
-            Padding = new Padding(5, 4, 5, 4);
+            Padding = _darkPadding;
             // The border is drawn in OnPaint, so a resize must repaint the whole panel, not
             // only the newly exposed strip.
             SetStyle(ControlStyles.ResizeRedraw, true);
@@ -119,6 +140,9 @@ namespace ProxiFyreUI.Infrastructure
             InnerTextBox.TextChanged += (s, e) => OnTextChanged(EventArgs.Empty);
 
             Controls.Add(InnerTextBox);
+
+            // Start out in the current theme's layout; the theme applier refreshes it again.
+            RefreshThemeColors();
         }
 
         // --- Forwarded properties (only those not present on Panel) ---
@@ -201,15 +225,27 @@ namespace ProxiFyreUI.Infrastructure
             var theme = UiTheme.Current;
             if (!theme.IsDark)
             {
-                // Stock colors: with no explicit colors the inner box is window-colored when
+                // Light mode is the stock text box: the inner box gets its own system border
+                // back (with the OS hover and focus highlights) and fills the panel, which
+                // draws nothing. With no explicit colors the inner box is window-colored when
                 // editable and control-colored (gray) when read-only or disabled, and the OS
-                // grays disabled text. The panel surface around it follows the same rule so a
-                // field that cannot be edited does not look editable.
+                // grays disabled text. The panel takes its container's color, so any slack
+                // around the inner box (which keeps its own preferred height) is invisible.
+                if (Padding != Padding.Empty)
+                {
+                    _darkPadding = Padding;
+                    Padding = Padding.Empty;
+                }
+                InnerTextBox.BorderStyle = BorderStyle.Fixed3D;
                 InnerTextBox.BackColor = Color.Empty;
                 InnerTextBox.ForeColor = Color.Empty;
-                BackColor = Enabled && !ReadOnly ? SystemColors.Window : SystemColors.Control;
+                BackColor = Color.Empty;
                 return;
             }
+
+            if (Padding == Padding.Empty)
+                Padding = _darkPadding;
+            InnerTextBox.BorderStyle = BorderStyle.None;
 
             var disabled = !Enabled || ReadOnly;
             var bg = disabled ? Color.FromArgb(0x23, 0x24, 0x26) : theme.Surface;
@@ -224,18 +260,57 @@ namespace ProxiFyreUI.Infrastructure
         {
             base.OnPaint(e);
 
+            // In light mode the inner box draws its own stock border.
             var theme = UiTheme.Current;
-            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            if (!theme.IsDark)
+                return;
 
-            if (theme.IsDark)
+            var borderColor = InnerTextBox.Focused ? theme.Selection : theme.BorderColor;
+            using (var pen = new Pen(borderColor))
+                e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+        }
+    }
+
+    /// <summary>
+    /// A ListBox with a themed frame in dark mode. The stock 3D frame stays light in dark
+    /// mode, and with no frame at all the list cannot be told from the page behind it, which
+    /// has the same surface color. In dark mode the theme switches the list to the 1px
+    /// FixedSingle frame, which is drawn in the non-client area in the system frame color;
+    /// this control repaints that one pixel in the theme's border color. The client area,
+    /// scrolling and scrollbars are left to the OS. In light mode it is a stock ListBox.
+    /// </summary>
+    public class DarkListBox : ListBox
+    {
+        private const int WmNcPaint = 0x0085;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindowDC(IntPtr hwnd);
+
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hwnd, IntPtr hdc);
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+
+            if (m.Msg != WmNcPaint || BorderStyle != BorderStyle.FixedSingle)
+                return;
+            var theme = UiTheme.Current;
+            if (!theme.IsDark)
+                return;
+
+            var hdc = GetWindowDC(Handle);
+            if (hdc == IntPtr.Zero)
+                return;
+            try
             {
-                var borderColor = InnerTextBox.Focused ? theme.Selection : theme.BorderColor;
-                using (var pen = new Pen(borderColor))
-                    e.Graphics.DrawRectangle(pen, rect);
+                using (var g = Graphics.FromHdc(hdc))
+                using (var pen = new Pen(theme.BorderColor))
+                    g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
             }
-            else
+            finally
             {
-                ControlPaint.DrawBorder(e.Graphics, ClientRectangle, SystemColors.ControlDark, ButtonBorderStyle.Solid);
+                ReleaseDC(Handle, hdc);
             }
         }
     }

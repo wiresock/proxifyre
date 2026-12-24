@@ -18,6 +18,21 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void SystemModeFollowsTheAppsModeUnlessHighContrastIsActive()
+        {
+            Assert.That(UiTheme.Resolve(UiThemeMode.System, false, () => true).IsDark, Is.True);
+            Assert.That(UiTheme.Resolve(UiThemeMode.System, false, () => false).IsDark, Is.False);
+
+            // The light palette is system colors and stock controls, so it follows a
+            // high-contrast scheme; the dark palette's fixed colors would override it.
+            Assert.That(UiTheme.Resolve(UiThemeMode.System, true, () => true).IsDark, Is.False);
+
+            // Explicit choices are honored either way.
+            Assert.That(UiTheme.Resolve(UiThemeMode.Dark, true, () => false).IsDark, Is.True);
+            Assert.That(UiTheme.Resolve(UiThemeMode.Light, false, () => true).IsDark, Is.False);
+        }
+
+        [Test]
         public void LightPaletteMatchesTheStockAppearance()
         {
             // The light palette must reproduce the colors the UI used before theming existed,

@@ -1,3 +1,4 @@
+using System;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -33,6 +34,20 @@ namespace ProxiFyreUI.Infrastructure
         {
             SetStyle(ControlStyles.UserPaint, dark);
             UpdateStyles();
+            Invalidate();
+        }
+
+        // The selected tab header shows the keyboard focus cue, so it must be repainted when
+        // the focus moves.
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            Invalidate();
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
             Invalidate();
         }
 
@@ -82,6 +97,15 @@ namespace ProxiFyreUI.Infrastructure
                     tabRect,
                     isSelected ? theme.Text : theme.SubtleText,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+
+                // Like the stock tab control: outline the selected header while the tab strip
+                // itself has the keyboard focus (arrow keys then switch tabs).
+                if (isSelected && Focused && ShowFocusCues)
+                {
+                    var focusRect = Rectangle.Inflate(tabRect, -3, -3);
+                    if (focusRect.Width > 0 && focusRect.Height > 0)
+                        ControlPaint.DrawFocusRectangle(e.Graphics, focusRect, theme.Text, tabColor);
+                }
             }
         }
     }
