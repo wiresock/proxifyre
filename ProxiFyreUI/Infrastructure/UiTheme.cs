@@ -392,7 +392,13 @@ namespace ProxiFyreUI.Infrastructure
         {
             var comboBox = (ComboBox)sender;
             if (e.Index < 0 || e.Index >= comboBox.Items.Count)
+            {
+                // A combo box with no selection still gets its closed box drawn (index -1).
+                // Fill it, or the light stock face stays visible.
+                using (var background = new SolidBrush(comboBox.Enabled ? Surface : Color.FromArgb(0x23, 0x24, 0x26)))
+                    e.Graphics.FillRectangle(background, e.Bounds);
                 return;
+            }
 
             // GetItemText honors DisplayMember and FormatString like the stock drawing does.
             var text = comboBox.GetItemText(comboBox.Items[e.Index]);

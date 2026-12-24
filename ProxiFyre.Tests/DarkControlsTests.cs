@@ -26,6 +26,33 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void MaskedTextIsNotExposedAsTheAccessibleNameOfTheWrappingPanel()
+        {
+            using (var textBox = new DarkTextBox())
+            {
+                textBox.UseSystemPasswordChar = true;
+                textBox.Text = "hunter2";
+                textBox.CreateControl();
+
+                // The panel's Text is the inner box's content; it must not become the name
+                // screen readers and UI Automation clients are given for the panel.
+                Assert.That(textBox.AccessibilityObject.Name, Is.Not.EqualTo("hunter2"));
+            }
+        }
+
+        [Test]
+        public void MessageBoxExposesItsMessageToAssistiveTechnology()
+        {
+            using (var form = new DarkMessageBoxForm(
+                "Uninstall the ProxiFyre Windows service?", "Uninstall service",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2))
+            {
+                Assert.That(form.AccessibleRole, Is.EqualTo(AccessibleRole.Dialog));
+                Assert.That(form.AccessibleDescription, Is.EqualTo("Uninstall the ProxiFyre Windows service?"));
+            }
+        }
+
+        [Test]
         public void TextBoxIsReachableWithTab()
         {
             using (var textBox = new DarkTextBox())

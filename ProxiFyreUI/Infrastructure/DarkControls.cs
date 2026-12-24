@@ -57,7 +57,9 @@ namespace ProxiFyreUI.Infrastructure
                 // native button's left edge is a bright vertical line (white plus light gray)
                 // sitting just left of the button face, so extend the fill 1px past the
                 // button on both sides to fully swallow that line without shifting the arrow.
-                int buttonWidth = SystemInformation.VerticalScrollBarWidth;
+                // The native button is as wide as a scroll bar on this control's monitor,
+                // which with per-monitor DPI need not be the system-DPI value.
+                int buttonWidth = SystemInformation.GetVerticalScrollBarWidthForDpi(DeviceDpi);
                 var arrowRect = new Rectangle(Width - buttonWidth - 3, 2, buttonWidth + 1, Height - 4);
                 using (var brush = new SolidBrush(Enabled ? theme.ButtonBackground : Color.FromArgb(0x26, 0x26, 0x28)))
                     g.FillRectangle(brush, arrowRect);
@@ -115,6 +117,11 @@ namespace ProxiFyreUI.Infrastructure
         public DarkTextBox()
         {
             Padding = _darkPadding;
+            // The Text of this panel is the content of the inner box. Without this, WinForms
+            // would use it as the panel's accessible name and hand a masked password to
+            // screen readers and UI Automation clients in clear text. The inner TextBox
+            // remains the accessible edit control.
+            SetStyle(ControlStyles.UseTextForAccessibility, false);
             // The border is drawn in OnPaint, so a resize must repaint the whole panel, not
             // only the newly exposed strip.
             SetStyle(ControlStyles.ResizeRedraw, true);
@@ -338,7 +345,11 @@ namespace ProxiFyreUI.Infrastructure
                 }
             }
             if (upDown != null)
+            {
+                // The handle can be re-created; do not stack a handler per creation.
+                upDown.Paint -= OnUpDownButtonsPaint;
                 upDown.Paint += OnUpDownButtonsPaint;
+            }
         }
 
         protected override void WndProc(ref Message m)
@@ -558,6 +569,36 @@ namespace ProxiFyreUI.Infrastructure
     /// </summary>
     public class DarkCheckBox : CheckBox
     {
+        private const TextFormatFlags CaptionFlags =
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+
+        // The stock 9pt box is 13x13 with a 4px gap to the caption; scale with the font so the
+        // control keeps those proportions at every DPI.
+        private float GlyphScale => Font.Height / 15f;
+
+        private int BoxSize => Math.Max(9, (int)Math.Round(13 * GlyphScale));
+
+        private int TextGap => Math.Max(2, (int)Math.Round(4 * GlyphScale));
+
+        // Where the caption starts: a 1px inset, the box, and the gap.
+        private int CaptionLeft => 1 + BoxSize + TextGap;
+
+        /// <summary>
+        /// The stock preferred size is computed for the stock glyph layout. The custom dark
+        /// layout places the caption slightly further right as the font grows, so an
+        /// auto-sized check box must be at least wide enough for it, or the caption would be
+        /// cut off with an ellipsis at display scaling above 100%.
+        /// </summary>
+        public override Size GetPreferredSize(Size proposedSize)
+        {
+            var size = base.GetPreferredSize(proposedSize);
+            if (!UiTheme.Current.IsDark || Appearance != Appearance.Normal)
+                return size;
+
+            var caption = TextRenderer.MeasureText(Text, Font, new Size(int.MaxValue, int.MaxValue), CaptionFlags);
+            return new Size(Math.Max(size.Width, CaptionLeft + caption.Width), size.Height);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             var theme = UiTheme.Current;
@@ -571,11 +612,9 @@ namespace ProxiFyreUI.Infrastructure
             using (var background = new SolidBrush(BackColor))
                 g.FillRectangle(background, ClientRectangle);
 
-            // The stock 9pt box is 13x13 with a 4px gap to the caption; scale with the font so
-            // the control matches the stock metrics at every DPI.
-            float scale = Font.Height / 15f;
-            int boxSize = Math.Max(9, (int)Math.Round(13 * scale));
-            int textGap = Math.Max(2, (int)Math.Round(4 * scale));
+            float scale = GlyphScale;
+            int boxSize = BoxSize;
+            int textGap = TextGap;
             var boxRect = new Rectangle(1, (Height - boxSize) / 2, boxSize, boxSize);
 
             var fillColor = Enabled ? theme.Surface : Color.FromArgb(0x23, 0x24, 0x26);
@@ -608,8 +647,7 @@ namespace ProxiFyreUI.Infrastructure
                         boxRect.Width - 2 * inset + 1, boxRect.Height - 2 * inset + 1);
             }
 
-            const TextFormatFlags textFlags =
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis;
+            const TextFormatFlags textFlags = CaptionFlags;
             var textRect = new Rectangle(boxRect.Right + textGap, 0, Width - boxRect.Right - textGap, Height);
             TextRenderer.DrawText(g, Text, Font, textRect, textColor, textFlags);
 
