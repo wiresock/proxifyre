@@ -2,7 +2,7 @@ using Microsoft.Win32;
 using System;
 using System.Drawing;
 using System.Runtime.InteropServices;
-using System.Security.Principal;
+using System.Security;
 using System.Windows.Forms;
 
 namespace ProxiFyreUI.Infrastructure
@@ -92,7 +92,7 @@ namespace ProxiFyreUI.Infrastructure
 
         // Hooked to each control's HandleCreated so the OS dark-scrollbar attribute is applied
         // even when the native handle is created after ApplyTo runs (e.g. from the constructor).
-        private EventHandler _darkScrollbarHandler;
+        private static readonly EventHandler DarkScrollbarHandler = OnControlHandleCreatedInDarkMode;
 
         private UiTheme(bool isDark)
         {
@@ -243,8 +243,53 @@ namespace ProxiFyreUI.Infrastructure
                 return null;
             }
 
-            var account = domain.Length == 0 ? new NTAccount(user) : new NTAccount(domain, user);
-            return ((SecurityIdentifier)account.Translate(typeof(SecurityIdentifier))).Value;
+            return FindUserHive(Registry.Users, user, domain);
+        }
+
+        /// <summary>
+        /// Finds the loaded registry hive (named by SID) of a signed-in user by the user and
+        /// domain names recorded in the hive's volatile environment at sign-in. This is a
+        /// local registry read: unlike a name-to-SID lookup it cannot wait on an unreachable
+        /// domain controller. Returns null when no hive, or more than one, fits.
+        /// </summary>
+        internal static string FindUserHive(RegistryKey users, string user, string domain)
+        {
+            string byName = null;
+            var byNameCount = 0;
+            foreach (var hive in users.GetSubKeyNames())
+            {
+                try
+                {
+                    using (var environment = users.OpenSubKey(hive + @"\Volatile Environment"))
+                    {
+                        if (!string.Equals(environment?.GetValue("USERNAME") as string, user,
+                                StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        if (string.Equals(environment.GetValue("USERDOMAIN") as string ?? string.Empty,
+                                domain ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return hive;
+                        }
+
+                        byName = hive;
+                        byNameCount++;
+                    }
+                }
+                catch (SecurityException)
+                {
+                    // Not readable for this account; not the hive of a signed-in user we can use.
+                }
+                catch (UnauthorizedAccessException)
+                {
+                }
+            }
+
+            // The recorded domain can differ in form from the session's (for example for
+            // accounts tied to an online identity); a unique user name is still unambiguous.
+            return byNameCount == 1 ? byName : null;
         }
 
         /// <summary>
@@ -328,18 +373,18 @@ namespace ProxiFyreUI.Infrastructure
         {
             if (control.IsHandleCreated)
                 ApplyDarkScrollbarsToHandle(control.Handle);
+            // One shared handler, removed before it is added: a control themed more than once
+            // (a grid is visited twice per pass) must not collect a handler per visit, and the
+            // light theme must take the dark theme's handler off again.
+            control.HandleCreated -= DarkScrollbarHandler;
             if (IsDark)
-            {
-                if (_darkScrollbarHandler == null)
-                    _darkScrollbarHandler = OnControlHandleCreated;
-                control.HandleCreated += _darkScrollbarHandler;
-            }
+                control.HandleCreated += DarkScrollbarHandler;
         }
 
-        private void OnControlHandleCreated(object sender, EventArgs e)
+        private static void OnControlHandleCreatedInDarkMode(object sender, EventArgs e)
         {
-            if (sender is Control control && IsDark)
-                ApplyDarkScrollbarsToHandle(control.Handle);
+            if (sender is Control control)
+                Dark.ApplyDarkScrollbarsToHandle(control.Handle);
         }
 
         /// <summary>

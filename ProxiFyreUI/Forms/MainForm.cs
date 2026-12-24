@@ -2535,7 +2535,9 @@ namespace ProxiFyreUI.Forms
             // through the list.
             statusStripLabel.Text = ReferenceEquals(UiTheme.Resolve(mode), _theme)
                 ? "Theme preference saved."
-                : "Theme preference saved. It takes effect the next time ProxiFyre UI starts.";
+                // Closing the window only hides it in the notification area, and starting the
+                // GUI again restores that same process, so "restart" has to be spelled out.
+                : "Theme preference saved. To apply it, exit ProxiFyre UI from its notification-area menu and start it again.";
         }
 
         private void ApplyTheme()
