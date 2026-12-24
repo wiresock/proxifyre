@@ -57,7 +57,8 @@ namespace ProxiFyreUI.Forms
         private System.Windows.Forms.Button openLogFileButton;
         private System.Windows.Forms.Button openLogsButton;
         private System.Windows.Forms.Button reloadLogsButton;
-        private global::ProxiFyreUI.Infrastructure.DarkRichTextBox logRichTextBox;
+        private global::ProxiFyreUI.Infrastructure.DarkBorderPanel logViewBorderPanel;
+        private System.Windows.Forms.RichTextBox logRichTextBox;
         private global::ProxiFyreUI.Infrastructure.DarkLabel logStatusLabel;
         private System.Windows.Forms.TabPage settingsTabPage;
         private global::ProxiFyreUI.Infrastructure.DarkGroupBox engineSettingsGroupBox;
@@ -179,7 +180,8 @@ namespace ProxiFyreUI.Forms
             this.removeExclusionButton = new System.Windows.Forms.Button();
             this.exclusionsExplanationLabel = new global::ProxiFyreUI.Infrastructure.DarkLabel();
             this.logsTabPage = new System.Windows.Forms.TabPage();
-            this.logRichTextBox = new global::ProxiFyreUI.Infrastructure.DarkRichTextBox();
+            this.logViewBorderPanel = new global::ProxiFyreUI.Infrastructure.DarkBorderPanel();
+            this.logRichTextBox = new System.Windows.Forms.RichTextBox();
             this.logStatusLabel = new global::ProxiFyreUI.Infrastructure.DarkLabel();
             this.logsToolbarPanel = new System.Windows.Forms.FlowLayoutPanel();
             this.followLogsCheckBox = new ProxiFyreUI.Infrastructure.DarkCheckBox();
@@ -270,6 +272,7 @@ namespace ProxiFyreUI.Forms
             this.exclusionsButtonsPanel.SuspendLayout();
             this.logsTabPage.SuspendLayout();
             this.logsToolbarPanel.SuspendLayout();
+            this.logViewBorderPanel.SuspendLayout();
             this.settingsTabPage.SuspendLayout();
             this.diagnosticsGroupBox.SuspendLayout();
             this.configurationSettingsGroupBox.SuspendLayout();
@@ -497,7 +500,7 @@ namespace ProxiFyreUI.Forms
             this.exclusionsListBox.SelectedIndexChanged += new System.EventHandler(this.ExclusionsListBox_SelectedIndexChanged);
             this.exclusionsListBox.KeyDown += new System.Windows.Forms.KeyEventHandler(this.ExclusionsListBox_KeyDown);
             // logs tab
-            this.logsTabPage.Controls.Add(this.logRichTextBox);
+            this.logsTabPage.Controls.Add(this.logViewBorderPanel);
             this.logsTabPage.Controls.Add(this.logStatusLabel);
             this.logsTabPage.Controls.Add(this.logsToolbarPanel);
             this.logsTabPage.Location = new System.Drawing.Point(4, 24);
@@ -543,16 +546,22 @@ namespace ProxiFyreUI.Forms
             this.logStatusLabel.Size = new System.Drawing.Size(1090, 20);
             this.logStatusLabel.TabIndex = 2;
             this.logStatusLabel.Text = "Waiting for log location…";
+            this.logViewBorderPanel.Controls.Add(this.logRichTextBox);
+            this.logViewBorderPanel.Dock = System.Windows.Forms.DockStyle.Fill;
+            this.logViewBorderPanel.Location = new System.Drawing.Point(8, 46);
+            this.logViewBorderPanel.Name = "logViewBorderPanel";
+            this.logViewBorderPanel.Size = new System.Drawing.Size(1090, 413);
+            this.logViewBorderPanel.TabIndex = 1;
             this.logRichTextBox.BackColor = System.Drawing.SystemColors.Window;
             this.logRichTextBox.DetectUrls = false;
             this.logRichTextBox.Dock = System.Windows.Forms.DockStyle.Fill;
             this.logRichTextBox.Font = global::ProxiFyreUI.Infrastructure.WinFormsFontBootstrap.CreateUiFont("Consolas", 9F);
             this.logRichTextBox.HideSelection = false;
-            this.logRichTextBox.Location = new System.Drawing.Point(8, 46);
+            this.logRichTextBox.Location = new System.Drawing.Point(0, 0);
             this.logRichTextBox.Name = "logRichTextBox";
             this.logRichTextBox.ReadOnly = true;
             this.logRichTextBox.Size = new System.Drawing.Size(1090, 413);
-            this.logRichTextBox.TabIndex = 1;
+            this.logRichTextBox.TabIndex = 0;
             this.logRichTextBox.Text = "";
             this.logRichTextBox.WordWrap = false;
             // settings
@@ -673,6 +682,7 @@ namespace ProxiFyreUI.Forms
             this.exclusionsButtonsPanel.ResumeLayout(false); this.exclusionsButtonsPanel.PerformLayout();
             this.logsTabPage.ResumeLayout(false);
             this.logsToolbarPanel.ResumeLayout(false); this.logsToolbarPanel.PerformLayout();
+            this.logViewBorderPanel.ResumeLayout(false);
             this.settingsTabPage.ResumeLayout(false); this.settingsTabPage.PerformLayout();
             this.diagnosticsGroupBox.ResumeLayout(false); this.diagnosticsGroupBox.PerformLayout();
             this.configurationSettingsGroupBox.ResumeLayout(false); this.configurationSettingsGroupBox.PerformLayout();

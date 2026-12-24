@@ -85,6 +85,7 @@
     <Compile Include="ConfigurationNormalizerTests.cs" />
     <Compile Include="ConfigurationSerializerTests.cs" />
     <Compile Include="ConfigurationValidatorTests.cs" />
+    <Compile Include="DarkControlsTests.cs" />
     <Compile Include="DiagnosticsBuilderTests.cs" />
     <Compile Include="DnsConfigurationTests.cs" />
     <Compile Include="EngineLocatorTests.cs" />

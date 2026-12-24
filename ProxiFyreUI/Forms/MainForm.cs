@@ -53,10 +53,6 @@ namespace ProxiFyreUI.Forms
         private int _logViewGeneration;
         private UiTheme _theme = UiTheme.Light;
 
-        // Broadcast by Windows when personalization settings change, including the
-        // light/dark apps mode that System theme follows.
-        private const int WmSettingChange = 0x001A;
-
         public MainForm()
             : this(new UiSettingsStore(), new EngineLocator(), new ProxiFyreServiceController(),
                   new ConfigurationWorkspace(), new LogTailer(), new DiagnosticsBuilder())
@@ -111,21 +107,6 @@ namespace ProxiFyreUI.Forms
             // The title bar / window frame are drawn by the desktop window manager, so the dark
             // mode must be requested once the native handle exists.
             _theme.ApplyToForm(this);
-        }
-
-        protected override void WndProc(ref Message m)
-        {
-            base.WndProc(ref m);
-            // The system palette is re-read on every broadcast; only act when the resolved
-            // theme actually flipped, so unrelated setting changes stay cheap. Re-theming the
-            // live control tree can crash, so we only update the resolved theme here (new
-            // dialogs pick it up); the main window re-themes on next start.
-            if (m.Msg == WmSettingChange && _settings.ThemeMode == UiThemeMode.System &&
-                !ReferenceEquals(UiTheme.Resolve(UiThemeMode.System), _theme))
-            {
-                _theme = UiTheme.Resolve(UiThemeMode.System);
-                UiTheme.CurrentMode = UiThemeMode.System;
-            }
         }
 
         private async Task InitializeAsync()
@@ -600,9 +581,7 @@ namespace ProxiFyreUI.Forms
             dnsModeComboBox.Enabled = editable;
             // Settings that apply only to Proxy mode are disabled, not cleared, in Direct mode.
             dnsProxyComboBox.Enabled = editable && proxyMode;
-            // Use ReadOnly (not Enabled=false) so the text stays a readable muted color
-            // instead of the etched Win32 disabled appearance.
-            dnsServerOverrideTextBox.ReadOnly = !(editable && proxyMode);
+            dnsServerOverrideTextBox.Enabled = editable && proxyMode;
             dnsProxyLabel.Enabled = proxyMode;
             dnsServerOverrideLabel.Enabled = proxyMode;
             dnsServerOverrideHintLabel.Enabled = proxyMode;
@@ -2539,10 +2518,15 @@ namespace ProxiFyreUI.Forms
 
         private void ApplyTheme()
         {
+            // Resolved once per run. A theme choice made later, or Windows switching between
+            // light and dark while the GUI follows System, takes effect on the next start:
+            // re-theming the live control tree can crash, and swapping the palette without
+            // re-theming would leave the window half light, half dark.
             _theme = UiTheme.Resolve(_settings.ThemeMode);
-            // Child dialogs created later (rule editor, process picker, input dialogs) resolve
-            // the same theme from this without needing the settings object.
-            UiTheme.CurrentMode = _settings.ThemeMode;
+            // The themed controls and the child dialogs created later (rule editor, process
+            // picker, input dialogs, message boxes) use the same palette from this without
+            // needing the settings object.
+            UiTheme.Current = _theme;
             _theme.ApplyTo(this);
             // The tray context menu is a component, not a child of the form's control tree, so
             // ApplyTo never reaches it; theme it explicitly.

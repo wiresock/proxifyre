@@ -53,7 +53,7 @@ namespace ProxiFyreUI.Forms
 
         private void ApplyTheme()
         {
-            _theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            _theme = UiTheme.Current;
             _theme.ApplyTo(this);
             // ApplyTo repaints every label with the default text color; the deliberate hint and
             // warning colors come back from the palette.

@@ -9,7 +9,7 @@ namespace ProxiFyreUI.Forms
         public InputDialog(string title, string prompt, string initialValue = "")
         {
             InitializeComponent();
-            UiTheme.Resolve(UiTheme.CurrentMode).ApplyTo(this);
+            UiTheme.Current.ApplyTo(this);
             Text = title;
             promptLabel.Text = prompt;
             valueTextBox.Text = initialValue ?? string.Empty;

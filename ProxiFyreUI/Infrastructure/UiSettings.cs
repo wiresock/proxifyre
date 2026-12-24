@@ -55,8 +55,11 @@ namespace ProxiFyreUI.Infrastructure
                 {
                     UiThemeMode mode;
                     // An unknown value fails closed to following the system, like every other
-                    // malformed setting.
-                    if (Enum.TryParse<UiThemeMode>(theme, true, out mode))
+                    // malformed setting. Enum.TryParse also accepts numbers and comma-separated
+                    // names ("7", "light,dark"), which yield values that are not a theme mode,
+                    // so the result must additionally be a defined member.
+                    if (Enum.TryParse<UiThemeMode>(theme, true, out mode) &&
+                        Enum.IsDefined(typeof(UiThemeMode), mode))
                         settings.ThemeMode = mode;
                 }
                 return settings;

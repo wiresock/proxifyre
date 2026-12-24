@@ -24,12 +24,22 @@ namespace ProxiFyreUI.Infrastructure
     /// </summary>
     public sealed class UiTheme
     {
+        private static UiTheme _current;
+
         /// <summary>
-        /// The mode the running UI currently uses. MainForm keeps this in sync with its
-        /// settings so short-lived child dialogs (rule editor, process picker, input dialogs)
-        /// resolve the same theme without taking a settings dependency.
+        /// The palette the running UI uses. MainForm resolves it once from its settings at
+        /// startup and it then stays fixed until the next start, so the themed controls, the
+        /// colors already applied to the control tree, and the short-lived child dialogs (rule
+        /// editor, process picker, input dialogs, message boxes) can never disagree, even when
+        /// Windows switches between light and dark while the GUI is open. Until MainForm sets
+        /// it (e.g. a message box shown before the main window exists) it follows the Windows
+        /// setting, read once.
         /// </summary>
-        public static UiThemeMode CurrentMode { get; set; } = UiThemeMode.System;
+        public static UiTheme Current
+        {
+            get { return _current ?? (_current = Resolve(UiThemeMode.System)); }
+            set { _current = value ?? throw new ArgumentNullException(nameof(value)); }
+        }
 
         public static UiTheme Light { get; } = new UiTheme(false);
 
@@ -122,7 +132,8 @@ namespace ProxiFyreUI.Infrastructure
 
         /// <summary>
         /// Resolves a requested mode to a concrete palette. System reads the current Windows
-        /// personalization on every call so live system theme changes are picked up.
+        /// personalization on every call; callers that paint use <see cref="Current"/>, which
+        /// is resolved once, instead of calling this repeatedly.
         /// </summary>
         public static UiTheme Resolve(UiThemeMode mode)
         {
@@ -311,13 +322,19 @@ namespace ProxiFyreUI.Infrastructure
         private void OnButtonPaint(object sender, PaintEventArgs e)
         {
             var button = (Button)sender;
+            // An enabled flat button already renders correctly from its BackColor, ForeColor
+            // and FlatAppearance, including the hover, pressed, focus and default-button
+            // visuals; painting over it here would erase those. Only the disabled state needs
+            // help: the stock renderer derives an unreadable text color from the dark surface.
+            if (button.Enabled)
+                return;
+
             var rect = button.ClientRectangle;
-            using (var background = new SolidBrush(button.Enabled ? ButtonBackground : Color.FromArgb(0x2A, 0x2B, 0x2F)))
+            using (var background = new SolidBrush(Color.FromArgb(0x2A, 0x2B, 0x2F)))
                 e.Graphics.FillRectangle(background, rect);
             using (var border = new Pen(BorderColor))
                 e.Graphics.DrawRectangle(border, 0, 0, rect.Width - 1, rect.Height - 1);
-            var textColor = button.Enabled ? Text : SubtleText;
-            TextRenderer.DrawText(e.Graphics, button.Text, button.Font, rect, textColor,
+            TextRenderer.DrawText(e.Graphics, button.Text, button.Font, rect, SubtleText,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
 
@@ -480,6 +497,10 @@ namespace ProxiFyreUI.Infrastructure
                     case RichTextBox richTextBox:
                         richTextBox.BackColor = Surface;
                         richTextBox.ForeColor = Text;
+                        // Remove the light 3D frame the OS draws around the box; it lives in
+                        // the non-client area and cannot be recolored. A DarkBorderPanel host
+                        // supplies a themed border instead.
+                        richTextBox.BorderStyle = BorderStyle.None;
                         break;
                     case DarkTextBox darkTextBox:
                         // DarkTextBox (a Panel wrapping a borderless TextBox) manages its own
@@ -542,6 +563,9 @@ namespace ProxiFyreUI.Infrastructure
                         // renderer draws it with the dark palette.
                         ThemeToolStrip(toolStrip);
                         break;
+                    case DarkBorderPanel borderPanel:
+                        borderPanel.ApplyTheme(this);
+                        break;
                     case Panel panel:
                         panel.BackColor = Background;
                         break;
@@ -584,8 +608,12 @@ namespace ProxiFyreUI.Infrastructure
                         comboBox.DrawItem -= ComboBoxDrawItemHandler;
                         break;
                     case RichTextBox richTextBox:
-                        richTextBox.BackColor = Color.Empty;
+                        // Not Color.Empty: a read-only RichTextBox falls back to the gray
+                        // control color, while the log view is designed with a window-colored
+                        // surface.
+                        richTextBox.BackColor = Surface;
                         richTextBox.ForeColor = Color.Empty;
+                        richTextBox.BorderStyle = BorderStyle.Fixed3D;
                         break;
                     case DarkTextBox darkTextBox:
                         // Restore stock colors for the inner TextBox in light mode.
@@ -639,6 +667,9 @@ namespace ProxiFyreUI.Infrastructure
                         // Covers StatusStrip (a ToolStrip) too. ThemeToolStrip restores the
                         // stock renderer and colors in light mode.
                         ThemeToolStrip(toolStrip);
+                        break;
+                    case DarkBorderPanel borderPanel:
+                        borderPanel.ApplyTheme(this);
                         break;
                     case Panel panel:
                         panel.BackColor = Color.Empty;

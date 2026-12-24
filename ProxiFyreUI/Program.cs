@@ -95,7 +95,9 @@ namespace ProxiFyreUI
             }
             catch
             {
-                DarkMessageBox.Show(
+                // The native message box, not the themed one: this runs before the default
+                // font bootstrap and visual styles, and must not depend on building a form.
+                MessageBox.Show(
                     "The ProxiFyre UI payload is incomplete or failed its local integrity check. Reinstall it from an official ProxiFyre package.",
                     "ProxiFyre UI integrity check", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
@@ -170,8 +172,9 @@ namespace ProxiFyreUI
         {
             // This global path has no reliable access to the active configuration's secret set.
             // Fail closed instead of surfacing arbitrary exception text that could contain a
-            // password copied into a third-party/OS exception message.
-            DarkMessageBox.Show(
+            // password copied into a third-party/OS exception message. The native message
+            // box is used because the failure may have come from the themed UI itself.
+            MessageBox.Show(
                 "An unexpected ProxiFyre UI error occurred. Restart the application and review the redacted diagnostics and service logs.",
                 "ProxiFyre UI", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }

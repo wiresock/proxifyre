@@ -18,7 +18,7 @@ namespace ProxiFyreUI.Forms
         {
             _processCatalog = processCatalog ?? new ProcessCatalog();
             InitializeComponent();
-            UiTheme.Resolve(UiTheme.CurrentMode).ApplyTo(this);
+            UiTheme.Current.ApplyTo(this);
         }
 
         public IReadOnlyList<string> SelectedEntries
