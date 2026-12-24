@@ -82,6 +82,20 @@ namespace ProxiFyre.Tests
                 Is.EqualTo(UiThemeMode.System));
         }
 
+        [TestCase("7")]
+        [TestCase("-1")]
+        [TestCase("light,dark")]
+        public void UndefinedThemeValueFailsClosedToSystem(string stored)
+        {
+            // Enum.TryParse accepts these, but they yield values that are not a theme mode;
+            // an undefined value would break the theme selector at startup.
+            Directory.CreateDirectory(_directory);
+            File.WriteAllText(_path, "{\"theme\": \"" + stored + "\"}");
+
+            Assert.That(new UiSettingsStore(_path).Load().ThemeMode,
+                Is.EqualTo(UiThemeMode.System));
+        }
+
         [Test]
         public void MalformedSettingsFailClosedToDefaults()
         {

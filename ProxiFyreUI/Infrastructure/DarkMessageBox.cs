@@ -52,33 +52,45 @@ namespace ProxiFyreUI.Infrastructure
     /// <summary>
     /// The themed dialog behind <see cref="DarkMessageBox"/>. It reproduces the standard
     /// message box layout (icon, wrapped text, right-aligned buttons) with the active palette
-    /// and a dark title bar, and maps Esc/Enter to the correct buttons.
+    /// and a dark title bar, and answers the keyboard like the native message box: the
+    /// requested default button has the initial focus (so Enter and Space choose it), and Esc
+    /// only ever chooses Cancel (or OK when OK is the only button).
     /// </summary>
     internal sealed class DarkMessageBoxForm : Form
     {
         private const int DwmUseImmersiveDarkMode = 20;
 
+        // Layout metrics at 96 DPI. The form auto-scales them (AutoScaleMode.Dpi), exactly like
+        // the designer-built dialogs, so they follow the monitor's scaling.
+        private const int LayoutPadding = 12;
+        private const int IconSize = 32;
+        private const int IconGap = 12;
+        private const int TextButtonGap = 12;
+        private const int MaxTextWidth = 420;
+        private const int MinClientWidth = 280;
+        private const int ButtonWidth = 75;
+        private const int ButtonHeight = 23;
+        private const int ButtonGap = 8;
+
+        // The flags a Label draws wrapped, mnemonic-free text with, so the measured block is
+        // the block the label needs.
+        private const TextFormatFlags TextMeasureFlags =
+            TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl |
+            TextFormatFlags.Left | TextFormatFlags.NoPrefix;
+
         [DllImport("dwmapi.dll", PreserveSig = true)]
         private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int attributeValue, int attributeSize);
 
-        private readonly string _text;
-        private readonly string _caption;
-        private readonly MessageBoxButtons _buttons;
-        private readonly MessageBoxIcon _icon;
-        private readonly MessageBoxDefaultButton _defaultButton;
+        private readonly bool _isDark;
 
         public DarkMessageBoxForm(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton)
         {
-            _text = text ?? string.Empty;
-            _caption = caption ?? string.Empty;
-            _buttons = buttons;
-            _icon = icon;
-            _defaultButton = defaultButton;
+            var theme = UiTheme.Current;
+            _isDark = theme.IsDark;
 
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
-            var isDark = theme.IsDark;
+            SuspendLayout();
 
-            Text = _caption;
+            Text = caption ?? string.Empty;
             Font = SystemFonts.MessageBoxFont;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -86,214 +98,194 @@ namespace ProxiFyreUI.Infrastructure
             ShowIcon = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
+            // Like the native box, a prompt without a Cancel choice cannot be dismissed with
+            // the close box or Alt+F4; it has to be answered.
+            ControlBox = GetCancelResult(buttons) != DialogResult.None;
 
-            BackColor = isDark ? theme.Background : SystemColors.Control;
-            ForeColor = isDark ? theme.Text : SystemColors.ControlText;
+            BackColor = _isDark ? theme.Background : SystemColors.Control;
+            ForeColor = _isDark ? theme.Text : SystemColors.ControlText;
 
-            BuildLayout(theme, isDark);
+            BuildLayout(theme, text ?? string.Empty, buttons, icon, defaultButton);
+
+            ResumeLayout(false);
+            PerformLayout();
         }
 
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
-            if (theme.IsDark)
+            if (_isDark)
             {
                 int value = 1;
                 DwmSetWindowAttribute(Handle, DwmUseImmersiveDarkMode, ref value, sizeof(int));
             }
         }
 
-        private void BuildLayout(UiTheme theme, bool isDark)
-        {
-            var padding = 12;
-            var iconSize = 32;
-            var iconGap = 12;
-            var hasIcon = _icon != MessageBoxIcon.None;
-            var iconLeft = hasIcon ? iconSize + iconGap : 0;
-
-            // Measure the text with a preferred width so long messages wrap instead of
-            // producing an absurdly wide dialog.
-            var preferredTextWidth = 420;
-            var measured = TextRenderer.MeasureText(_text, Font, new Size(preferredTextWidth, 0),
-                TextFormatFlags.WordBreak | TextFormatFlags.Left | TextFormatFlags.NoPrefix);
-            var textWidth = Math.Min(measured.Width, preferredTextWidth);
-            var textHeight = measured.Height;
-
-            var buttonWidth = 75;
-            var buttonHeight = 23;
-            var buttonGap = 8;
-            var buttonCount = GetButtonNames(_buttons).Length;
-            var buttonsWidth = buttonCount * buttonWidth + Math.Max(0, buttonCount - 1) * buttonGap;
-
-            // The dialog must be wide enough for the text block or the button row, whichever
-            // is larger, plus the icon column and padding.
-            var textBlockWidth = iconLeft + textWidth + padding;
-            var buttonsBlockWidth = buttonsWidth + padding * 2;
-            var clientWidth = Math.Max(280, Math.Max(textBlockWidth, buttonsBlockWidth));
-            var clientHeight = padding + Math.Max(textHeight, hasIcon ? iconSize : 0) + 12 + buttonHeight + padding;
-
-            ClientSize = new Size(clientWidth, clientHeight);
-
-            if (hasIcon)
-            {
-                var iconBox = new PictureBox
-                {
-                    Image = GetIcon(_icon).ToBitmap(),
-                    SizeMode = PictureBoxSizeMode.CenterImage,
-                    Location = new Point(padding, padding),
-                    Size = new Size(iconSize, iconSize),
-                    BackColor = BackColor,
-                    TabStop = false
-                };
-                Controls.Add(iconBox);
-            }
-
-            var label = new Label
-            {
-                Text = _text,
-                AutoSize = false,
-                Location = new Point(padding + iconLeft, padding),
-                Size = new Size(clientWidth - padding - iconLeft - padding, textHeight),
-                ForeColor = ForeColor,
-                BackColor = BackColor,
-                UseMnemonic = false
-            };
-            Controls.Add(label);
-
-            var buttonY = clientHeight - padding - buttonHeight;
-            var buttonX = clientWidth - padding - buttonsWidth;
-            var buttons = CreateButtons(theme, isDark, buttonWidth, buttonHeight);
-            foreach (var button in buttons)
-            {
-                button.Location = new Point(buttonX, buttonY);
-                buttonX += buttonWidth + buttonGap;
-                Controls.Add(button);
-            }
-
-            SetAcceptAndCancel(buttons);
-        }
-
-        private Button[] CreateButtons(UiTheme theme, bool isDark, int width, int height)
-        {
-            var names = GetButtonNames(_buttons);
-            var result = new Button[names.Length];
-            for (var i = 0; i < names.Length; i++)
-            {
-                result[i] = CreateButton(names[i], theme, isDark, width, height);
-            }
-            return result;
-        }
-
-        private static string[] GetButtonNames(MessageBoxButtons buttons)
+        /// <summary>The results of the buttons a button set shows, left to right.</summary>
+        internal static DialogResult[] GetButtonResults(MessageBoxButtons buttons)
         {
             switch (buttons)
             {
-                case MessageBoxButtons.OK:
-                    return new[] { "OK" };
                 case MessageBoxButtons.OKCancel:
-                    return new[] { "OK", "Cancel" };
+                    return new[] { DialogResult.OK, DialogResult.Cancel };
                 case MessageBoxButtons.YesNo:
-                    return new[] { "Yes", "No" };
+                    return new[] { DialogResult.Yes, DialogResult.No };
                 case MessageBoxButtons.YesNoCancel:
-                    return new[] { "Yes", "No", "Cancel" };
+                    return new[] { DialogResult.Yes, DialogResult.No, DialogResult.Cancel };
                 case MessageBoxButtons.RetryCancel:
-                    return new[] { "Retry", "Cancel" };
+                    return new[] { DialogResult.Retry, DialogResult.Cancel };
                 case MessageBoxButtons.AbortRetryIgnore:
-                    return new[] { "Abort", "Retry", "Ignore" };
+                    return new[] { DialogResult.Abort, DialogResult.Retry, DialogResult.Ignore };
                 default:
-                    return new[] { "OK" };
+                    return new[] { DialogResult.OK };
             }
         }
 
-        private Button CreateButton(string text, UiTheme theme, bool isDark, int width, int height)
+        /// <summary>
+        /// The result of the button that has the initial focus and answers Enter: the
+        /// requested default button, or the first one when the set has fewer buttons.
+        /// </summary>
+        internal static DialogResult GetDefaultResult(MessageBoxButtons buttons, MessageBoxDefaultButton defaultButton)
+        {
+            var results = GetButtonResults(buttons);
+            var index = defaultButton == MessageBoxDefaultButton.Button2 ? 1 :
+                defaultButton == MessageBoxDefaultButton.Button3 ? 2 : 0;
+            return results[index < results.Length ? index : 0];
+        }
+
+        /// <summary>
+        /// The result Esc and the close box produce, or None when the button set has no way to
+        /// decline without choosing (Yes/No and Abort/Retry/Ignore), in which case Esc does
+        /// nothing, as in the native box. Esc must never pick an affirmative answer.
+        /// </summary>
+        internal static DialogResult GetCancelResult(MessageBoxButtons buttons)
+        {
+            var results = GetButtonResults(buttons);
+            if (Array.IndexOf(results, DialogResult.Cancel) >= 0)
+                return DialogResult.Cancel;
+            return results.Length == 1 ? results[0] : DialogResult.None;
+        }
+
+        private void BuildLayout(UiTheme theme, string text, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton)
+        {
+            var hasIcon = icon != MessageBoxIcon.None;
+            var textLeft = LayoutPadding + (hasIcon ? IconSize + IconGap : 0);
+
+            // Set up auto-scaling first, as the designer-built dialogs do; with layout
+            // suspended the controls added below are scaled once, when layout resumes.
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.Dpi;
+
+            // The font is sized in points, so the text is measured in device pixels and
+            // converted back to the 96 DPI units the rest of the layout is expressed in, using
+            // the very factor the form is about to scale the layout by. Measuring with a
+            // preferred width wraps long messages instead of producing an absurdly wide
+            // dialog. The extra unit absorbs the rounding of the scaled label bounds: a label
+            // even 1px narrower than measured would re-wrap and clip its last line.
+            var scale = CurrentAutoScaleDimensions.Width / AutoScaleDimensions.Width;
+            var measured = TextRenderer.MeasureText(text, Font,
+                new Size((int)Math.Round(MaxTextWidth * scale), int.MaxValue), TextMeasureFlags);
+            var textWidth = (int)Math.Ceiling(measured.Width / scale) + 1;
+            var textHeight = (int)Math.Ceiling(measured.Height / scale) + 1;
+
+            var results = GetButtonResults(buttons);
+            var buttonsWidth = results.Length * ButtonWidth + (results.Length - 1) * ButtonGap;
+
+            // The dialog must be wide enough for the text block (icon column, text, and the
+            // padding on both sides) or the button row, whichever is larger.
+            var clientWidth = Math.Max(MinClientWidth,
+                Math.Max(textLeft + textWidth + LayoutPadding, buttonsWidth + LayoutPadding * 2));
+            var contentHeight = Math.Max(textHeight, hasIcon ? IconSize : 0);
+            var clientHeight = LayoutPadding + contentHeight + TextButtonGap + ButtonHeight + LayoutPadding;
+
+            if (hasIcon)
+            {
+                Controls.Add(new PictureBox
+                {
+                    Image = GetIcon(icon).ToBitmap(),
+                    SizeMode = PictureBoxSizeMode.Zoom,
+                    Location = new Point(LayoutPadding, LayoutPadding),
+                    Size = new Size(IconSize, IconSize),
+                    BackColor = BackColor,
+                    TabStop = false
+                });
+            }
+
+            // The label spans everything right of the icon column, which is never narrower
+            // than the measured text, so the text wraps exactly as it was measured.
+            Controls.Add(new Label
+            {
+                Text = text,
+                AutoSize = false,
+                Location = new Point(textLeft, LayoutPadding),
+                Size = new Size(clientWidth - textLeft - LayoutPadding, contentHeight),
+                ForeColor = ForeColor,
+                BackColor = BackColor,
+                UseMnemonic = false,
+                // Draw with the renderer the text was measured with.
+                UseCompatibleTextRendering = false
+            });
+
+            var defaultResult = GetDefaultResult(buttons, defaultButton);
+            var cancelResult = GetCancelResult(buttons);
+            var buttonX = clientWidth - LayoutPadding - buttonsWidth;
+            var buttonY = clientHeight - LayoutPadding - ButtonHeight;
+            for (var i = 0; i < results.Length; i++)
+            {
+                var button = CreateButton(theme, results[i]);
+                button.Location = new Point(buttonX, buttonY);
+                button.TabIndex = i;
+                buttonX += ButtonWidth + ButtonGap;
+                Controls.Add(button);
+
+                if (results[i] == defaultResult)
+                {
+                    // AcceptButton alone is not enough: the focused button answers Enter and
+                    // Space, and focus would otherwise start on the first button.
+                    AcceptButton = button;
+                    ActiveControl = button;
+                }
+                if (results[i] == cancelResult)
+                    CancelButton = button;
+            }
+
+            ClientSize = new Size(clientWidth, clientHeight);
+        }
+
+        private Button CreateButton(UiTheme theme, DialogResult result)
         {
             var button = new Button
             {
-                Text = text,
-                Size = new Size(width, height),
+                Text = GetButtonText(result),
+                // Clicking a button with a DialogResult closes the modal dialog with it.
+                DialogResult = result,
+                Size = new Size(ButtonWidth, ButtonHeight),
                 TabStop = true,
-                UseVisualStyleBackColor = !isDark,
-                BackColor = isDark ? theme.ButtonBackground : SystemColors.Control,
-                ForeColor = isDark ? theme.Text : SystemColors.ControlText,
-                FlatStyle = isDark ? FlatStyle.Flat : FlatStyle.Standard,
-                Font = Font
+                UseVisualStyleBackColor = !_isDark,
+                BackColor = _isDark ? theme.ButtonBackground : SystemColors.Control,
+                ForeColor = _isDark ? theme.Text : SystemColors.ControlText,
+                FlatStyle = _isDark ? FlatStyle.Flat : FlatStyle.Standard
             };
-            if (isDark)
+            if (_isDark)
             {
                 button.FlatAppearance.BorderColor = theme.BorderColor;
                 button.FlatAppearance.BorderSize = 1;
             }
-            button.Click += (s, e) =>
-            {
-                DialogResult = ButtonTextToResult(text);
-                Close();
-            };
             return button;
         }
 
-        private static DialogResult ButtonTextToResult(string text)
+        private static string GetButtonText(DialogResult result)
         {
-            switch (text)
+            switch (result)
             {
-                case "OK": return DialogResult.OK;
-                case "Cancel": return DialogResult.Cancel;
-                case "Yes": return DialogResult.Yes;
-                case "No": return DialogResult.No;
-                case "Retry": return DialogResult.Retry;
-                case "Abort": return DialogResult.Abort;
-                case "Ignore": return DialogResult.Ignore;
-                default: return DialogResult.None;
+                case DialogResult.Cancel: return "Cancel";
+                case DialogResult.Yes: return "Yes";
+                case DialogResult.No: return "No";
+                case DialogResult.Retry: return "Retry";
+                case DialogResult.Abort: return "Abort";
+                case DialogResult.Ignore: return "Ignore";
+                default: return "OK";
             }
-        }
-
-        private void SetAcceptAndCancel(Button[] buttons)
-        {
-            // Determine which button is the default (Enter) and which is Cancel (Esc),
-            // mirroring the native message box behavior for the given button set.
-            string acceptText = null;
-            string cancelText = null;
-            switch (_buttons)
-            {
-                case MessageBoxButtons.OK:
-                    acceptText = "OK";
-                    cancelText = "OK";
-                    break;
-                case MessageBoxButtons.OKCancel:
-                    acceptText = "OK";
-                    cancelText = "Cancel";
-                    break;
-                case MessageBoxButtons.YesNo:
-                    acceptText = _defaultButton == MessageBoxDefaultButton.Button2 ? "No" : "Yes";
-                    cancelText = _defaultButton == MessageBoxDefaultButton.Button2 ? "No" : "Yes";
-                    break;
-                case MessageBoxButtons.YesNoCancel:
-                    acceptText = _defaultButton == MessageBoxDefaultButton.Button2 ? "No" :
-                        _defaultButton == MessageBoxDefaultButton.Button3 ? "Cancel" : "Yes";
-                    cancelText = "Cancel";
-                    break;
-                case MessageBoxButtons.RetryCancel:
-                    acceptText = "Retry";
-                    cancelText = "Cancel";
-                    break;
-                case MessageBoxButtons.AbortRetryIgnore:
-                    acceptText = _defaultButton == MessageBoxDefaultButton.Button2 ? "Retry" :
-                        _defaultButton == MessageBoxDefaultButton.Button3 ? "Ignore" : "Abort";
-                    cancelText = null;
-                    break;
-            }
-
-            foreach (var button in buttons)
-            {
-                if (button.Text == acceptText)
-                    AcceptButton = button;
-                if (button.Text == cancelText)
-                    CancelButton = button;
-            }
-
-            // If there is no explicit cancel button, Esc still closes the dialog as Cancel.
-            if (CancelButton == null)
-                CancelButton = buttons.Length > 0 ? buttons[buttons.Length - 1] : null;
         }
 
         private static Icon GetIcon(MessageBoxIcon icon)

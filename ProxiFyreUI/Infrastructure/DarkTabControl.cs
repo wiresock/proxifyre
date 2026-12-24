@@ -38,7 +38,7 @@ namespace ProxiFyreUI.Infrastructure
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            var theme = UiTheme.Current;
             if (!theme.IsDark)
             {
                 // Stock appearance in light mode. (Normally not reached because UserPaint is

@@ -1,6 +1,5 @@
 using System;
 using System.Drawing;
-using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace ProxiFyreUI.Infrastructure
@@ -19,7 +18,7 @@ namespace ProxiFyreUI.Infrastructure
         {
             base.WndProc(ref m);
 
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            var theme = UiTheme.Current;
             if (!theme.IsDark || m.Msg != WmPaint)
                 return;
 
@@ -61,67 +60,23 @@ namespace ProxiFyreUI.Infrastructure
     }
 
     /// <summary>
-    /// A RichTextBox that replaces the native 3D sunken border (gray top/left, white
-    /// bottom/right) with a themed border in dark mode. The RichEdit control reserves its
-    /// 2px border in the non-client area (via WM_NCCALCSIZE) and keeps it light even when
-    /// BackColor is dark, so a client-area overpaint cannot reach it. Instead, in dark mode
-    /// the non-client border is removed (client == full window) and a 2px themed ring is
-    /// drawn in the client area. In light mode it defers to the stock WinForms appearance.
+    /// A panel that gives its single docked child (the log view's RichTextBox) a themed 1px
+    /// border in dark mode. The native 3D sunken border of a RichTextBox lives in the
+    /// non-client area and stays light whatever BackColor is, so in dark mode the theme
+    /// switches the box to BorderStyle.None and this panel shows through a 1px padding in the
+    /// border color. The box itself is left entirely to the OS, so its client area, scrolling
+    /// and scrollbars work as stock. In light mode the panel has no padding and the child
+    /// keeps its stock border.
     /// </summary>
-    public class DarkRichTextBox : RichTextBox
+    public class DarkBorderPanel : Panel
     {
-        private const int WmPaint = 0x000F;
-        private const int WmNcCalcSize = 0x0083;
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct NcCalcSizeParams
+        public void ApplyTheme(UiTheme theme)
         {
-            public Rect Rgrc0;
-            public Rect Rgrc1;
-            public Rect Rgrc2;
-            public IntPtr Lppos;
-        }
+            if (theme == null)
+                throw new ArgumentNullException(nameof(theme));
 
-        [StructLayout(LayoutKind.Sequential)]
-        private struct Rect
-        {
-            public int Left;
-            public int Top;
-            public int Right;
-            public int Bottom;
-        }
-
-        protected override void WndProc(ref Message m)
-        {
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
-
-            // In dark mode, collapse the non-client area so RichEdit cannot reserve its light
-            // 2px border strip; the client then fills the whole window and we draw our own ring.
-            // Handle all WM_NCCALCSIZE sizing passes (the control sends several during creation).
-            if (theme.IsDark && m.Msg == WmNcCalcSize && m.WParam != new IntPtr(2))
-            {
-                var p = (NcCalcSizeParams)Marshal.PtrToStructure(m.LParam, typeof(NcCalcSizeParams));
-                p.Rgrc0 = p.Rgrc1;
-                Marshal.StructureToPtr(p, m.LParam, false);
-                m.Result = IntPtr.Zero;
-                return;
-            }
-
-            base.WndProc(ref m);
-
-            if (theme.IsDark && m.Msg == WmPaint)
-            {
-                using (var g = Graphics.FromHwnd(Handle))
-                using (var borderBrush = new SolidBrush(theme.BorderColor))
-                {
-                    int w = ClientSize.Width;
-                    int h = ClientSize.Height;
-                    g.FillRectangle(borderBrush, 0, 0, w, 2);            // top
-                    g.FillRectangle(borderBrush, 0, h - 2, w, 2);        // bottom
-                    g.FillRectangle(borderBrush, 0, 0, 2, h);            // left
-                    g.FillRectangle(borderBrush, w - 2, 0, 2, h);        // right
-                }
-            }
+            Padding = theme.IsDark ? new Padding(1) : Padding.Empty;
+            BackColor = theme.IsDark ? theme.BorderColor : Color.Empty;
         }
     }
 
@@ -142,15 +97,14 @@ namespace ProxiFyreUI.Infrastructure
 
             InnerTextBox.BorderStyle = BorderStyle.None;
             InnerTextBox.Dock = DockStyle.Fill;
-            InnerTextBox.TabStop = false;
-            // A single-line (windowed) TextBox throws ArgumentException if BackColor is set
-            // to a custom color. Setting Multiline=true makes it a non-windowed control that
-            // accepts any BackColor; the Panel's fixed height keeps it visually one line.
-            // Note: Color.Transparent is NOT acceptable here - a multiline TextBox does not
-            // support transparent backgrounds on .NET Framework and throws ArgumentException.
-            // The inner box is opaque and RefreshThemeColors keeps its BackColor in sync with
-            // the panel's surface so the two are visually indistinguishable.
-            InnerTextBox.Multiline = true;
+            // The inner box stays a stock single-line TextBox: a multiline edit control
+            // ignores UseSystemPasswordChar/PasswordChar (the password would show in clear
+            // text), accepts line breaks, and wraps long values out of view. It also stays the
+            // tab stop: this Panel is not selectable, so tab navigation, label mnemonics and a
+            // dialog's initial focus reach the text box through the inner control.
+            // A TextBox accepts any opaque BackColor (only Color.Transparent throws), so
+            // RefreshThemeColors keeps its BackColor in sync with the panel's surface and the
+            // two are visually indistinguishable.
 
             FontChanged += (s, e) => { InnerTextBox.Font = Font; };
             EnabledChanged += (s, e) => { InnerTextBox.Enabled = Enabled; RefreshThemeColors(); Invalidate(); };
@@ -211,9 +165,9 @@ namespace ProxiFyreUI.Infrastructure
         }
 
         /// <summary>
-        /// The designer assigns TabIndex to this panel, while the inner text box has
-        /// TabStop=false so it is skipped by tab navigation. When tab order lands here,
-        /// move the actual focus into the inner box so typing works immediately.
+        /// Tab navigation reaches the inner text box directly (it is the tab stop, at the
+        /// position of the TabIndex the designer assigns to this panel). A programmatic
+        /// Focus() on the panel is forwarded so typing works immediately.
         /// </summary>
         protected override void OnGotFocus(EventArgs e)
         {
@@ -228,12 +182,16 @@ namespace ProxiFyreUI.Infrastructure
         /// </summary>
         public void RefreshThemeColors()
         {
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            var theme = UiTheme.Current;
             if (!theme.IsDark)
             {
-                BackColor = SystemColors.Window;
-                InnerTextBox.BackColor = SystemColors.Window;
-                InnerTextBox.ForeColor = SystemColors.WindowText;
+                // Stock colors: with no explicit colors the inner box is window-colored when
+                // editable and control-colored (gray) when read-only or disabled, and the OS
+                // grays disabled text. The panel surface around it follows the same rule so a
+                // field that cannot be edited does not look editable.
+                InnerTextBox.BackColor = Color.Empty;
+                InnerTextBox.ForeColor = Color.Empty;
+                BackColor = Enabled && !ReadOnly ? SystemColors.Window : SystemColors.Control;
                 return;
             }
 
@@ -250,7 +208,7 @@ namespace ProxiFyreUI.Infrastructure
         {
             base.OnPaint(e);
 
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            var theme = UiTheme.Current;
             var rect = new Rectangle(0, 0, Width - 1, Height - 1);
 
             if (theme.IsDark)
@@ -296,7 +254,7 @@ namespace ProxiFyreUI.Infrastructure
         {
             base.WndProc(ref m);
 
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            var theme = UiTheme.Current;
             if (!theme.IsDark || m.Msg != WmPaint)
                 return;
 
@@ -306,7 +264,7 @@ namespace ProxiFyreUI.Infrastructure
 
         private void OnUpDownButtonsPaint(object sender, PaintEventArgs e)
         {
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            var theme = UiTheme.Current;
             if (!theme.IsDark)
                 return;
 
@@ -354,7 +312,7 @@ namespace ProxiFyreUI.Infrastructure
     {
         protected override void OnPaint(PaintEventArgs e)
         {
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            var theme = UiTheme.Current;
             if (theme.IsDark && !Enabled)
             {
                 TextRenderer.DrawText(
@@ -392,7 +350,7 @@ namespace ProxiFyreUI.Infrastructure
             DataGridViewAdvancedBorderStyle advancedBorderStyle,
             DataGridViewPaintParts paintParts)
         {
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            var theme = UiTheme.Current;
             if (!theme.IsDark)
             {
                 base.Paint(
@@ -446,7 +404,7 @@ namespace ProxiFyreUI.Infrastructure
     {
         protected override void OnPaint(PaintEventArgs e)
         {
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            var theme = UiTheme.Current;
             if (!theme.IsDark || Appearance != Appearance.Normal)
             {
                 base.OnPaint(e);
@@ -517,7 +475,7 @@ namespace ProxiFyreUI.Infrastructure
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var theme = UiTheme.Resolve(UiTheme.CurrentMode);
+            var theme = UiTheme.Current;
             if (!theme.IsDark)
             {
                 base.OnPaint(e);
