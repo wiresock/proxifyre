@@ -15,12 +15,25 @@ namespace ProxiFyreUI.Infrastructure
     {
         public DarkTabControl()
         {
+            // UserPaint is toggled by ApplyTheme: it must be OFF in light mode so the OS
+            // draws the stock tab headers (with UserPaint on, base.OnPaint paints nothing and
+            // the tabs vanish). It is ON in dark mode so we own the painting.
             SetStyle(
                 ControlStyles.AllPaintingInWmPaint |
-                ControlStyles.UserPaint |
                 ControlStyles.ResizeRedraw |
                 ControlStyles.OptimizedDoubleBuffer,
                 true);
+        }
+
+        /// <summary>
+        /// Enables or disables owner painting. Called by the theme applier whenever the mode
+        /// changes so the control can fall back to stock WinForms painting in light mode.
+        /// </summary>
+        public void ApplyTheme(bool dark)
+        {
+            SetStyle(ControlStyles.UserPaint, dark);
+            UpdateStyles();
+            Invalidate();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -28,7 +41,8 @@ namespace ProxiFyreUI.Infrastructure
             var theme = UiTheme.Resolve(UiTheme.CurrentMode);
             if (!theme.IsDark)
             {
-                // Stock appearance in light mode.
+                // Stock appearance in light mode. (Normally not reached because UserPaint is
+                // off, but kept as a safety net.)
                 base.OnPaint(e);
                 return;
             }

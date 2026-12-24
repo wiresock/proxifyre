@@ -95,7 +95,7 @@ namespace ProxiFyreUI
             }
             catch
             {
-                MessageBox.Show(
+                DarkMessageBox.Show(
                     "The ProxiFyre UI payload is incomplete or failed its local integrity check. Reinstall it from an official ProxiFyre package.",
                     "ProxiFyre UI integrity check", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
@@ -171,7 +171,7 @@ namespace ProxiFyreUI
             // This global path has no reliable access to the active configuration's secret set.
             // Fail closed instead of surfacing arbitrary exception text that could contain a
             // password copied into a third-party/OS exception message.
-            MessageBox.Show(
+            DarkMessageBox.Show(
                 "An unexpected ProxiFyre UI error occurred. Restart the application and review the redacted diagnostics and service logs.",
                 "ProxiFyre UI", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }

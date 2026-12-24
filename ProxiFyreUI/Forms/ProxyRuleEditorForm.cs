@@ -358,7 +358,7 @@ namespace ProxiFyreUI.Forms
                     var pattern = ApplicationMatchPattern.ToDirectoryPattern(dialog.SelectedPath);
                     if (ApplicationMatchPattern.IsDriveRootDirectoryPattern(pattern))
                     {
-                        var confirm = MessageBox.Show(
+                        var confirm = DarkMessageBox.Show(
                             this,
                             "The selected folder is the root of a drive, so this rule will match every program on that drive (" +
                             pattern + "). Add it anyway?",
@@ -511,7 +511,7 @@ namespace ProxiFyreUI.Forms
                     _confirmedInvalidCertificate))
                 return;
 
-            var result = MessageBox.Show(this,
+            var result = DarkMessageBox.Show(this,
                 "Allowing invalid certificates disables normal certificate chain and hostname validation. " +
                 "Without a SHA-256 certificate pin, the upstream server is not authenticated.\r\n\r\n" +
                 "Enable this unsafe option?",

@@ -71,6 +71,7 @@
     <Compile Include="Infrastructure\UiSettings.cs" />
     <Compile Include="Infrastructure\DarkControls.cs" />
     <Compile Include="Infrastructure\DarkTabControl.cs" />
+    <Compile Include="Infrastructure\DarkMessageBox.cs" />
     <Compile Include="Infrastructure\UiTheme.cs" />
     <Compile Include="Infrastructure\UserVisibleErrorFormatter.cs" />
     <Compile Include="Infrastructure\WinFormsFontBootstrap.cs" />

@@ -350,12 +350,26 @@ namespace ProxiFyreUI.Infrastructure
             if (e.Index < 0 || e.Index >= comboBox.Items.Count)
                 return;
 
-            // In the open list the selected row is highlighted; in the closed display box it is not.
-            var selected = comboBox.DroppedDown && e.Index == comboBox.SelectedIndex;
-            using (var background = new SolidBrush(selected ? Selection : Surface))
-                e.Graphics.FillRectangle(background, e.Bounds);
-            var textColor = selected ? SelectionText : Text;
             var text = comboBox.Items[e.Index]?.ToString() ?? string.Empty;
+
+            if (!comboBox.DroppedDown)
+            {
+                // Closed display box: draw the item on the surface with no highlight.
+                using (var background = new SolidBrush(Surface))
+                    e.Graphics.FillRectangle(background, e.Bounds);
+                TextRenderer.DrawText(e.Graphics, text, comboBox.Font, e.Bounds, Text,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                return;
+            }
+
+            // Open list: drive the highlight from the item's own state so only the selected
+            // row (which follows the pointer in a DropDownList) is lit. Comparing against
+            // SelectedIndex left stale highlights behind as the pointer moved, making several
+            // rows look selected.
+            bool highlighted = (e.State & DrawItemState.Selected) != 0;
+            using (var background = new SolidBrush(highlighted ? Selection : Surface))
+                e.Graphics.FillRectangle(background, e.Bounds);
+            var textColor = highlighted ? SelectionText : Text;
             TextRenderer.DrawText(e.Graphics, text, comboBox.Font, e.Bounds, textColor,
                 TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
@@ -515,6 +529,7 @@ namespace ProxiFyreUI.Infrastructure
                         tabControl.DrawMode = TabDrawMode.OwnerDrawFixed;
                         tabControl.DrawItem -= TabDrawHandler;
                         tabControl.DrawItem += TabDrawHandler;
+                        (tabControl as DarkTabControl)?.ApplyTheme(true);
                         break;
                     case TabPage tabPage:
                         tabPage.UseVisualStyleBackColor = false;
@@ -613,6 +628,7 @@ namespace ProxiFyreUI.Infrastructure
                         tabControl.BackColor = Color.Empty;
                         tabControl.DrawMode = TabDrawMode.Normal;
                         tabControl.DrawItem -= TabDrawHandler;
+                        (tabControl as DarkTabControl)?.ApplyTheme(false);
                         break;
                     case TabPage tabPage:
                         tabPage.UseVisualStyleBackColor = true;

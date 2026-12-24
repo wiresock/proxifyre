@@ -25,8 +25,16 @@ namespace ProxiFyreUI.Infrastructure
 
             using (var g = Graphics.FromHwnd(Handle))
             {
-                // Dark border around the whole control.
-                ControlPaint.DrawBorder(g, ClientRectangle, theme.BorderColor, ButtonBorderStyle.Solid);
+                // Fill the outer ring with the border color. The native (visual-style) border is
+                // drawn light even in dark mode and sits at the control edge, so painting the
+                // ring opaquely fully covers it instead of leaving a bright line.
+                using (var borderBrush = new SolidBrush(theme.BorderColor))
+                {
+                    g.FillRectangle(borderBrush, 0, 0, Width, 1);            // top
+                    g.FillRectangle(borderBrush, 0, Height - 1, Width, 1);   // bottom
+                    g.FillRectangle(borderBrush, 0, 0, 1, Height);           // left
+                    g.FillRectangle(borderBrush, Width - 1, 0, 1, Height);   // right
+                }
 
                 // Cover the white arrow button on the right.
                 int buttonWidth = SystemInformation.VerticalScrollBarWidth;
