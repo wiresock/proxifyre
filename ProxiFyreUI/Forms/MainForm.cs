@@ -73,6 +73,16 @@ namespace ProxiFyreUI.Forms
             _applyCoordinator = new ConfigurationApplyCoordinator(_workspace, _serviceController,
                 IsRegisteredServiceEngine);
             _settings = _settingsStore.Load();
+            // Resolved once per run, before any control exists, so the themed controls are
+            // built for the right palette from the start. A theme choice made later, or
+            // Windows switching between light and dark while the GUI follows System, takes
+            // effect on the next start: re-theming the live control tree can crash, and
+            // swapping the palette without re-theming would leave the window half light, half
+            // dark. The themed controls and the child dialogs created later (rule editor,
+            // process picker, input dialogs, message boxes) use the same palette from
+            // UiTheme.Current without needing the settings object.
+            _theme = UiTheme.Resolve(_settings.ThemeMode);
+            UiTheme.Current = _theme;
 
             InitializeComponent();
             _workspace.DirtyStateChanged += Workspace_DirtyStateChanged;
@@ -2505,12 +2515,20 @@ namespace ProxiFyreUI.Forms
             if (themeComboBox.SelectedIndex < 0)
                 return;
             var mode = (UiThemeMode)themeComboBox.SelectedIndex;
-            if (mode == _settings.ThemeMode)
+            var previous = _settings.ThemeMode;
+            if (mode == previous)
                 return;
             _settings.ThemeMode = mode;
-            // A failed save reports itself in the status strip; do not claim the change then.
+            // A failed save reports itself in the status strip. Do not claim the change then,
+            // and put the previous choice back (the selector included), so that picking the
+            // value again retries the save and a later save of another preference does not
+            // write a theme the user was never told about.
             if (!TrySaveSettings())
+            {
+                _settings.ThemeMode = previous;
+                themeComboBox.SelectedIndex = (int)previous;
                 return;
+            }
             // Re-theming the live control tree (handles already created) can crash, so the
             // choice is persisted and applied on the next start instead of live. The hint is
             // not a modal dialog: this handler runs for every arrow-key or mouse-wheel step
@@ -2522,15 +2540,6 @@ namespace ProxiFyreUI.Forms
 
         private void ApplyTheme()
         {
-            // Resolved once per run. A theme choice made later, or Windows switching between
-            // light and dark while the GUI follows System, takes effect on the next start:
-            // re-theming the live control tree can crash, and swapping the palette without
-            // re-theming would leave the window half light, half dark.
-            _theme = UiTheme.Resolve(_settings.ThemeMode);
-            // The themed controls and the child dialogs created later (rule editor, process
-            // picker, input dialogs, message boxes) use the same palette from this without
-            // needing the settings object.
-            UiTheme.Current = _theme;
             _theme.ApplyTo(this);
             // The tray context menu is a component, not a child of the form's control tree, so
             // ApplyTo never reaches it; theme it explicitly.

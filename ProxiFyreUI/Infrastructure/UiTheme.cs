@@ -137,6 +137,19 @@ namespace ProxiFyreUI.Infrastructure
         /// </summary>
         public static UiTheme Resolve(UiThemeMode mode)
         {
+            return Resolve(mode, SystemInformation.HighContrast, GetSystemUsesDarkTheme);
+        }
+
+        /// <summary>
+        /// The resolution rule behind <see cref="Resolve(UiThemeMode)"/>, with the Windows
+        /// state passed in. When a Windows high-contrast theme is active, System resolves to
+        /// the light palette whatever the apps mode says: the light palette is made of system
+        /// colors and stock controls, so it follows the user's contrast scheme, while the dark
+        /// palette is fixed RGB values that would override it. An explicit Dark choice is
+        /// still honored.
+        /// </summary>
+        internal static UiTheme Resolve(UiThemeMode mode, bool highContrast, Func<bool> systemUsesDarkTheme)
+        {
             switch (mode)
             {
                 case UiThemeMode.Dark:
@@ -144,7 +157,7 @@ namespace ProxiFyreUI.Infrastructure
                 case UiThemeMode.Light:
                     return Light;
                 default:
-                    return GetSystemUsesDarkTheme() ? Dark : Light;
+                    return !highContrast && systemUsesDarkTheme() ? Dark : Light;
             }
         }
 
@@ -204,8 +217,23 @@ namespace ProxiFyreUI.Infrastructure
             if (form == null || !form.IsHandleCreated)
                 return;
 
-            int value = IsDark ? 1 : 0;
-            DwmSetWindowAttribute(form.Handle, DwmUseImmersiveDarkMode, ref value, sizeof(int));
+            SetImmersiveDarkMode(form.Handle, IsDark);
+        }
+
+        /// <summary>
+        /// Sets the DWM immersive dark mode attribute on a window. The documented attribute
+        /// (20) exists from Windows 10 2004; builds 1809 to 1909 use the earlier, undocumented
+        /// attribute 19 for the same thing, so it is tried when the first one is rejected.
+        /// Older builds reject both and keep the light frame.
+        /// </summary>
+        internal static void SetImmersiveDarkMode(IntPtr handle, bool dark)
+        {
+            if (handle == IntPtr.Zero)
+                return;
+
+            int value = dark ? 1 : 0;
+            if (DwmSetWindowAttribute(handle, DwmUseImmersiveDarkMode, ref value, sizeof(int)) != 0)
+                DwmSetWindowAttribute(handle, DwmUseImmersiveDarkModeBefore2004, ref value, sizeof(int));
         }
 
         /// <summary>
@@ -243,8 +271,7 @@ namespace ProxiFyreUI.Infrastructure
             if (handle == IntPtr.Zero)
                 return;
 
-            int value = IsDark ? 1 : 0;
-            DwmSetWindowAttribute(handle, DwmUseImmersiveDarkMode, ref value, sizeof(int));
+            SetImmersiveDarkMode(handle, IsDark);
             if (IsDark)
                 SetWindowTheme(handle, "DarkMode_Explorer", null);
         }
@@ -401,6 +428,7 @@ namespace ProxiFyreUI.Infrastructure
         private static extern int SetWindowTheme(IntPtr hwnd, string subAppName, string subIdList);
 
         private const int DwmUseImmersiveDarkMode = 20;
+        private const int DwmUseImmersiveDarkModeBefore2004 = 19;
 
         private void ApplyToControlRecursive(Control control)
         {
@@ -411,6 +439,17 @@ namespace ProxiFyreUI.Infrastructure
                 return;
             foreach (Control child in control.Controls)
                 ApplyToControlRecursive(child);
+        }
+
+        private DataGridViewCellStyle WithHeaderColors(DataGridViewCellStyle style)
+        {
+            return new DataGridViewCellStyle(style)
+            {
+                BackColor = Background,
+                ForeColor = Text,
+                SelectionBackColor = Selection,
+                SelectionForeColor = SelectionText
+            };
         }
 
         private void ThemeToolStrip(ToolStrip strip)
@@ -483,15 +522,11 @@ namespace ProxiFyreUI.Infrastructure
                         grid.DefaultCellStyle.SelectionForeColor = SelectionText;
                         grid.EnableHeadersVisualStyles = false;
                         grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.Single;
-                        var headerStyle = new DataGridViewCellStyle
-                        {
-                            BackColor = Background,
-                            ForeColor = Text,
-                            SelectionBackColor = Selection,
-                            SelectionForeColor = SelectionText
-                        };
-                        grid.ColumnHeadersDefaultCellStyle = headerStyle;
-                        grid.RowHeadersDefaultCellStyle = headerStyle;
+                        // Recolor copies of the existing header styles rather than replacing
+                        // them: the stock column header style also carries wrapping, alignment
+                        // and the font, and a bare style would stop header text from wrapping.
+                        grid.ColumnHeadersDefaultCellStyle = WithHeaderColors(grid.ColumnHeadersDefaultCellStyle);
+                        grid.RowHeadersDefaultCellStyle = WithHeaderColors(grid.RowHeadersDefaultCellStyle);
                         // Force dark scrollbars on the grid's native handle (Windows 10 1903+).
                         ApplyDarkScrollbars(grid);
                         break;
@@ -522,8 +557,11 @@ namespace ProxiFyreUI.Infrastructure
                     case ListBox listBox:
                         listBox.BackColor = Surface;
                         listBox.ForeColor = Text;
-                        // Remove the light etched frame the OS draws around the list.
-                        listBox.BorderStyle = BorderStyle.None;
+                        // Remove the light etched frame the OS draws around the list. A
+                        // DarkListBox keeps a 1px frame, which it repaints in the border
+                        // color; without any frame the list is invisible on its page, which
+                        // has the same surface color.
+                        listBox.BorderStyle = listBox is DarkListBox ? BorderStyle.FixedSingle : BorderStyle.None;
                         break;
                     case GroupBox groupBox:
                         // DarkGroupBox (a GroupBox subclass) owner-draws its own border and
@@ -544,11 +582,16 @@ namespace ProxiFyreUI.Infrastructure
                         button.Paint += ButtonPaintHandler;
                         break;
                     case Label label:
+                        // No explicit BackColor: the label takes its container's color, which
+                        // is the window background on the form but the lighter surface on tab
+                        // pages and group boxes. A fixed color shows as a darker box there.
+                        label.BackColor = Color.Empty;
                         label.ForeColor = Text;
                         break;
                     case CheckBox checkBox:
                         checkBox.UseVisualStyleBackColor = false;
-                        checkBox.BackColor = Background;
+                        // As for labels: follow the container's color.
+                        checkBox.BackColor = Color.Empty;
                         checkBox.ForeColor = Text;
                         checkBox.Paint -= CheckBoxPaintHandler;
                         checkBox.Paint += CheckBoxPaintHandler;
@@ -575,7 +618,9 @@ namespace ProxiFyreUI.Infrastructure
                         borderPanel.ApplyTheme(this);
                         break;
                     case Panel panel:
-                        panel.BackColor = Background;
+                        // Layout panels (toolbars, button rows) follow their container's color
+                        // like labels do.
+                        panel.BackColor = Color.Empty;
                         break;
                     case ProgressBar progressBar:
                         progressBar.BackColor = Surface;
@@ -604,11 +649,11 @@ namespace ProxiFyreUI.Infrastructure
                     case DataGridView grid:
                         // DataGridView rejects Color.Empty for these, so restore the stock
                         // defaults rather than an empty value.
+                        // The cell and header styles are left as they are: they hold the stock
+                        // defaults (header wrapping, alignment, font), not just colors, and a
+                        // bare replacement style would drop those.
                         grid.BackgroundColor = SystemColors.Window;
                         grid.GridColor = SystemColors.ControlDark;
-                        grid.DefaultCellStyle = new DataGridViewCellStyle();
-                        grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle();
-                        grid.RowHeadersDefaultCellStyle = new DataGridViewCellStyle();
                         grid.EnableHeadersVisualStyles = true;
                         grid.BorderStyle = BorderStyle.FixedSingle;
                         break;

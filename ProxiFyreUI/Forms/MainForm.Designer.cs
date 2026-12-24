@@ -43,7 +43,7 @@ namespace ProxiFyreUI.Forms
         private System.Windows.Forms.Button addPathExclusionButton;
         private System.Windows.Forms.Button addManualExclusionButton;
         private System.Windows.Forms.Button removeExclusionButton;
-        private System.Windows.Forms.ListBox exclusionsListBox;
+        private global::ProxiFyreUI.Infrastructure.DarkListBox exclusionsListBox;
         private System.Windows.Forms.TabPage logsTabPage;
         private System.Windows.Forms.FlowLayoutPanel logsToolbarPanel;
         private ProxiFyreUI.Infrastructure.DarkCheckBox followLogsCheckBox;
@@ -171,7 +171,7 @@ namespace ProxiFyreUI.Forms
             this.editRuleButton = new System.Windows.Forms.Button();
             this.addRuleButton = new System.Windows.Forms.Button();
             this.exclusionsTabPage = new System.Windows.Forms.TabPage();
-            this.exclusionsListBox = new System.Windows.Forms.ListBox();
+            this.exclusionsListBox = new global::ProxiFyreUI.Infrastructure.DarkListBox();
             this.exclusionsButtonsPanel = new System.Windows.Forms.FlowLayoutPanel();
             this.addRunningExclusionButton = new System.Windows.Forms.Button();
             this.addExecutableExclusionButton = new System.Windows.Forms.Button();

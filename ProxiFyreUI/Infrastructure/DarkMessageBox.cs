@@ -44,7 +44,7 @@ namespace ProxiFyreUI.Infrastructure
 
         public static DialogResult Show(IWin32Window owner, string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton, MessageBoxOptions options)
         {
-            using (var form = new DarkMessageBoxForm(text, caption, buttons, icon, defaultButton))
+            using (var form = new DarkMessageBoxForm(text, caption, buttons, icon, defaultButton, owner))
             {
                 return owner != null ? form.ShowDialog(owner) : form.ShowDialog();
             }
@@ -58,12 +58,11 @@ namespace ProxiFyreUI.Infrastructure
     /// requested default button has the initial focus (so Enter and Space choose it), Esc
     /// only ever chooses Cancel (or OK when OK is the only button), the Yes/No/Retry/Abort/
     /// Ignore buttons answer to their initial letter, Ctrl+C copies the message, and the
-    /// sound of the icon is played.
+    /// sound of the icon is played. The dialog never grows past the screen: a long message is
+    /// first given more width and then scrolls, so the buttons always stay reachable.
     /// </summary>
     internal sealed class DarkMessageBoxForm : Form
     {
-        private const int DwmUseImmersiveDarkMode = 20;
-
         // Layout metrics at 96 DPI. The form auto-scales them (AutoScaleMode.Dpi), exactly like
         // the designer-built dialogs, so they follow the monitor's scaling.
         private const int LayoutPadding = 12;
@@ -71,6 +70,10 @@ namespace ProxiFyreUI.Infrastructure
         private const int IconGap = 12;
         private const int TextButtonGap = 12;
         private const int MaxTextWidth = 420;
+        // The wrap width a message is given when it would not fit the screen at MaxTextWidth.
+        private const int WideTextWidth = 720;
+        // The share of the monitor's working area the dialog may cover.
+        private const float MaxScreenShare = 0.8f;
         private const int MinClientWidth = 280;
         private const int ButtonWidth = 75;
         private const int ButtonHeight = 23;
@@ -82,15 +85,15 @@ namespace ProxiFyreUI.Infrastructure
             TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl |
             TextFormatFlags.Left | TextFormatFlags.NoPrefix;
 
-        [DllImport("dwmapi.dll", PreserveSig = true)]
-        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int attributeValue, int attributeSize);
-
         private readonly bool _isDark;
+        private readonly Font _font;
+        private Bitmap _iconBitmap;
+        private Panel _scrollPanel;
         private readonly string _messageText;
         private readonly MessageBoxButtons _buttons;
         private readonly MessageBoxIcon _icon;
 
-        public DarkMessageBoxForm(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton)
+        public DarkMessageBoxForm(string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton, IWin32Window owner = null)
         {
             var theme = UiTheme.Current;
             _isDark = theme.IsDark;
@@ -101,7 +104,9 @@ namespace ProxiFyreUI.Infrastructure
             SuspendLayout();
 
             Text = caption ?? string.Empty;
-            Font = SystemFonts.MessageBoxFont;
+            // SystemFonts returns a new font on every call; it is disposed with the form.
+            _font = SystemFonts.MessageBoxFont;
+            Font = _font;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -115,7 +120,7 @@ namespace ProxiFyreUI.Infrastructure
             BackColor = _isDark ? theme.Background : SystemColors.Control;
             ForeColor = _isDark ? theme.Text : SystemColors.ControlText;
 
-            BuildLayout(theme, _messageText, buttons, icon, defaultButton);
+            BuildLayout(theme, _messageText, buttons, icon, defaultButton, owner);
 
             ResumeLayout(false);
             PerformLayout();
@@ -125,9 +130,19 @@ namespace ProxiFyreUI.Infrastructure
         {
             base.OnHandleCreated(e);
             if (_isDark)
+                UiTheme.SetImmersiveDarkMode(Handle, true);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (disposing)
             {
-                int value = 1;
-                DwmSetWindowAttribute(Handle, DwmUseImmersiveDarkMode, ref value, sizeof(int));
+                // Neither is owned by a control: a PictureBox does not dispose its image, and
+                // a form does not dispose the font assigned to it.
+                _iconBitmap?.Dispose();
+                _iconBitmap = null;
+                _font?.Dispose();
             }
         }
 
@@ -162,7 +177,40 @@ namespace ProxiFyreUI.Infrastructure
                 return true;
             }
 
+            // A message too long for the screen scrolls; the focus stays on the buttons, so
+            // the paging keys scroll the text.
+            if (_scrollPanel != null && ScrollText(keyData))
+                return true;
+
             return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private bool ScrollText(Keys keyData)
+        {
+            var page = Math.Max(1, _scrollPanel.ClientSize.Height - Font.Height);
+            // AutoScrollPosition reads back negated and is assigned as a positive offset.
+            var current = -_scrollPanel.AutoScrollPosition.Y;
+            int target;
+            switch (keyData)
+            {
+                case Keys.PageDown:
+                    target = current + page;
+                    break;
+                case Keys.PageUp:
+                    target = current - page;
+                    break;
+                case Keys.Control | Keys.Home:
+                    target = 0;
+                    break;
+                case Keys.Control | Keys.End:
+                    target = int.MaxValue / 2;
+                    break;
+                default:
+                    return false;
+            }
+
+            _scrollPanel.AutoScrollPosition = new Point(0, Math.Max(0, target));
+            return true;
         }
 
         private void CopyToClipboard()
@@ -251,7 +299,7 @@ namespace ProxiFyreUI.Infrastructure
             return results.Length == 1 ? results[0] : DialogResult.None;
         }
 
-        private void BuildLayout(UiTheme theme, string text, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton)
+        private void BuildLayout(UiTheme theme, string text, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton, IWin32Window owner)
         {
             var hasIcon = icon != MessageBoxIcon.None;
             var textLeft = LayoutPadding + (hasIcon ? IconSize + IconGap : 0);
@@ -263,31 +311,51 @@ namespace ProxiFyreUI.Infrastructure
 
             // The font is sized in points, so the text is measured in device pixels and
             // converted back to the 96 DPI units the rest of the layout is expressed in, using
-            // the very factor the form is about to scale the layout by. Measuring with a
-            // preferred width wraps long messages instead of producing an absurdly wide
-            // dialog. The extra unit absorbs the rounding of the scaled label bounds: a label
-            // even 1px narrower than measured would re-wrap and clip its last line.
+            // the very factor the form is about to scale the layout by.
             var scale = CurrentAutoScaleDimensions.Width / AutoScaleDimensions.Width;
-            var measured = TextRenderer.MeasureText(text, Font,
-                new Size((int)Math.Round(MaxTextWidth * scale), int.MaxValue), TextMeasureFlags);
-            var textWidth = (int)Math.Ceiling(measured.Width / scale) + 1;
-            var textHeight = (int)Math.Ceiling(measured.Height / scale) + 1;
 
             var results = GetButtonResults(buttons);
             var buttonsWidth = results.Length * ButtonWidth + (results.Length - 1) * ButtonGap;
 
+            // The room the monitor leaves for the text, in the same units. The dialog must
+            // never grow past the screen: the buttons sit at its bottom edge and would become
+            // unreachable.
+            var available = GetAvailableClientSize(owner, scale);
+            var maxTextWidth = Math.Max(1, available.Width - textLeft - LayoutPadding);
+            var maxTextHeight = Math.Max(1,
+                available.Height - LayoutPadding * 2 - TextButtonGap - ButtonHeight);
+
+            // Measuring with a preferred width wraps long messages instead of producing an
+            // absurdly wide dialog. A message too tall for the screen at that width is given
+            // more width, and if that is still not enough it scrolls.
+            var textSize = MeasureText(text, Math.Min(MaxTextWidth, maxTextWidth), scale);
+            if (textSize.Height > maxTextHeight)
+                textSize = MeasureText(text, Math.Min(WideTextWidth, maxTextWidth), scale);
+            var scrolls = textSize.Height > maxTextHeight;
+            var scrollBarWidth = 0;
+            if (scrolls)
+            {
+                scrollBarWidth = (int)Math.Ceiling(SystemInformation.VerticalScrollBarWidth / scale) + 1;
+                textSize = MeasureText(text,
+                    Math.Max(1, Math.Min(WideTextWidth, maxTextWidth) - scrollBarWidth), scale);
+            }
+
+            var viewWidth = textSize.Width + scrollBarWidth;
+            var viewHeight = Math.Min(textSize.Height, maxTextHeight);
+
             // The dialog must be wide enough for the text block (icon column, text, and the
             // padding on both sides) or the button row, whichever is larger.
             var clientWidth = Math.Max(MinClientWidth,
-                Math.Max(textLeft + textWidth + LayoutPadding, buttonsWidth + LayoutPadding * 2));
-            var contentHeight = Math.Max(textHeight, hasIcon ? IconSize : 0);
+                Math.Max(textLeft + viewWidth + LayoutPadding, buttonsWidth + LayoutPadding * 2));
+            var contentHeight = Math.Max(viewHeight, hasIcon ? IconSize : 0);
             var clientHeight = LayoutPadding + contentHeight + TextButtonGap + ButtonHeight + LayoutPadding;
 
             if (hasIcon)
             {
+                _iconBitmap = GetIcon(icon).ToBitmap();
                 Controls.Add(new PictureBox
                 {
-                    Image = GetIcon(icon).ToBitmap(),
+                    Image = _iconBitmap,
                     SizeMode = PictureBoxSizeMode.Zoom,
                     Location = new Point(LayoutPadding, LayoutPadding),
                     Size = new Size(IconSize, IconSize),
@@ -296,20 +364,41 @@ namespace ProxiFyreUI.Infrastructure
                 });
             }
 
-            // The label spans everything right of the icon column, which is never narrower
+            // The text area spans everything right of the icon column, which is never narrower
             // than the measured text, so the text wraps exactly as it was measured.
-            Controls.Add(new Label
+            var textArea = new Rectangle(textLeft, LayoutPadding, clientWidth - textLeft - LayoutPadding, contentHeight);
+            var label = new Label
             {
                 Text = text,
                 AutoSize = false,
-                Location = new Point(textLeft, LayoutPadding),
-                Size = new Size(clientWidth - textLeft - LayoutPadding, contentHeight),
                 ForeColor = ForeColor,
                 BackColor = BackColor,
                 UseMnemonic = false,
                 // Draw with the renderer the text was measured with.
                 UseCompatibleTextRendering = false
-            });
+            };
+            if (scrolls)
+            {
+                label.Location = Point.Empty;
+                label.Size = new Size(textArea.Width - scrollBarWidth, textSize.Height);
+                _scrollPanel = new Panel
+                {
+                    AutoScroll = true,
+                    Bounds = textArea,
+                    BackColor = BackColor,
+                    TabStop = false
+                };
+                _scrollPanel.Controls.Add(label);
+                // Gives the panel's native scrollbar the dark theme.
+                if (_isDark)
+                    theme.ApplyTo(_scrollPanel);
+                Controls.Add(_scrollPanel);
+            }
+            else
+            {
+                label.Bounds = textArea;
+                Controls.Add(label);
+            }
 
             var defaultResult = GetDefaultResult(buttons, defaultButton);
             var cancelResult = GetCancelResult(buttons);
@@ -335,6 +424,44 @@ namespace ProxiFyreUI.Infrastructure
             }
 
             ClientSize = new Size(clientWidth, clientHeight);
+        }
+
+        /// <summary>
+        /// Measures wrapped text and returns its size in 96 DPI units. The extra unit absorbs
+        /// the rounding of the scaled label bounds: a label even 1px narrower than measured
+        /// would re-wrap and clip its last line.
+        /// </summary>
+        private Size MeasureText(string text, int wrapWidth, float scale)
+        {
+            var measured = TextRenderer.MeasureText(text, Font,
+                new Size((int)Math.Round(wrapWidth * scale), int.MaxValue), TextMeasureFlags);
+            return new Size(
+                (int)Math.Ceiling(measured.Width / scale) + 1,
+                (int)Math.Ceiling(measured.Height / scale) + 1);
+        }
+
+        /// <summary>
+        /// The client size, in 96 DPI units, the dialog may take on the monitor it will open
+        /// on (the owner's, else the primary one): a share of the working area, which leaves
+        /// room for the title bar and window frame.
+        /// </summary>
+        private static Size GetAvailableClientSize(IWin32Window owner, float scale)
+        {
+            var screen = Screen.PrimaryScreen;
+            var screenScale = scale;
+            var ownerControl = owner as Control;
+            if (ownerControl != null && ownerControl.IsHandleCreated && !ownerControl.InvokeRequired)
+            {
+                screen = Screen.FromControl(ownerControl);
+                // With per-monitor DPI the dialog is rescaled for the owner's monitor when it
+                // opens there, so that monitor's scale decides what fits.
+                screenScale = ownerControl.DeviceDpi / 96f;
+            }
+
+            var area = screen.WorkingArea;
+            return new Size(
+                Math.Max(MinClientWidth, (int)(area.Width * MaxScreenShare / screenScale)),
+                Math.Max(ButtonHeight * 4, (int)(area.Height * MaxScreenShare / screenScale)));
         }
 
         private Button CreateButton(UiTheme theme, DialogResult result)
