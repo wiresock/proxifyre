@@ -105,8 +105,15 @@ namespace ProxiFyreUI.Infrastructure
 
             Text = caption ?? string.Empty;
             // SystemFonts returns a new font on every call; it is disposed with the form.
-            _font = SystemFonts.MessageBoxFont;
-            Font = _font;
+            // Without one the form keeps the process default font.
+            _font = CreateMessageFont();
+            if (_font != null)
+                Font = _font;
+            // A plain form is not announced like the system message box: mark it as a dialog
+            // and give assistive technology the message itself, not only the title and the
+            // focused button.
+            AccessibleRole = AccessibleRole.Dialog;
+            AccessibleDescription = _messageText;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -158,13 +165,40 @@ namespace ProxiFyreUI.Infrastructure
             // modal form as DialogResult.Cancel. A prompt with no Cancel choice must not be
             // dismissed that way: it would return a result its callers never offered.
             if (DialogResult == DialogResult.Cancel &&
-                GetCancelResult(_buttons) == DialogResult.None &&
                 (e.CloseReason == CloseReason.UserClosing || e.CloseReason == CloseReason.None))
             {
-                e.Cancel = true;
+                var cancelResult = GetCancelResult(_buttons);
+                if (cancelResult == DialogResult.None)
+                    e.Cancel = true;
+                else
+                    // The close box of an OK-only box answers OK, as in the native box, not a
+                    // Cancel the button set never offered.
+                    DialogResult = cancelResult;
             }
 
             base.OnFormClosing(e);
+        }
+
+        /// <summary>
+        /// The system message box font, or null when it cannot be created. On the legacy font
+        /// configurations WinFormsFontBootstrap guards against, the SystemFonts fallback chain
+        /// can end in GDI+'s generic sans-serif family and throw; the caller then keeps the
+        /// bootstrapped process default font.
+        /// </summary>
+        private static Font CreateMessageFont()
+        {
+            try
+            {
+                return SystemFonts.MessageBoxFont;
+            }
+            catch (ArgumentException)
+            {
+                return null;
+            }
+            catch (ExternalException)
+            {
+                return null;
+            }
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
