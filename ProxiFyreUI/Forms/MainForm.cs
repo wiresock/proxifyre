@@ -1006,6 +1006,52 @@ namespace ProxiFyreUI.Forms
             RefreshExclusionsList(Math.Min(index, configuration.Excludes.Count - 1));
         }
 
+        private void ExclusionsListBox_DoubleClick(object sender, EventArgs e)
+        {
+            if (ConfigurationMutationBlocked || _workspace.Configuration?.Excludes == null)
+                return;
+
+            var index = exclusionsListBox.SelectedIndex;
+            if (index < 0 || index >= _workspace.Configuration.Excludes.Count)
+                return;
+
+            var itemRect = exclusionsListBox.GetItemRectangle(index);
+            if (!itemRect.Contains(exclusionsListBox.PointToClient(MousePosition)))
+                return;
+
+            var configuration = _workspace.Configuration;
+            var currentValue = configuration.Excludes[index] ?? string.Empty;
+            using (var dialog = new InputDialog("Edit exclusion",
+                "Edit the name, path substring, or pattern (C:\\Games\\**):", currentValue))
+            {
+                if (ShowConfigurationDialog(dialog) != DialogResult.OK || !CanCommitDialogMutation(configuration))
+                    return;
+
+                var updated = dialog.Value;
+                if (string.IsNullOrWhiteSpace(updated))
+                    return;
+
+                var canonical = ApplicationMatchPattern.CanonicalizePattern(updated);
+                var isDuplicate = configuration.Excludes
+                    .Where((existing, position) => position != index)
+                    .Any(existing => string.Equals(
+                        ApplicationMatchPattern.CanonicalizePattern(existing), canonical, StringComparison.OrdinalIgnoreCase));
+                if (isDuplicate)
+                {
+                    DarkMessageBox.Show(this, "An equivalent exclusion already exists.",
+                        "Duplicate exclusion", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                if (string.Equals(currentValue, updated, StringComparison.Ordinal))
+                    return;
+
+                configuration.Excludes[index] = updated;
+                MarkConfigurationChanged();
+                RefreshExclusionsList(index);
+            }
+        }
+
         private void ExclusionsListBox_KeyDown(object sender, KeyEventArgs e)
         {
             if (ConfigurationMutationBlocked)

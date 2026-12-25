@@ -498,6 +498,7 @@ namespace ProxiFyreUI.Forms
             this.exclusionsListBox.Size = new System.Drawing.Size(1086, 362);
             this.exclusionsListBox.TabIndex = 2;
             this.exclusionsListBox.SelectedIndexChanged += new System.EventHandler(this.ExclusionsListBox_SelectedIndexChanged);
+            this.exclusionsListBox.DoubleClick += new System.EventHandler(this.ExclusionsListBox_DoubleClick);
             this.exclusionsListBox.KeyDown += new System.Windows.Forms.KeyEventHandler(this.ExclusionsListBox_KeyDown);
             // logs tab
             this.logsTabPage.Controls.Add(this.logViewBorderPanel);

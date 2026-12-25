@@ -1,4 +1,4 @@
-using Microsoft.Win32;
+﻿using Microsoft.Win32;
 using NUnit.Framework;
 using ProxiFyreUI.Infrastructure;
 using System;
@@ -153,5 +153,22 @@ namespace ProxiFyre.Tests
             // ITU-R BT.709 relative luminance, 0..1.
             return (0.2126 * color.R + 0.7152 * color.G + 0.0722 * color.B) / 255.0;
         }
-    }
+    
+        [Test]
+        public void ApplyTo_EnablesDoubleBufferingForLists()
+        {
+            using (var grid = new System.Windows.Forms.DataGridView())
+            using (var list = new DarkListBox())
+            {
+                UiTheme.Dark.ApplyTo(grid);
+                UiTheme.Light.ApplyTo(list);
+
+                var prop = typeof(System.Windows.Forms.Control).GetProperty(
+                    "DoubleBuffered",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                Assert.True((bool)prop.GetValue(grid));
+                Assert.True((bool)prop.GetValue(list));
+            }
+        }
+}
 }

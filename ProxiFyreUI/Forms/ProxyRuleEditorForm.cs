@@ -567,6 +567,44 @@ namespace ProxiFyreUI.Forms
             ValidateInput();
         }
 
+        private void ApplicationsListBox_DoubleClick(object sender, EventArgs e)
+        {
+            var index = applicationsListBox.SelectedIndex;
+            if (index < 0 || index >= applicationsListBox.Items.Count)
+                return;
+
+            var itemRect = applicationsListBox.GetItemRectangle(index);
+            if (!itemRect.Contains(applicationsListBox.PointToClient(MousePosition)))
+                return;
+
+            var currentValue = applicationsListBox.Items[index]?.ToString() ?? string.Empty;
+            using (var dialog = new InputDialog("Edit application match",
+                "Edit the executable name, path substring, or pattern (C:\\Games\\**). Kept as typed:", currentValue))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                    return;
+
+                var updated = dialog.Value;
+                if (string.IsNullOrWhiteSpace(updated))
+                    return;
+
+                var normalized = ApplicationMatchPattern.CanonicalizePattern(updated);
+                var isDuplicate = applicationsListBox.Items.Cast<object>()
+                    .Where((item, position) => position != index)
+                    .Any(item => string.Equals(
+                        ApplicationMatchPattern.CanonicalizePattern(item?.ToString()), normalized, StringComparison.OrdinalIgnoreCase));
+                if (isDuplicate)
+                {
+                    DarkMessageBox.Show(this, "An equivalent application match already exists in this rule.",
+                        "Duplicate entry", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    return;
+                }
+
+                applicationsListBox.Items[index] = updated;
+                ValidateInput();
+            }
+        }
+
         private void ApplicationsListBox_SelectedIndexChanged(object sender, EventArgs e)
         {
             removeApplicationButton.Enabled = applicationsListBox.SelectedIndices.Count > 0;
