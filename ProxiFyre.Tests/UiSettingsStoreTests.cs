@@ -97,6 +97,53 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void UpdateCheckIsOnByDefaultAndItsStateRoundTrips()
+        {
+            var store = new UiSettingsStore(_path);
+
+            // Also what an existing settings file without these keys yields after an upgrade.
+            Directory.CreateDirectory(_directory);
+            File.WriteAllText(_path, "{\"theme\": \"dark\"}");
+            var upgraded = store.Load();
+            Assert.That(upgraded.CheckForUpdates, Is.True);
+            Assert.That(upgraded.LastUpdateCheckUtc, Is.Null);
+            Assert.That(upgraded.LatestReleaseVersion, Is.Null);
+
+            var checkedAt = new DateTime(2026, 12, 25, 12, 30, 15, 123, DateTimeKind.Utc);
+            store.Save(new UiSettings
+            {
+                CheckForUpdates = false,
+                LastUpdateCheckUtc = checkedAt,
+                LatestReleaseVersion = "2.14.0",
+                NotifiedReleaseVersion = "2.13.0",
+                SkippedReleaseVersion = "2.12.1"
+            });
+            var loaded = store.Load();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(loaded.CheckForUpdates, Is.False);
+                Assert.That(loaded.LastUpdateCheckUtc, Is.EqualTo(checkedAt));
+                Assert.That(loaded.LastUpdateCheckUtc.Value.Kind, Is.EqualTo(DateTimeKind.Utc));
+                Assert.That(loaded.LatestReleaseVersion, Is.EqualTo("2.14.0"));
+                Assert.That(loaded.NotifiedReleaseVersion, Is.EqualTo("2.13.0"));
+                Assert.That(loaded.SkippedReleaseVersion, Is.EqualTo("2.12.1"));
+            });
+        }
+
+        [TestCase("\"yesterday\"")]
+        [TestCase("\"2026-12-25T12:30:15.0000000\"")]
+        [TestCase("5")]
+        [TestCase("null")]
+        public void UnusableUpdateCheckTimeCountsAsNeverChecked(string stored)
+        {
+            Directory.CreateDirectory(_directory);
+            File.WriteAllText(_path, "{\"lastUpdateCheckUtc\": " + stored + "}");
+
+            Assert.That(new UiSettingsStore(_path).Load().LastUpdateCheckUtc, Is.Null);
+        }
+
+        [Test]
         public void MalformedSettingsFailClosedToDefaults()
         {
             Directory.CreateDirectory(_directory);

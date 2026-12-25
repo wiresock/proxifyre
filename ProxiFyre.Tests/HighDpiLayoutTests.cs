@@ -112,6 +112,44 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void UpdateControlsDoNotOverlapAtTwoHundredPercentAndMinimumWidth()
+        {
+            using (var form = new MainForm())
+            using (ScaleToTwoHundredPercent(form))
+            {
+                var checkBox = FindControl<CheckBox>(form, "checkForUpdatesCheckBox");
+                var buttons = new[]
+                {
+                    FindControl<Button>(form, "checkForUpdatesButton"),
+                    FindControl<Button>(form, "openReleasePageButton"),
+                    FindControl<Button>(form, "skipUpdateButton")
+                };
+                var status = FindControl<Label>(form, "updateStatusLabel");
+                var note = FindControl<Label>(form, "updateNoteLabel");
+                // The buttons are anchored to the right edge, so at the minimum window width they
+                // move left by the difference between the designed and minimum widths (plus margin
+                // for the window frame).
+                var shrink = 2 * (form.ClientSize.Width - form.MinimumSize.Width + 40);
+
+                AssertControlsAreContained(buttons.Concat(new Control[] { checkBox, status, note }));
+                Assert.Multiple(() =>
+                {
+                    Assert.That(checkBox.Right, Is.LessThan(buttons[0].Left - shrink));
+                    Assert.That(buttons[0].Right, Is.LessThan(buttons[1].Left));
+                    Assert.That(buttons[1].Right, Is.LessThan(buttons[2].Left));
+                    Assert.That(buttons.Max(button => button.Bottom),
+                        Is.LessThanOrEqualTo(status.Top));
+                    Assert.That(status.Bottom, Is.LessThanOrEqualTo(note.Top));
+                    Assert.That(status.Height,
+                        Is.GreaterThanOrEqualTo(TextRenderer.MeasureText("Ag", status.Font).Height));
+                    foreach (var button in buttons)
+                        Assert.That(TextRenderer.MeasureText(button.Text, button.Font).Width,
+                            Is.LessThan(button.Width), button.Text);
+                });
+            }
+        }
+
+        [Test]
         public void DialogActionsRemainInsideTheirWindowsAtTwoHundredPercent()
         {
             var forms = new Form[]
