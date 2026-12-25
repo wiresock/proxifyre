@@ -49,6 +49,7 @@
     <Reference Include="System.Configuration" />
     <Reference Include="System.Core" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.Net.Http" />
     <Reference Include="System.ServiceProcess" />
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Windows.Forms" />
@@ -59,8 +60,10 @@
     <Compile Include="Infrastructure\ApplicationConstants.cs" />
     <Compile Include="Infrastructure\ConfigurationApplyCoordinator.cs" />
     <Compile Include="Infrastructure\ConfigurationWorkspace.cs" />
+    <Compile Include="Infrastructure\DesktopShellLauncher.cs" />
     <Compile Include="Infrastructure\DiagnosticsBuilder.cs" />
     <Compile Include="Infrastructure\EngineLocator.cs" />
+    <Compile Include="Infrastructure\GitHubReleaseSource.cs" />
     <Compile Include="Infrastructure\InvalidCertificateConfirmationPolicy.cs" />
     <Compile Include="Infrastructure\LogTailer.cs" />
     <Compile Include="Infrastructure\LogLevelMatcher.cs" />
@@ -73,6 +76,7 @@
     <Compile Include="Infrastructure\DarkTabControl.cs" />
     <Compile Include="Infrastructure\DarkMessageBox.cs" />
     <Compile Include="Infrastructure\UiTheme.cs" />
+    <Compile Include="Infrastructure\UpdateCheck.cs" />
     <Compile Include="Infrastructure\UserVisibleErrorFormatter.cs" />
     <Compile Include="Infrastructure\WinFormsFontBootstrap.cs" />
     <Compile Include="Infrastructure\WindowsPacketFilterProbe.cs" />

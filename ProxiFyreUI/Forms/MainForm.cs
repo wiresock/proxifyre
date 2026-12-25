@@ -23,10 +23,13 @@ namespace ProxiFyreUI.Forms
         private readonly DiagnosticsBuilder _diagnosticsBuilder;
         private readonly UserVisibleErrorFormatter _errorFormatter;
         private readonly ConfigurationApplyCoordinator _applyCoordinator;
+        private readonly IReleaseSource _releaseSource;
+        private readonly UpdateCheckPolicy _updatePolicy;
         private readonly CancellationTokenSource _lifetimeCancellation = new CancellationTokenSource();
         private readonly Queue<string> _logLines = new Queue<string>();
         private readonly Icon _applicationIcon;
         private readonly string _baseWindowTitle;
+        private readonly string _guiVersion;
         private UiSettings _settings;
         private EngineLocation _engineLocation;
         private ServiceStatusInfo _serviceStatus = new ServiceStatusInfo(ProxiFyreServiceState.Unknown);
@@ -51,6 +54,11 @@ namespace ProxiFyreUI.Forms
         private ServiceStartTypeOption _shownServiceStartType;
         private bool _updatingServiceStartTypeControls;
         private int _logViewGeneration;
+        private bool _updateCheckInProgress;
+        // Why the check started with "Check now" failed. Cleared when another check starts.
+        private string _updateCheckError;
+        // Whether the last finished check was an automatic one that failed.
+        private bool _automaticUpdateCheckFailed;
         private UiTheme _theme = UiTheme.Light;
 
         public MainForm()
@@ -61,7 +69,8 @@ namespace ProxiFyreUI.Forms
 
         internal MainForm(UiSettingsStore settingsStore, IEngineLocator engineLocator,
             IProxiFyreServiceController serviceController, ConfigurationWorkspace workspace,
-            ILogTailer logTailer, DiagnosticsBuilder diagnosticsBuilder)
+            ILogTailer logTailer, DiagnosticsBuilder diagnosticsBuilder,
+            IReleaseSource releaseSource = null)
         {
             _settingsStore = settingsStore;
             _engineLocator = engineLocator;
@@ -70,6 +79,8 @@ namespace ProxiFyreUI.Forms
             _logTailer = logTailer;
             _diagnosticsBuilder = diagnosticsBuilder;
             _errorFormatter = new UserVisibleErrorFormatter(_diagnosticsBuilder);
+            _releaseSource = releaseSource ?? new GitHubReleaseSource();
+            _updatePolicy = new UpdateCheckPolicy(Assembly.GetExecutingAssembly().GetName().Version);
             _applyCoordinator = new ConfigurationApplyCoordinator(_workspace, _serviceController,
                 IsRegisteredServiceEngine);
             _settings = _settingsStore.Load();
@@ -90,12 +101,13 @@ namespace ProxiFyreUI.Forms
             _logTailer.StatusChanged += LogTailer_StatusChanged;
             followLogsCheckBox.Checked = _settings.FollowLogs;
             minimizeToTrayCheckBox.Checked = _settings.MinimizeToTray;
+            checkForUpdatesCheckBox.Checked = _settings.CheckForUpdates;
             var guiVersion = GetFileVersion(Assembly.GetExecutingAssembly().Location);
-            guiVersionValueLabel.Text = guiVersion;
             _baseWindowTitle = string.Equals(guiVersion, "Not available", StringComparison.Ordinal)
                 ? "ProxiFyre"
                 : "ProxiFyre v" + guiVersion;
             Text = _baseWindowTitle;
+            _guiVersion = guiVersion;
             themeComboBox.SelectedIndex = (int)_settings.ThemeMode;
             ApplyTheme();
             architectureValueLabel.Text = GetArchitectureDescription();
@@ -142,6 +154,11 @@ namespace ProxiFyreUI.Forms
 
             await RefreshServiceStatusAsync();
             UpdateAllStates();
+
+            if (_cleanedUp)
+                return;
+            updateCheckTimer.Start();
+            await CheckForUpdatesIfDueAsync();
         }
 
         private void LoadWorkspace()
@@ -2553,9 +2570,11 @@ namespace ProxiFyreUI.Forms
             dnsServerOverrideHintLabel.ForeColor = _theme.SubtleText;
             dnsExplanationLabel.ForeColor = _theme.SubtleText;
             serviceStartTypeNoteLabel.ForeColor = _theme.SubtleText;
+            updateNoteLabel.ForeColor = _theme.SubtleText;
             dnsProxyDisabledLabel.ForeColor = _theme.Error;
             RefreshRoutingRowStates();
             UpdateAllStates();
+            RefreshUpdateControls();
         }
 
         private bool ConfirmDiscardUnsaved(string action)
@@ -2581,7 +2600,7 @@ namespace ProxiFyreUI.Forms
             }
         }
 
-        private bool TrySaveSettings()
+        private bool TrySaveSettings(bool reportFailure = true)
         {
             try
             {
@@ -2590,8 +2609,143 @@ namespace ProxiFyreUI.Forms
             }
             catch (Exception ex)
             {
-                statusStripLabel.Text = "UI preferences could not be saved: " + ex.Message;
+                if (reportFailure)
+                    statusStripLabel.Text = "UI preferences could not be saved: " + ex.Message;
                 return false;
+            }
+        }
+
+        private async void UpdateCheckTimer_Tick(object sender, EventArgs e)
+        {
+            await CheckForUpdatesIfDueAsync();
+        }
+
+        private async void CheckForUpdatesButton_Click(object sender, EventArgs e)
+        {
+            await CheckForUpdatesAsync(true);
+        }
+
+        private async void CheckForUpdatesCheckBox_CheckedChanged(object sender, EventArgs e)
+        {
+            if (checkForUpdatesCheckBox.Checked == _settings.CheckForUpdates)
+                return;
+            // If saving fails, the status strip says so and the choice still holds for this run.
+            _settings.CheckForUpdates = checkForUpdatesCheckBox.Checked;
+            TrySaveSettings();
+            RefreshUpdateControls();
+            await CheckForUpdatesIfDueAsync();
+        }
+
+        private async Task CheckForUpdatesIfDueAsync()
+        {
+            if (UpdateCheckPolicy.IsAutomaticCheckDue(_settings, DateTime.UtcNow))
+                await CheckForUpdatesAsync(false);
+        }
+
+        /// <summary>
+        /// Asks for the latest release and shows the result on the Settings tab. An automatic
+        /// check that fails is only noted there and is due again at the next hourly tick; one the
+        /// user asked for says what went wrong.
+        /// </summary>
+        private async Task CheckForUpdatesAsync(bool requestedByUser)
+        {
+            if (_updateCheckInProgress || _cleanedUp)
+                return;
+            _updateCheckInProgress = true;
+            _updateCheckError = null;
+            RefreshUpdateControls();
+            Version latest = null;
+            try
+            {
+                latest = await _releaseSource.GetLatestVersionAsync(_lifetimeCancellation.Token);
+            }
+            catch (Exception ex)
+            {
+                if (requestedByUser)
+                    _updateCheckError = _diagnosticsBuilder.Redact(ex.Message, CurrentSecrets());
+            }
+            finally
+            {
+                _updateCheckInProgress = false;
+            }
+            // The window can close while the request is running.
+            if (_cleanedUp || Disposing || IsDisposed)
+                return;
+
+            _automaticUpdateCheckFailed = latest == null && !requestedByUser;
+            if (latest != null)
+            {
+                _settings.LastUpdateCheckUtc = DateTime.UtcNow;
+                _settings.LatestReleaseVersion = ReleaseVersion.Format(latest);
+                // Asking again is how a skipped version is brought back.
+                if (requestedByUser)
+                    _settings.SkippedReleaseVersion = null;
+                NotifyAboutUpdate(requestedByUser);
+                TrySaveSettings(false);
+            }
+            RefreshUpdateControls();
+        }
+
+        private void NotifyAboutUpdate(bool requestedByUser)
+        {
+            if (!_updatePolicy.ShouldNotify(_settings))
+                return;
+            var version = ReleaseVersion.Format(_updatePolicy.GetAvailableVersion(_settings));
+            _settings.NotifiedReleaseVersion = version;
+            // The user who pressed "Check now" is looking at the answer already.
+            if (requestedByUser)
+                return;
+            notifyIcon.ShowBalloonTip(10000, "ProxiFyre " + version + " is available",
+                "You have version " + ReleaseVersion.Format(_updatePolicy.CurrentVersion) +
+                ". Click to open the release page on GitHub.", ToolTipIcon.Info);
+        }
+
+        private void RefreshUpdateControls()
+        {
+            var available = _updatePolicy.GetAvailableVersion(_settings);
+            guiVersionValueLabel.Text = available == null
+                ? _guiVersion
+                : _guiVersion + " (" + ReleaseVersion.Format(available) + " is available)";
+            updateStatusLabel.Text = _updateCheckInProgress ? "Checking for a new release…" :
+                _updateCheckError ?? _updatePolicy.Describe(_settings, _automaticUpdateCheckFailed);
+            updateStatusLabel.ForeColor = !_updateCheckInProgress && _updateCheckError != null
+                ? _theme.Error
+                : _theme.Text;
+            checkForUpdatesButton.Enabled = !_updateCheckInProgress;
+            openReleasePageButton.Enabled = available != null;
+            skipUpdateButton.Enabled = available != null && !_updateCheckInProgress &&
+                                       !_updatePolicy.IsAvailableVersionSkipped(_settings);
+        }
+
+        private void SkipUpdateButton_Click(object sender, EventArgs e)
+        {
+            var available = _updatePolicy.GetAvailableVersion(_settings);
+            if (available == null)
+                return;
+            _settings.SkippedReleaseVersion = ReleaseVersion.Format(available);
+            _updateCheckError = null;
+            TrySaveSettings();
+            RefreshUpdateControls();
+        }
+
+        private void OpenReleasePageButton_Click(object sender, EventArgs e) => OpenReleasePage();
+
+        // The update notification is the only balloon this icon shows.
+        private void NotifyIcon_BalloonTipClicked(object sender, EventArgs e) => OpenReleasePage();
+
+        private void OpenReleasePage()
+        {
+            var available = _updatePolicy.GetAvailableVersion(_settings);
+            if (available == null)
+                return;
+            var url = ReleaseVersion.GetReleasePageUrl(available);
+            try
+            {
+                DesktopShellLauncher.OpenWebPage(url);
+            }
+            catch (Exception ex)
+            {
+                ShowError("The browser could not be opened. The release page is at:\r\n" + url, ex);
             }
         }
 
@@ -2696,9 +2850,11 @@ namespace ProxiFyreUI.Forms
                 return;
             _cleanedUp = true;
             serviceRefreshTimer.Stop();
+            updateCheckTimer.Stop();
             _lifetimeCancellation.Cancel();
             _logTailer.Dispose();
             _serviceController.Dispose();
+            _releaseSource.Dispose();
             notifyIcon.Visible = false;
             notifyIcon.Icon = null;
             Icon = null;

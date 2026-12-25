@@ -114,6 +114,8 @@ The GUI manages the existing engine rather than processing packets itself. It ca
 
 **Save** updates the configuration but does not restart a running service. **Apply & Restart** saves and waits for the actual Windows service result. The engine log level is a configuration setting and takes effect after a service restart; the Logs-tab view filter changes only what is displayed.
 
+The GUI asks GitHub once a day whether a newer release exists and shows a notification if there is one. It sends nothing about you or your configuration, and it never downloads or installs anything. Turn it off with **Check GitHub for a new release once a day** on the **Settings / Diagnostics** tab; see [Update check](docs/gui.md#update-check).
+
 For path discovery, rollback behavior, service controls, log following, notification-area behavior, troubleshooting, and release validation, see the [GUI documentation](docs/gui.md).
 
 ## SOCKS5 over TLS
