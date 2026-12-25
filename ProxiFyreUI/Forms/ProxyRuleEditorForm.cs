@@ -569,39 +569,59 @@ namespace ProxiFyreUI.Forms
 
         private void ApplicationsListBox_DoubleClick(object sender, EventArgs e)
         {
+            // A double-click below the last entry is not on the selected one.
             var index = applicationsListBox.SelectedIndex;
-            if (index < 0 || index >= applicationsListBox.Items.Count)
-                return;
+            if (index >= 0 && applicationsListBox.GetItemRectangle(index).Contains(
+                    applicationsListBox.PointToClient(MousePosition)))
+                EditApplication(index);
+        }
 
-            var itemRect = applicationsListBox.GetItemRectangle(index);
-            if (!itemRect.Contains(applicationsListBox.PointToClient(MousePosition)))
+        private void ApplicationsListBox_KeyDown(object sender, KeyEventArgs e)
+        {
+            // With several entries selected it is not clear which one is meant.
+            if (e.KeyData != Keys.F2 || applicationsListBox.SelectedIndices.Count != 1)
                 return;
+            EditApplication(applicationsListBox.SelectedIndex);
+            e.Handled = true;
+        }
 
-            var currentValue = applicationsListBox.Items[index]?.ToString() ?? string.Empty;
+        private void EditApplication(int index)
+        {
+            var applications = applicationsListBox.Items.Cast<object>().Select(item => item?.ToString()).ToList();
+            var currentValue = applications[index] ?? string.Empty;
             using (var dialog = new InputDialog("Edit application match",
-                "Edit the executable name, path substring, or pattern (C:\\Games\\**). Kept as typed:", currentValue))
+                "Edit the executable name, path substring, or pattern (C:\\Games\\**). Kept as typed:", currentValue,
+                value => InputDialog.RepeatsAnotherEntry(applications, index, value)
+                    ? "An equivalent application match already exists in this rule."
+                    : null))
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK)
                     return;
 
                 var updated = dialog.Value;
-                if (string.IsNullOrWhiteSpace(updated))
+                if (string.IsNullOrWhiteSpace(updated) ||
+                    string.Equals(currentValue, updated, StringComparison.Ordinal))
                     return;
 
-                var normalized = ApplicationMatchPattern.CanonicalizePattern(updated);
-                var isDuplicate = applicationsListBox.Items.Cast<object>()
-                    .Where((item, position) => position != index)
-                    .Any(item => string.Equals(
-                        ApplicationMatchPattern.CanonicalizePattern(item?.ToString()), normalized, StringComparison.OrdinalIgnoreCase));
-                if (isDuplicate)
-                {
-                    DarkMessageBox.Show(this, "An equivalent application match already exists in this rule.",
-                        "Duplicate entry", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return;
-                }
-
-                applicationsListBox.Items[index] = updated;
+                ReplaceApplication(index, updated);
                 ValidateInput();
+            }
+        }
+
+        private void ReplaceApplication(int index, string value)
+        {
+            // Not Items[index] = value: ListBox compares the texts ignoring case and keeps
+            // showing the old one when only the case of letters changed.
+            applicationsListBox.BeginUpdate();
+            try
+            {
+                applicationsListBox.Items.RemoveAt(index);
+                applicationsListBox.Items.Insert(index, value);
+                applicationsListBox.SelectedIndex = index;
+            }
+            finally
+            {
+                applicationsListBox.EndUpdate();
             }
         }
 

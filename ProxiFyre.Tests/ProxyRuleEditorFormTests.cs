@@ -5,6 +5,8 @@ using ProxiFyreUI.Infrastructure;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -264,6 +266,152 @@ namespace ProxiFyre.Tests
                 SetCatchAllWithNode(editor);
                 Assert.That(Find<Label>(editor, "validationLabel").Text, Does.Contain("redundant"));
             }
+        }
+
+        [Test]
+        public void AnEditedEntryMustNotRepeatAnotherOne()
+        {
+            var entries = new[] { @"C:\Tools\", "chrome.exe", @"C:\Games\**", null };
+
+            Assert.That(InputDialog.RepeatsAnotherEntry(entries, 1, "C:/tools/"), Is.True, "separators and case");
+            Assert.That(InputDialog.RepeatsAnotherEntry(entries, 1, @"C:\Games\**\**"), Is.True, "repeated **");
+            Assert.That(InputDialog.RepeatsAnotherEntry(entries, 3, "CHROME.EXE"), Is.True, "null entry replaced");
+            Assert.That(InputDialog.RepeatsAnotherEntry(entries, 1, "Chrome.exe"), Is.False, "its own case");
+            Assert.That(InputDialog.RepeatsAnotherEntry(entries, 0, "C:/Tools/"), Is.False, "its own separators");
+            Assert.That(InputDialog.RepeatsAnotherEntry(entries, 1, "firefox.exe"), Is.False);
+
+            // The configuration file can already hold a repeated entry; opening it and choosing
+            // OK without a change is not an error.
+            Assert.That(InputDialog.RepeatsAnotherEntry(new[] { "a.exe", "A.exe" }, 1, "A.exe"), Is.False);
+        }
+
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void ARefusedDuplicateKeepsTheEditDialogOpenWithTheTypedText()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "chrome.exe", "firefox.exe" };
+            using (var editor = new ProxyRuleEditorForm(rule, 0, null, false))
+            {
+                var list = Find<ListBox>(editor, "applicationsListBox");
+                list.SelectedIndex = 0;
+
+                var refused = EditWithF2(list, "FIREFOX.exe", "opera.exe");
+
+                Assert.That(refused, Is.EqualTo(new[] { "FIREFOX.exe" }));
+                Assert.That(editor.BuildCandidate().AppNames, Is.EqualTo(new[] { "opera.exe", "firefox.exe" }));
+                Assert.That(list.SelectedIndices.Cast<int>(), Is.EqualTo(new[] { 0 }));
+            }
+        }
+
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void AChangeOfCaseAloneIsShownInTheApplicationList()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "Chrome.exe" };
+            using (var editor = new ProxyRuleEditorForm(rule, 0, null, false))
+            {
+                var list = Find<ListBox>(editor, "applicationsListBox");
+                Assert.That(list.Handle, Is.Not.EqualTo(System.IntPtr.Zero));
+                list.SelectedIndex = 0;
+
+                Assert.That(EditWithF2(list, "chrome.exe"), Is.Empty);
+
+                Assert.That(editor.BuildCandidate().AppNames, Is.EqualTo(new[] { "chrome.exe" }));
+                // The text the native list box draws, not the item WinForms keeps beside it.
+                var shown = new StringBuilder(64);
+                SendMessage(list.Handle, LbGetText, System.IntPtr.Zero, shown);
+                Assert.That(shown.ToString(), Is.EqualTo("chrome.exe"));
+            }
+        }
+
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void F2EditsNothingWhileSeveralApplicationsAreSelected()
+        {
+            var rule = TestModels.ValidRule();
+            rule.AppNames = new List<string> { "chrome.exe", "firefox.exe" };
+            using (var editor = new ProxyRuleEditorForm(rule, 0, null, false))
+            {
+                var list = Find<ListBox>(editor, "applicationsListBox");
+                list.SetSelected(0, true);
+                list.SetSelected(1, true);
+
+                Assert.That(EditWithF2(list, "opera.exe"), Is.Null, "no dialog");
+                Assert.That(editor.BuildCandidate().AppNames, Is.EqualTo(new[] { "chrome.exe", "firefox.exe" }));
+            }
+        }
+
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void AnExclusionIsEditedInPlaceAndMustNotRepeatAnotherOne()
+        {
+            var configuration = TestModels.ValidConfiguration();
+            configuration.Excludes = new List<string> { @"C:\Tools\", "vpn.exe" };
+            var workspace = new ConfigurationWorkspace();
+            typeof(ConfigurationWorkspace)
+                .GetProperty("Configuration", BindingFlags.Public | BindingFlags.Instance)
+                .SetValue(workspace, configuration);
+
+            using (var form = new MainForm(new UiSettingsStore(), new EngineLocator(),
+                new ProxiFyreServiceController(), workspace, new LogTailer(), new DiagnosticsBuilder()))
+            {
+                var list = (ListBox)typeof(MainForm)
+                    .GetField("exclusionsListBox", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(form);
+                typeof(MainForm).GetMethod("RefreshExclusionsList", BindingFlags.NonPublic | BindingFlags.Instance)
+                    .Invoke(form, new object[] { 1 });
+
+                var refused = EditWithF2(list, "c:/tools/", "VPN.exe");
+
+                Assert.That(refused, Is.EqualTo(new[] { "c:/tools/" }));
+                Assert.That(configuration.Excludes, Is.EqualTo(new[] { @"C:\Tools\", "VPN.exe" }));
+                Assert.That(list.Items.Cast<string>(), Is.EqualTo(new[] { @"C:\Tools\", "VPN.exe" }));
+                Assert.That(list.SelectedIndex, Is.EqualTo(1));
+            }
+        }
+
+        private const int LbGetText = 0x0189;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern System.IntPtr SendMessage(
+            System.IntPtr window, int message, System.IntPtr index, StringBuilder text);
+
+        /// <summary>
+        /// Presses F2 in the list and, in the dialog that opens, types the values one after
+        /// another with OK after each, until one is accepted. Returns the refused values, or null
+        /// when no dialog opened.
+        /// </summary>
+        private static List<string> EditWithF2(ListBox list, params string[] values)
+        {
+            List<string> refused = null;
+            var next = 0;
+            // The dialog is modal, so it is driven from its own message loop.
+            using (var timer = new System.Windows.Forms.Timer { Interval = 20 })
+            {
+                timer.Tick += (sender, e) =>
+                {
+                    var dialog = Application.OpenForms.OfType<InputDialog>().SingleOrDefault();
+                    if (dialog == null)
+                        return;
+                    if (refused == null)
+                    {
+                        refused = new List<string>();
+                        dialog.ShowValueError = error => refused.Add(dialog.Value);
+                    }
+                    if (next == values.Length)
+                    {
+                        dialog.DialogResult = DialogResult.Cancel;
+                        return;
+                    }
+                    Find<DarkTextBox>(dialog, "valueTextBox").Text = values[next++];
+                    Find<Button>(dialog, "okButton").PerformClick();
+                };
+                timer.Start();
+                typeof(Control).GetMethod("OnKeyDown", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(list, new object[] { new KeyEventArgs(Keys.F2) });
+            }
+            return refused;
         }
 
         /// Makes the edited rule ["", "node"]; adding the entry the way the buttons do revalidates.

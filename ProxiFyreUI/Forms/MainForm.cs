@@ -1017,6 +1017,15 @@ namespace ProxiFyreUI.Forms
 
         private void ExclusionsListBox_DoubleClick(object sender, EventArgs e)
         {
+            // A double-click below the last entry is not on the selected one.
+            var index = exclusionsListBox.SelectedIndex;
+            if (index >= 0 && exclusionsListBox.GetItemRectangle(index).Contains(
+                    exclusionsListBox.PointToClient(MousePosition)))
+                EditSelectedExclusion();
+        }
+
+        private void EditSelectedExclusion()
+        {
             if (ConfigurationMutationBlocked || _workspace.Configuration?.Excludes == null)
                 return;
 
@@ -1024,14 +1033,13 @@ namespace ProxiFyreUI.Forms
             if (index < 0 || index >= _workspace.Configuration.Excludes.Count)
                 return;
 
-            var itemRect = exclusionsListBox.GetItemRectangle(index);
-            if (!itemRect.Contains(exclusionsListBox.PointToClient(MousePosition)))
-                return;
-
             var configuration = _workspace.Configuration;
             var currentValue = configuration.Excludes[index] ?? string.Empty;
             using (var dialog = new InputDialog("Edit exclusion",
-                "Edit the name, path substring, or pattern (C:\\Games\\**):", currentValue))
+                "Edit the name, path substring, or pattern (C:\\Games\\**):", currentValue,
+                value => InputDialog.RepeatsAnotherEntry(configuration.Excludes, index, value)
+                    ? "An equivalent exclusion already exists."
+                    : null))
             {
                 if (ShowConfigurationDialog(dialog) != DialogResult.OK || !CanCommitDialogMutation(configuration))
                     return;
@@ -1039,18 +1047,6 @@ namespace ProxiFyreUI.Forms
                 var updated = dialog.Value;
                 if (string.IsNullOrWhiteSpace(updated))
                     return;
-
-                var canonical = ApplicationMatchPattern.CanonicalizePattern(updated);
-                var isDuplicate = configuration.Excludes
-                    .Where((existing, position) => position != index)
-                    .Any(existing => string.Equals(
-                        ApplicationMatchPattern.CanonicalizePattern(existing), canonical, StringComparison.OrdinalIgnoreCase));
-                if (isDuplicate)
-                {
-                    DarkMessageBox.Show(this, "An equivalent exclusion already exists.",
-                        "Duplicate exclusion", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                    return;
-                }
 
                 if (string.Equals(currentValue, updated, StringComparison.Ordinal))
                     return;
@@ -1071,6 +1067,11 @@ namespace ProxiFyreUI.Forms
             if (e.KeyCode == Keys.Delete)
             {
                 RemoveExclusionButton_Click(sender, EventArgs.Empty);
+                e.Handled = true;
+            }
+            else if (e.KeyData == Keys.F2)
+            {
+                EditSelectedExclusion();
                 e.Handled = true;
             }
         }
