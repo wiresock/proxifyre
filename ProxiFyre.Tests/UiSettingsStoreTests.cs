@@ -34,7 +34,8 @@ namespace ProxiFyre.Tests
             {
                 SelectedEnginePath = @"C:\Program Files\ProxiFyre\ProxiFyre.exe",
                 MinimizeToTray = false,
-                FollowLogs = false
+                FollowLogs = false,
+                ThemeMode = UiThemeMode.Dark
             });
 
             var loaded = store.Load();
@@ -46,11 +47,53 @@ namespace ProxiFyre.Tests
                     Is.EqualTo(@"C:\Program Files\ProxiFyre\ProxiFyre.exe"));
                 Assert.That(loaded.MinimizeToTray, Is.False);
                 Assert.That(loaded.FollowLogs, Is.False);
+                Assert.That(loaded.ThemeMode, Is.EqualTo(UiThemeMode.Dark));
                 Assert.That(json, Does.Contain("\"selectedEnginePath\""));
                 Assert.That(json, Does.Contain("\"minimizeToTray\""));
                 Assert.That(json, Does.Contain("\"followLogs\""));
+                Assert.That(json, Does.Contain("\"theme\""));
+                Assert.That(json, Does.Contain("\"dark\""));
                 Assert.That(json, Does.Not.Contain("password"));
             });
+        }
+
+        [Test]
+        public void ThemeDefaultsToFollowingSystemAndRoundTrips()
+        {
+            var store = new UiSettingsStore(_path);
+
+            // A settings file without a theme key keeps the system-following default.
+            Assert.That(store.Load().ThemeMode, Is.EqualTo(UiThemeMode.System));
+
+            foreach (var mode in new[] { UiThemeMode.System, UiThemeMode.Light, UiThemeMode.Dark })
+            {
+                store.Save(new UiSettings { ThemeMode = mode });
+                Assert.That(store.Load().ThemeMode, Is.EqualTo(mode));
+            }
+        }
+
+        [Test]
+        public void UnknownThemeValueFailsClosedToSystem()
+        {
+            Directory.CreateDirectory(_directory);
+            File.WriteAllText(_path, "{\"theme\": \"neon\"}");
+
+            Assert.That(new UiSettingsStore(_path).Load().ThemeMode,
+                Is.EqualTo(UiThemeMode.System));
+        }
+
+        [TestCase("7")]
+        [TestCase("-1")]
+        [TestCase("light,dark")]
+        public void UndefinedThemeValueFailsClosedToSystem(string stored)
+        {
+            // Enum.TryParse accepts these, but they yield values that are not a theme mode;
+            // an undefined value would break the theme selector at startup.
+            Directory.CreateDirectory(_directory);
+            File.WriteAllText(_path, "{\"theme\": \"" + stored + "\"}");
+
+            Assert.That(new UiSettingsStore(_path).Load().ThemeMode,
+                Is.EqualTo(UiThemeMode.System));
         }
 
         [Test]
@@ -64,6 +107,7 @@ namespace ProxiFyre.Tests
             Assert.That(loaded.SelectedEnginePath, Is.Null);
             Assert.That(loaded.MinimizeToTray, Is.True);
             Assert.That(loaded.FollowLogs, Is.True);
+            Assert.That(loaded.ThemeMode, Is.EqualTo(UiThemeMode.System));
         }
     }
 }

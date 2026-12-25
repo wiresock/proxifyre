@@ -51,6 +51,7 @@ namespace ProxiFyreUI.Forms
         private ServiceStartTypeOption _shownServiceStartType;
         private bool _updatingServiceStartTypeControls;
         private int _logViewGeneration;
+        private UiTheme _theme = UiTheme.Light;
 
         public MainForm()
             : this(new UiSettingsStore(), new EngineLocator(), new ProxiFyreServiceController(),
@@ -72,6 +73,16 @@ namespace ProxiFyreUI.Forms
             _applyCoordinator = new ConfigurationApplyCoordinator(_workspace, _serviceController,
                 IsRegisteredServiceEngine);
             _settings = _settingsStore.Load();
+            // Resolved once per run, before any control exists, so the themed controls are
+            // built for the right palette from the start. A theme choice made later, or
+            // Windows switching between light and dark while the GUI follows System, takes
+            // effect on the next start: re-theming the live control tree can crash, and
+            // swapping the palette without re-theming would leave the window half light, half
+            // dark. The themed controls and the child dialogs created later (rule editor,
+            // process picker, input dialogs, message boxes) use the same palette from
+            // UiTheme.Current without needing the settings object.
+            _theme = UiTheme.Resolve(_settings.ThemeMode);
+            UiTheme.Current = _theme;
 
             InitializeComponent();
             _workspace.DirtyStateChanged += Workspace_DirtyStateChanged;
@@ -85,6 +96,8 @@ namespace ProxiFyreUI.Forms
                 ? "ProxiFyre"
                 : "ProxiFyre v" + guiVersion;
             Text = _baseWindowTitle;
+            themeComboBox.SelectedIndex = (int)_settings.ThemeMode;
+            ApplyTheme();
             architectureValueLabel.Text = GetArchitectureDescription();
             _applicationIcon = LoadApplicationIcon();
             Icon = _applicationIcon;
@@ -96,6 +109,14 @@ namespace ProxiFyreUI.Forms
         {
             base.OnShown(e);
             await InitializeAsync();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            // The title bar / window frame are drawn by the desktop window manager, so the dark
+            // mode must be requested once the native handle exists.
+            _theme.ApplyToForm(this);
         }
 
         private async Task InitializeAsync()
@@ -147,7 +168,7 @@ namespace ProxiFyreUI.Forms
                 var source = loaded.LoadedFromSample
                     ? "The live app-config.json is missing. A sample was loaded as unsaved working configuration."
                     : "The live app-config.json is missing. A blank unsaved configuration was created.";
-                MessageBox.Show(this, source + "\r\n\r\nAdd at least one valid proxy rule, then save before starting the service.",
+                DarkMessageBox.Show(this, source + "\r\n\r\nAdd at least one valid proxy rule, then save before starting the service.",
                     "Configuration not yet saved", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
         }
@@ -266,8 +287,8 @@ namespace ProxiFyreUI.Forms
             // changes without rebuilding the grid.
             row.Cells[applicationsColumn.Index].Value =
                 FormatApplications(rule?.AppNames) + FormatIncludeChildren(rule);
-            row.DefaultCellStyle.ForeColor = rule != null && !rule.Enabled ? SystemColors.GrayText : Color.Empty;
-            row.DefaultCellStyle.BackColor = warnings.Length > 0 ? Color.FromArgb(255, 249, 222) : Color.Empty;
+            row.DefaultCellStyle.ForeColor = rule != null && !rule.Enabled ? _theme.SubtleText : Color.Empty;
+            row.DefaultCellStyle.BackColor = warnings.Length > 0 ? _theme.WarningBackground : Color.Empty;
         }
 
         /// <summary>
@@ -288,11 +309,17 @@ namespace ProxiFyreUI.Forms
                 rowsMatchRules = routingGrid.Rows[rowIndex].Tag is int tag && tag == rowIndex;
             if (!rowsMatchRules)
             {
-                BeginInvoke(new Action(() =>
+                // Before the window handle exists (e.g. ApplyTheme from the constructor) the
+                // grid is populated by the normal initialization flow, so there is nothing to
+                // defer. BeginInvoke would otherwise throw on a handle-less form.
+                if (IsHandleCreated)
                 {
-                    if (ReferenceEquals(_workspace.Configuration, configuration))
-                        RefreshRoutingGrid(SelectedRuleIndex);
-                }));
+                    BeginInvoke(new Action(() =>
+                    {
+                        if (ReferenceEquals(_workspace.Configuration, configuration))
+                            RefreshRoutingGrid(SelectedRuleIndex);
+                    }));
+                }
                 return;
             }
 
@@ -336,7 +363,7 @@ namespace ProxiFyreUI.Forms
                 routingGrid.EndEdit();
                 RefreshRoutingRowStates();
                 if (message != null)
-                    MessageBox.Show(this, message, "Proxy rule", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    DarkMessageBox.Show(this, message, "Proxy rule", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }));
         }
 
@@ -750,7 +777,7 @@ namespace ProxiFyreUI.Forms
             if (index < 0 || _workspace.Configuration?.Proxies == null)
                 return;
             var configuration = _workspace.Configuration;
-            if (MessageBox.Show(this, "Remove the selected proxy rule?", "Remove proxy rule",
+            if (DarkMessageBox.Show(this, "Remove the selected proxy rule?", "Remove proxy rule",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
             if (!CanCommitDialogMutation(configuration))
@@ -969,7 +996,7 @@ namespace ProxiFyreUI.Forms
             if (index < 0 || _workspace.Configuration?.Excludes == null)
                 return;
             var configuration = _workspace.Configuration;
-            if (MessageBox.Show(this, "Remove the selected exclusion?", "Remove exclusion",
+            if (DarkMessageBox.Show(this, "Remove the selected exclusion?", "Remove exclusion",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
             if (!CanCommitDialogMutation(configuration))
@@ -1083,20 +1110,20 @@ namespace ProxiFyreUI.Forms
             await RefreshServiceStatusAsync();
             if (!_serviceStatus.IsInstallationKnown)
             {
-                MessageBox.Show(this,
+                DarkMessageBox.Show(this,
                     "The Windows service installation state could not be verified. No installation command was run.",
                     "Service state unavailable", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
             if (_serviceStatus.IsInstalled)
             {
-                MessageBox.Show(this, "The ProxiFyre service is already installed.",
+                DarkMessageBox.Show(this, "The ProxiFyre service is already installed.",
                     "Service already installed", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return false;
             }
             if (_engineLocation == null || !_engineLocation.IsResolved)
             {
-                MessageBox.Show(this, "Resolve a valid ProxiFyre.exe before installing the service.",
+                DarkMessageBox.Show(this, "Resolve a valid ProxiFyre.exe before installing the service.",
                     "Engine not resolved", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
@@ -1119,7 +1146,7 @@ namespace ProxiFyreUI.Forms
                     return;
                 if (!verifiedStatus.IsInstalled)
                 {
-                    MessageBox.Show(this, "The ProxiFyre service is not installed.",
+                    DarkMessageBox.Show(this, "The ProxiFyre service is not installed.",
                         "Service not installed", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
@@ -1164,7 +1191,7 @@ namespace ProxiFyreUI.Forms
                     registrationSnapshotGuard = () =>
                         IsServiceRegistrationSnapshotCurrent(registrationSnapshot);
                     expectedRegisteredEnginePath = registeredEngine.Path;
-                    if (MessageBox.Show(this,
+                    if (DarkMessageBox.Show(this,
                         "Uninstall the ProxiFyre Windows service?\r\n\r\nThe configuration, backup, and log files will not be deleted.",
                         "Uninstall service", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                         MessageBoxDefaultButton.Button2) != DialogResult.Yes)
@@ -1189,7 +1216,7 @@ namespace ProxiFyreUI.Forms
                         "It will be launched only with the single fixed argument: uninstall\r\n" +
                         "No command-line arguments from the service registration will be used. " +
                         "The configuration, backup, and log files will not be deleted.\r\n\r\nContinue?";
-                    if (MessageBox.Show(this, fallbackMessage, "Use protected fallback to uninstall service",
+                    if (DarkMessageBox.Show(this, fallbackMessage, "Use protected fallback to uninstall service",
                         MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                         MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                         return;
@@ -1197,7 +1224,7 @@ namespace ProxiFyreUI.Forms
                     var finalStatus = await GetServiceStatusForMutationAsync();
                     if (finalStatus == null || !finalStatus.IsInstalled)
                     {
-                        MessageBox.Show(this,
+                        DarkMessageBox.Show(this,
                             "The service installation changed before uninstall could begin. No command was run.",
                             "Service state changed", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
@@ -1273,26 +1300,26 @@ namespace ProxiFyreUI.Forms
                 {
                     case ServiceStartTypeApplyAction.NotInstalled:
                     case ServiceStartTypeApplyAction.DeletionPending:
-                        MessageBox.Show(this, decision.Message, "Service startup type",
+                        DarkMessageBox.Show(this, decision.Message, "Service startup type",
                             MessageBoxButtons.OK, MessageBoxIcon.Information);
                         return;
                     case ServiceStartTypeApplyAction.AlreadySelected:
                         statusStripLabel.Text = decision.Message;
                         return;
                     case ServiceStartTypeApplyAction.CurrentUnreadable:
-                        MessageBox.Show(this, decision.Message, "Service startup type",
+                        DarkMessageBox.Show(this, decision.Message, "Service startup type",
                             MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     case ServiceStartTypeApplyAction.ChangedOutside:
                         // Report it like the controller's own stale refusal: status strip and
                         // an error dialog with the same text.
                         statusStripLabel.Text = decision.Message;
-                        MessageBox.Show(this, decision.Message, "Service startup type",
+                        DarkMessageBox.Show(this, decision.Message, "Service startup type",
                             MessageBoxButtons.OK, MessageBoxIcon.Error);
                         return;
                 }
                 if (decision.Action == ServiceStartTypeApplyAction.ConfirmOutsideType &&
-                    MessageBox.Show(this,
+                    DarkMessageBox.Show(this,
                         "The ProxiFyre service startup type is " +
                         ServiceStartTypeMapper.ToDisplayString(shownStartType) +
                         ". It was set outside ProxiFyre, for example by an administrator or a policy.\r\n\r\n" +
@@ -1336,7 +1363,7 @@ namespace ProxiFyreUI.Forms
                 UpdateAllStates();
                 if (!result.Success)
                 {
-                    MessageBox.Show(this,
+                    DarkMessageBox.Show(this,
                         _errorFormatter.FormatServiceFailure(result, Enumerable.Empty<string>(),
                             CurrentSecrets()),
                         "Service startup type", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -1486,7 +1513,7 @@ namespace ProxiFyreUI.Forms
         {
             var recent = _logLines.Where(IsWarningOrError).TakeLastCompatible(8);
             var message = _errorFormatter.FormatServiceFailure(result, recent, CurrentSecrets());
-            MessageBox.Show(this, message, "ProxiFyre service", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            DarkMessageBox.Show(this, message, "ProxiFyre service", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
         private void ReloadButton_Click(object sender, EventArgs e)
@@ -1519,7 +1546,7 @@ namespace ProxiFyreUI.Forms
             ReadRootControlsIntoConfiguration();
             var validation = _workspace.Validate();
             RefreshRoutingGrid(SelectedRuleIndex);
-            MessageBox.Show(this, ConfigurationWorkspace.FormatValidation(validation),
+            DarkMessageBox.Show(this, ConfigurationWorkspace.FormatValidation(validation),
                 validation.HasErrors ? "Configuration is invalid" : "Configuration validation",
                 MessageBoxButtons.OK, validation.HasErrors ? MessageBoxIcon.Error :
                     validation.HasWarnings ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
@@ -1572,7 +1599,7 @@ namespace ProxiFyreUI.Forms
                 var installIfMissing = false;
                 if (_serviceStatus.IsInstallationKnown && !_serviceStatus.IsInstalled)
                 {
-                    var install = MessageBox.Show(this,
+                    var install = DarkMessageBox.Show(this,
                         "The configuration was saved, but the ProxiFyre service is not installed.\r\n\r\nInstall and start it now?",
                         "Saved but not applied", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
                     installIfMissing = install == DialogResult.Yes;
@@ -1690,7 +1717,7 @@ namespace ProxiFyreUI.Forms
                     return;
                 }
 
-                var rollback = MessageBox.Show(this,
+                var rollback = DarkMessageBox.Show(this,
                     "The new configuration was saved, but the service did not restart successfully.\r\n\r\n" +
                     "Restore the previous configuration from its backup and attempt one controlled restart?",
                     "Apply failed", MessageBoxButtons.YesNo, MessageBoxIcon.Error,
@@ -1798,11 +1825,11 @@ namespace ProxiFyreUI.Forms
             RefreshRoutingGrid(SelectedRuleIndex);
             if (validation.HasErrors)
             {
-                MessageBox.Show(this, ConfigurationWorkspace.FormatValidation(validation),
+                DarkMessageBox.Show(this, ConfigurationWorkspace.FormatValidation(validation),
                     "Configuration was not saved", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return new WorkspaceSaveResult { Status = WorkspaceSaveStatus.ValidationFailed, Validation = validation };
             }
-            if (validation.HasWarnings && MessageBox.Show(this,
+            if (validation.HasWarnings && DarkMessageBox.Show(this,
                 ConfigurationWorkspace.FormatValidation(validation) + "\r\n\r\nSave despite these warnings?",
                 "Configuration warnings", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes)
@@ -1811,7 +1838,7 @@ namespace ProxiFyreUI.Forms
             var result = _workspace.Save(false);
             if (result.Status == WorkspaceSaveStatus.ExternalChangeDetected)
             {
-                var choice = MessageBox.Show(this,
+                var choice = DarkMessageBox.Show(this,
                     "app-config.json changed outside ProxiFyreUI after it was loaded.\r\n\r\n" +
                     "Yes — reload from disk and discard current edits\r\n" +
                     "No — overwrite the external version with current edits\r\n" +
@@ -1851,7 +1878,7 @@ namespace ProxiFyreUI.Forms
                     return;
                 if (verifiedStatus.IsInstalled)
                 {
-                    MessageBox.Show(this,
+                    DarkMessageBox.Show(this,
                         "The GUI uses the executable registered for the installed service. Uninstall or re-register the service before selecting a different engine.",
                         "Installed service controls engine location", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
@@ -1873,7 +1900,7 @@ namespace ProxiFyreUI.Forms
                     var location = _engineLocator.ValidateUserSelection(dialog.FileName);
                     if (!location.IsResolved)
                     {
-                        MessageBox.Show(this, location.Error, "Invalid engine", MessageBoxButtons.OK,
+                        DarkMessageBox.Show(this, location.Error, "Invalid engine", MessageBoxButtons.OK,
                             MessageBoxIcon.Error);
                         return;
                     }
@@ -1921,7 +1948,7 @@ namespace ProxiFyreUI.Forms
 
                 if (string.IsNullOrWhiteSpace(filePath))
                 {
-                    MessageBox.Show(this,
+                    DarkMessageBox.Show(this,
                         "No ProxiFyre log file is available yet. Start the service or reload the Logs tab after a log is created.",
                         "Log file not available", MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
@@ -2096,7 +2123,7 @@ namespace ProxiFyreUI.Forms
                 return false;
             if (verifiedStatus.State == ProxiFyreServiceState.DeletionPending)
             {
-                MessageBox.Show(this,
+                DarkMessageBox.Show(this,
                     "The ProxiFyre service is marked for deletion. Wait for Windows to finish removing it before attempting to " +
                     operation + ".",
                     "Service deletion pending", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -2115,7 +2142,7 @@ namespace ProxiFyreUI.Forms
             if (workspaceMatches && formMatches)
                 return true;
 
-            if (_workspace.IsDirty && MessageBox.Show(this,
+            if (_workspace.IsDirty && DarkMessageBox.Show(this,
                 "The installed service now points to a different ProxiFyre executable:\r\n\r\n" +
                 registeredEngine.Path + "\r\n\r\nDiscard the unsaved edits for the previous engine and load the " +
                 "registered engine before attempting to " + operation + "?",
@@ -2168,7 +2195,7 @@ namespace ProxiFyreUI.Forms
             if (verifiedStatus.IsInstallationKnown)
                 return verifiedStatus;
 
-            MessageBox.Show(this,
+            DarkMessageBox.Show(this,
                 "The Windows service installation state could not be verified. No service change was attempted.",
                 "Service state unavailable", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return null;
@@ -2184,7 +2211,7 @@ namespace ProxiFyreUI.Forms
                          !string.IsNullOrWhiteSpace(location.Error)
                 ? "\r\n\r\n" + location.Error
                 : string.Empty;
-            MessageBox.Show(this,
+            DarkMessageBox.Show(this,
                 "The executable registered for the installed ProxiFyre service could not be verified. " +
                 "No service change was attempted." + detail,
                 "Registered engine unavailable", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -2209,7 +2236,7 @@ namespace ProxiFyreUI.Forms
                 if (location.IsResolved)
                     return location;
 
-                MessageBox.Show(this, location.Error,
+                DarkMessageBox.Show(this, location.Error,
                     "Unusable uninstall executable", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return null;
             }
@@ -2266,7 +2293,7 @@ namespace ProxiFyreUI.Forms
         private void ShowServiceEngineChanged(string message)
         {
             statusStripLabel.Text = message;
-            MessageBox.Show(this, message, "Service engine changed", MessageBoxButtons.OK,
+            DarkMessageBox.Show(this, message, "Service engine changed", MessageBoxButtons.OK,
                 MessageBoxIcon.Warning);
             UpdateAllStates();
         }
@@ -2337,16 +2364,16 @@ namespace ProxiFyreUI.Forms
             if (IsDisposed)
                 return;
             serviceStateValueLabel.Text = _serviceStatus.ToString();
-            serviceStateValueLabel.ForeColor = _serviceStatus.IsRunning ? Color.DarkGreen :
-                _serviceStatus.State == ProxiFyreServiceState.Error ? Color.DarkRed : SystemColors.ControlText;
+            serviceStateValueLabel.ForeColor = _serviceStatus.IsRunning ? _theme.Success :
+                _serviceStatus.State == ProxiFyreServiceState.Error ? _theme.Error : _theme.Text;
             trayServiceStatusMenuItem.Text = "Service: " + _serviceStatus;
             notifyIcon.Text = TruncateNotifyText("ProxiFyre — Service: " + _serviceStatus);
 
             var validation = _workspace.Configuration == null ? null : _workspace.Validate();
             configurationStateValueLabel.Text = validation == null ? "Not loaded" :
                 validation.HasErrors ? "Configuration invalid" : "Configuration valid";
-            configurationStateValueLabel.ForeColor = validation?.HasErrors == true ? Color.DarkRed :
-                validation != null ? Color.DarkGreen : SystemColors.ControlText;
+            configurationStateValueLabel.ForeColor = validation?.HasErrors == true ? _theme.Error :
+                validation != null ? _theme.Success : _theme.Text;
 
             if (_packetFilterUnavailable)
                 changesStateValueLabel.Text = "Packet filter unavailable";
@@ -2430,7 +2457,7 @@ namespace ProxiFyreUI.Forms
         {
             if (_workspace.Configuration != null)
                 return true;
-            MessageBox.Show(this, "Resolve ProxiFyre.exe and load a configuration first.",
+            DarkMessageBox.Show(this, "Resolve ProxiFyre.exe and load a configuration first.",
                 "Configuration unavailable", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return false;
         }
@@ -2439,7 +2466,7 @@ namespace ProxiFyreUI.Forms
         {
             if (string.IsNullOrWhiteSpace(_workspace.ConfigurationPath) || !File.Exists(_workspace.ConfigurationPath))
             {
-                MessageBox.Show(this, "Save a valid app-config.json before attempting to " + operation + " the service.",
+                DarkMessageBox.Show(this, "Save a valid app-config.json before attempting to " + operation + " the service.",
                     "Configuration missing", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
@@ -2457,19 +2484,19 @@ namespace ProxiFyreUI.Forms
             }
             if (liveValidation.HasErrors)
             {
-                MessageBox.Show(this,
+                DarkMessageBox.Show(this,
                     "The saved app-config.json is invalid. The service was not " + operation + "ed.\r\n\r\n" +
                     ConfigurationWorkspace.FormatValidation(liveValidation, false),
                     "Saved configuration is invalid", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return false;
             }
-            if (hasExternalChanges && MessageBox.Show(this,
+            if (hasExternalChanges && DarkMessageBox.Show(this,
                 "app-config.json changed outside ProxiFyreUI. The external file is valid, but this window is showing an older version.\r\n\r\n" +
                 "Continue using the externally changed file?",
                 "External configuration change", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return false;
-            if (_workspace.IsDirty && MessageBox.Show(this,
+            if (_workspace.IsDirty && DarkMessageBox.Show(this,
                 "There are unsaved edits. The service will use the configuration currently on disk, not these edits.\r\n\r\nContinue?",
                 "Unsaved edits", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) != DialogResult.Yes)
@@ -2483,9 +2510,57 @@ namespace ProxiFyreUI.Forms
             TrySaveSettings();
         }
 
+        private void ThemeComboBox_SelectedIndexChanged(object sender, EventArgs e)
+        {
+            if (themeComboBox.SelectedIndex < 0)
+                return;
+            var mode = (UiThemeMode)themeComboBox.SelectedIndex;
+            var previous = _settings.ThemeMode;
+            if (mode == previous)
+                return;
+            _settings.ThemeMode = mode;
+            // A failed save reports itself in the status strip. Do not claim the change then,
+            // and put the previous choice back (the selector included), so that picking the
+            // value again retries the save and a later save of another preference does not
+            // write a theme the user was never told about.
+            if (!TrySaveSettings())
+            {
+                _settings.ThemeMode = previous;
+                themeComboBox.SelectedIndex = (int)previous;
+                return;
+            }
+            // Re-theming the live control tree (handles already created) can crash, so the
+            // choice is persisted and applied on the next start instead of live. The hint is
+            // not a modal dialog: this handler runs for every arrow-key or mouse-wheel step
+            // through the list.
+            statusStripLabel.Text = ReferenceEquals(UiTheme.Resolve(mode), _theme)
+                ? "Theme preference saved."
+                // Closing the window only hides it in the notification area, and starting the
+                // GUI again restores that same process, so "restart" has to be spelled out.
+                : "Theme preference saved. To apply it, exit ProxiFyre UI from its notification-area menu and start it again.";
+        }
+
+        private void ApplyTheme()
+        {
+            _theme.ApplyTo(this);
+            // The tray context menu is a component, not a child of the form's control tree, so
+            // ApplyTo never reaches it; theme it explicitly.
+            _theme.ApplyToToolStrip(trayContextMenu);
+            // ApplyTo paints every label with the default text color; the deliberate hint and
+            // warning colors come back from the palette.
+            logLevelRestartNoteLabel.ForeColor = _theme.SubtleText;
+            bypassLanExplanationLabel.ForeColor = _theme.SubtleText;
+            dnsServerOverrideHintLabel.ForeColor = _theme.SubtleText;
+            dnsExplanationLabel.ForeColor = _theme.SubtleText;
+            serviceStartTypeNoteLabel.ForeColor = _theme.SubtleText;
+            dnsProxyDisabledLabel.ForeColor = _theme.Error;
+            RefreshRoutingRowStates();
+            UpdateAllStates();
+        }
+
         private bool ConfirmDiscardUnsaved(string action)
         {
-            return !_workspace.IsDirty || MessageBox.Show(this,
+            return !_workspace.IsDirty || DarkMessageBox.Show(this,
                 "There are unsaved configuration changes. Continuing will discard them.\r\n\r\nContinue to " + action + "?",
                 "Discard unsaved changes", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2) == DialogResult.Yes;
@@ -2506,10 +2581,18 @@ namespace ProxiFyreUI.Forms
             }
         }
 
-        private void TrySaveSettings()
+        private bool TrySaveSettings()
         {
-            try { _settingsStore.Save(_settings); }
-            catch (Exception ex) { statusStripLabel.Text = "UI preferences could not be saved: " + ex.Message; }
+            try
+            {
+                _settingsStore.Save(_settings);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                statusStripLabel.Text = "UI preferences could not be saved: " + ex.Message;
+                return false;
+            }
         }
 
         private void TrayOpenMenuItem_Click(object sender, EventArgs e)
@@ -2765,7 +2848,7 @@ namespace ProxiFyreUI.Forms
         private void ShowError(string summary, Exception exception)
         {
             var message = _errorFormatter.FormatException(summary, exception, CurrentSecrets());
-            MessageBox.Show(this, message, "ProxiFyre UI", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            DarkMessageBox.Show(this, message, "ProxiFyre UI", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
 
         private IEnumerable<string> CurrentSecrets()

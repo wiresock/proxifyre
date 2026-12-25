@@ -18,6 +18,7 @@ namespace ProxiFyreUI.Forms
         {
             _processCatalog = processCatalog ?? new ProcessCatalog();
             InitializeComponent();
+            UiTheme.Current.ApplyTo(this);
         }
 
         public IReadOnlyList<string> SelectedEntries
@@ -56,7 +57,7 @@ namespace ProxiFyreUI.Forms
             catch (Exception)
             {
                 if (!IsDisposed)
-                    MessageBox.Show(this, "Running processes could not be enumerated. Try again or add the application manually.",
+                    DarkMessageBox.Show(this, "Running processes could not be enumerated. Try again or add the application manually.",
                         "ProxiFyre UI", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally

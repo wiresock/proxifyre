@@ -85,6 +85,7 @@
     <Compile Include="ConfigurationNormalizerTests.cs" />
     <Compile Include="ConfigurationSerializerTests.cs" />
     <Compile Include="ConfigurationValidatorTests.cs" />
+    <Compile Include="DarkControlsTests.cs" />
     <Compile Include="DiagnosticsBuilderTests.cs" />
     <Compile Include="DnsConfigurationTests.cs" />
     <Compile Include="EngineLocatorTests.cs" />
@@ -104,6 +105,7 @@
     <Compile Include="TestModels.cs" />
     <Compile Include="UserVisibleErrorFormatterTests.cs" />
     <Compile Include="UiSettingsStoreTests.cs" />
+    <Compile Include="UiThemeTests.cs" />
     <Compile Include="WindowsPacketFilterProbeTests.cs" />
     <Compile Include="WinFormsFontBootstrapTests.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

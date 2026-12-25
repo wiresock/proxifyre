@@ -3,8 +3,8 @@ namespace ProxiFyreUI.Forms
     partial class InputDialog
     {
         private System.ComponentModel.IContainer components = null;
-        private System.Windows.Forms.Label promptLabel;
-        private System.Windows.Forms.TextBox valueTextBox;
+        private global::ProxiFyreUI.Infrastructure.DarkLabel promptLabel;
+        private global::ProxiFyreUI.Infrastructure.DarkTextBox valueTextBox;
         private System.Windows.Forms.Button okButton;
         private System.Windows.Forms.Button cancelButton;
 
@@ -16,8 +16,8 @@ namespace ProxiFyreUI.Forms
 
         private void InitializeComponent()
         {
-            this.promptLabel = new System.Windows.Forms.Label();
-            this.valueTextBox = new System.Windows.Forms.TextBox();
+            this.promptLabel = new global::ProxiFyreUI.Infrastructure.DarkLabel();
+            this.valueTextBox = new global::ProxiFyreUI.Infrastructure.DarkTextBox();
             this.okButton = new System.Windows.Forms.Button();
             this.cancelButton = new System.Windows.Forms.Button();
             this.SuspendLayout();
