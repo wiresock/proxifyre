@@ -600,14 +600,23 @@ namespace ProxiFyreUI.Forms
 
         private void RefreshExclusionsList(int selectIndex = -1)
         {
-            exclusionsListBox.Items.Clear();
             var exclusions = _workspace.Configuration?.Excludes;
-            if (exclusions == null)
-                return;
-            foreach (var exclusion in exclusions)
-                exclusionsListBox.Items.Add(exclusion ?? "<null entry>");
-            if (selectIndex >= 0 && selectIndex < exclusionsListBox.Items.Count)
-                exclusionsListBox.SelectedIndex = selectIndex;
+            // The list is rebuilt after every change; without this it is drawn empty in between.
+            exclusionsListBox.BeginUpdate();
+            try
+            {
+                exclusionsListBox.Items.Clear();
+                if (exclusions == null)
+                    return;
+                foreach (var exclusion in exclusions)
+                    exclusionsListBox.Items.Add(exclusion ?? "<null entry>");
+                if (selectIndex >= 0 && selectIndex < exclusionsListBox.Items.Count)
+                    exclusionsListBox.SelectedIndex = selectIndex;
+            }
+            finally
+            {
+                exclusionsListBox.EndUpdate();
+            }
             UpdateExclusionButtons();
         }
 
