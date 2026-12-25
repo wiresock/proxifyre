@@ -11,10 +11,12 @@ namespace ProxiFyreUI.Infrastructure
     /// A drop-in replacement for <see cref="MessageBox.Show"/> that renders a themed dialog
     /// instead of the system-owned Win32 message box (which is always light and ignores the
     /// app's dark palette). The method signatures mirror <see cref="MessageBox.Show"/> so call
-    /// sites can be swapped with a find-and-replace. Of the <see cref="MessageBoxOptions"/>,
-    /// RightAlign and RtlReading are applied to the themed dialog; DefaultDesktopOnly and
-    /// ServiceNotification ask for a box on another desktop, which only the system message
-    /// box can show, so those go to <see cref="MessageBox.Show"/> itself.
+    /// sites can be swapped with a find-and-replace. With the light palette the system
+    /// message box already has the right look, so messages go to <see cref="MessageBox.Show"/>
+    /// itself and the light UI keeps the stock box and its behavior. Of the
+    /// <see cref="MessageBoxOptions"/>, RightAlign and RtlReading are applied to the themed
+    /// dialog; DefaultDesktopOnly and ServiceNotification ask for a box on another desktop,
+    /// which only the system message box can show, so those go to the system box as well.
     /// </summary>
     public static class DarkMessageBox
     {
@@ -53,13 +55,26 @@ namespace ProxiFyreUI.Infrastructure
 
         public static DialogResult Show(IWin32Window owner, string text, string caption, MessageBoxButtons buttons, MessageBoxIcon icon, MessageBoxDefaultButton defaultButton, MessageBoxOptions options)
         {
-            if ((options & SystemOnlyOptions) != 0)
+            if (UsesSystemMessageBox(UiTheme.Current, options))
                 return MessageBox.Show(owner, text, caption, buttons, icon, defaultButton, options);
 
             using (var form = new DarkMessageBoxForm(text, caption, buttons, icon, defaultButton, owner, options))
             {
                 return owner != null ? form.ShowDialog(owner) : form.ShowDialog();
             }
+        }
+
+        /// <summary>
+        /// Whether a message is shown by the system message box instead of the themed dialog:
+        /// always with the light palette, and with the dark one only for the options that ask
+        /// for a box on another desktop.
+        /// </summary>
+        internal static bool UsesSystemMessageBox(UiTheme theme, MessageBoxOptions options)
+        {
+            if (theme == null)
+                throw new ArgumentNullException(nameof(theme));
+
+            return !theme.IsDark || (options & SystemOnlyOptions) != 0;
         }
     }
 
@@ -87,9 +102,15 @@ namespace ProxiFyreUI.Infrastructure
         // The share of the monitor's working area the dialog may cover.
         private const float MaxScreenShare = 0.8f;
         private const int MinClientWidth = 280;
+        // The classic button size. It is the minimum: the buttons grow with the message font
+        // (see MeasureButtonSize), which follows the Windows text size setting.
         private const int ButtonWidth = 75;
         private const int ButtonHeight = 23;
         private const int ButtonGap = 8;
+        // The room between a caption and the edge of its button, on each side. With the stock
+        // 9pt message font at 100% scaling this gives exactly the classic 75x23 button.
+        private const int ButtonTextMarginX = 8;
+        private const int ButtonTextMarginY = 4;
 
         // The flags a Label draws wrapped, mnemonic-free text with, so the measured block is
         // the block the label needs.
@@ -439,7 +460,9 @@ namespace ProxiFyreUI.Infrastructure
             var scale = CurrentAutoScaleDimensions.Width / AutoScaleDimensions.Width;
 
             var results = GetButtonResults(buttons);
-            var buttonsWidth = results.Length * ButtonWidth + (results.Length - 1) * ButtonGap;
+            // All buttons share one size, large enough for the widest caption in this font.
+            var buttonSize = MeasureButtonSize(results, Font, scale);
+            var buttonsWidth = results.Length * buttonSize.Width + (results.Length - 1) * ButtonGap;
 
             // The room the monitor leaves for the text, in the same units. The dialog must
             // never grow past the screen: the buttons sit at its bottom edge and would become
@@ -447,7 +470,7 @@ namespace ProxiFyreUI.Infrastructure
             var available = GetAvailableClientSize(owner, scale, out var screenScale);
             var maxTextWidth = Math.Max(1, available.Width - textLeft - LayoutPadding);
             var maxTextHeight = Math.Max(1,
-                available.Height - LayoutPadding * 2 - TextButtonGap - ButtonHeight);
+                available.Height - LayoutPadding * 2 - TextButtonGap - buttonSize.Height);
 
             // Measuring with a preferred width wraps long messages instead of producing an
             // absurdly wide dialog. A message too tall for the screen at that width is given
@@ -472,7 +495,7 @@ namespace ProxiFyreUI.Infrastructure
             var clientWidth = Math.Max(MinClientWidth,
                 Math.Max(textLeft + viewWidth + LayoutPadding, buttonsWidth + LayoutPadding * 2));
             var contentHeight = Math.Max(viewHeight, hasIcon ? IconSize : 0);
-            var clientHeight = LayoutPadding + contentHeight + TextButtonGap + ButtonHeight + LayoutPadding;
+            var clientHeight = LayoutPadding + contentHeight + TextButtonGap + buttonSize.Height + LayoutPadding;
 
             if (hasIcon)
             {
@@ -531,13 +554,13 @@ namespace ProxiFyreUI.Infrastructure
             var defaultResult = GetDefaultResult(buttons, defaultButton);
             var cancelResult = GetCancelResult(buttons);
             var buttonX = clientWidth - LayoutPadding - buttonsWidth;
-            var buttonY = clientHeight - LayoutPadding - ButtonHeight;
+            var buttonY = clientHeight - LayoutPadding - buttonSize.Height;
             for (var i = 0; i < results.Length; i++)
             {
-                var button = CreateButton(theme, results[i]);
+                var button = CreateButton(theme, results[i], buttonSize);
                 button.Location = new Point(buttonX, buttonY);
                 button.TabIndex = i;
-                buttonX += ButtonWidth + ButtonGap;
+                buttonX += buttonSize.Width + ButtonGap;
                 Controls.Add(button);
 
                 if (results[i] == defaultResult)
@@ -606,14 +629,37 @@ namespace ProxiFyreUI.Infrastructure
                 Math.Max(ButtonHeight * 4, (int)(area.Height * MaxScreenShare / screenScale)));
         }
 
-        private Button CreateButton(UiTheme theme, DialogResult result)
+        /// <summary>
+        /// The size, in 96 DPI units, every button of a set gets: the classic 75x23, or
+        /// larger when a caption needs more room in the given font. The message font follows
+        /// the Windows text size setting, which the form's DPI scaling knows nothing about,
+        /// so a fixed size would clip the captions of a user who enlarged the text.
+        /// </summary>
+        internal static Size MeasureButtonSize(DialogResult[] results, Font font, float scale)
+        {
+            var width = ButtonWidth;
+            var height = ButtonHeight;
+            foreach (var result in results)
+            {
+                // Measured like a button draws its caption: on one line, with the ampersand
+                // marking the mnemonic instead of taking up room.
+                var caption = TextRenderer.MeasureText(GetButtonText(result), font,
+                    new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine);
+                width = Math.Max(width, (int)Math.Ceiling(caption.Width / scale) + 2 * ButtonTextMarginX);
+                height = Math.Max(height, (int)Math.Ceiling(caption.Height / scale) + 2 * ButtonTextMarginY);
+            }
+
+            return new Size(width, height);
+        }
+
+        private Button CreateButton(UiTheme theme, DialogResult result, Size size)
         {
             var button = new Button
             {
                 Text = GetButtonText(result),
                 // Clicking a button with a DialogResult closes the modal dialog with it.
                 DialogResult = result,
-                Size = new Size(ButtonWidth, ButtonHeight),
+                Size = size,
                 TabStop = true
             };
             // In light mode the button is left stock: assigning BackColor, even to the system
@@ -631,7 +677,7 @@ namespace ProxiFyreUI.Infrastructure
             return button;
         }
 
-        private static string GetButtonText(DialogResult result)
+        internal static string GetButtonText(DialogResult result)
         {
             switch (result)
             {

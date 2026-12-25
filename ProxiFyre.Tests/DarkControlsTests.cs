@@ -673,5 +673,75 @@ namespace ProxiFyre.Tests
                 Assert.That(label.Right, Is.LessThanOrEqualTo(form.ClientSize.Width));
             }
         }
+
+        [Test]
+        public void LightThemeUsesTheSystemMessageBox()
+        {
+            // The light UI keeps the stock message box; only the dark palette needs the
+            // themed dialog, and even then not for a box on another desktop.
+            Assert.That(DarkMessageBox.UsesSystemMessageBox(UiTheme.Light, 0), Is.True);
+            Assert.That(DarkMessageBox.UsesSystemMessageBox(UiTheme.Dark, 0), Is.False);
+            Assert.That(DarkMessageBox.UsesSystemMessageBox(UiTheme.Dark, MessageBoxOptions.RightAlign), Is.False);
+            Assert.That(DarkMessageBox.UsesSystemMessageBox(UiTheme.Dark, MessageBoxOptions.RtlReading), Is.False);
+            Assert.That(DarkMessageBox.UsesSystemMessageBox(UiTheme.Dark, MessageBoxOptions.DefaultDesktopOnly), Is.True);
+            Assert.That(DarkMessageBox.UsesSystemMessageBox(UiTheme.Dark, MessageBoxOptions.ServiceNotification), Is.True);
+        }
+
+        [Test]
+        public void MessageBoxButtonsGrowWithTheMessageFont()
+        {
+            var results = DarkMessageBoxForm.GetButtonResults(MessageBoxButtons.YesNoCancel);
+            using (var message = SystemFonts.MessageBoxFont)
+            using (var stock = new Font(message.FontFamily, 9f))
+            using (var large = new Font(message.FontFamily, 18f))
+            {
+                var stockSize = DarkMessageBoxForm.MeasureButtonSize(results, stock, 1f);
+                var largeSize = DarkMessageBoxForm.MeasureButtonSize(results, large, 1f);
+
+                // Never smaller than the classic button.
+                Assert.That(stockSize.Width, Is.GreaterThanOrEqualTo(75));
+                Assert.That(stockSize.Height, Is.GreaterThanOrEqualTo(23));
+
+                // A font enlarged through the Windows text size setting must not be clipped.
+                Assert.That(largeSize.Height, Is.GreaterThan(stockSize.Height));
+                foreach (var result in results)
+                {
+                    var caption = TextRenderer.MeasureText(DarkMessageBoxForm.GetButtonText(result), large,
+                        new System.Drawing.Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine);
+                    Assert.That(largeSize.Width, Is.GreaterThan(caption.Width));
+                    Assert.That(largeSize.Height, Is.GreaterThan(caption.Height));
+                }
+
+                // The size is returned in 96 DPI units: at 200% the same pixels are half as many.
+                var scaled = DarkMessageBoxForm.MeasureButtonSize(results, large, 2f);
+                Assert.That(scaled.Height, Is.LessThan(largeSize.Height));
+            }
+        }
+
+        [Test]
+        public void MessageBoxButtonsShareOneSizeAndFitTheirCaptions()
+        {
+            using (var form = new DarkMessageBoxForm(
+                "Save despite these warnings?", "Configuration warnings", MessageBoxButtons.YesNoCancel,
+                MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2))
+            {
+                var buttons = form.Controls.OfType<Button>().OrderBy(button => button.Left).ToArray();
+                Assert.That(buttons.Length, Is.EqualTo(3));
+                foreach (var button in buttons)
+                {
+                    var caption = TextRenderer.MeasureText(button.Text, button.Font,
+                        new System.Drawing.Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine);
+                    Assert.That(button.Size, Is.EqualTo(buttons[0].Size));
+                    Assert.That(button.Width, Is.GreaterThan(caption.Width));
+                    Assert.That(button.Height, Is.GreaterThan(caption.Height));
+                    Assert.That(button.Bottom, Is.LessThanOrEqualTo(form.ClientSize.Height));
+                }
+
+                // In order, without overlapping, inside the dialog.
+                Assert.That(buttons[1].Left, Is.GreaterThanOrEqualTo(buttons[0].Right));
+                Assert.That(buttons[2].Left, Is.GreaterThanOrEqualTo(buttons[1].Right));
+                Assert.That(buttons[2].Right, Is.LessThanOrEqualTo(form.ClientSize.Width));
+            }
+        }
     }
 }
