@@ -57,6 +57,8 @@ namespace ProxiFyreUI.Forms
         private bool _updateCheckInProgress;
         // Why the check started with "Check now" failed. Cleared when another check starts.
         private string _updateCheckError;
+        // Whether the last finished check was an automatic one that failed.
+        private bool _automaticUpdateCheckFailed;
         private UiTheme _theme = UiTheme.Light;
 
         public MainForm()
@@ -2630,6 +2632,7 @@ namespace ProxiFyreUI.Forms
             // If saving fails, the status strip says so and the choice still holds for this run.
             _settings.CheckForUpdates = checkForUpdatesCheckBox.Checked;
             TrySaveSettings();
+            RefreshUpdateControls();
             await CheckForUpdatesIfDueAsync();
         }
 
@@ -2641,8 +2644,8 @@ namespace ProxiFyreUI.Forms
 
         /// <summary>
         /// Asks for the latest release and shows the result on the Settings tab. An automatic
-        /// check that fails stays quiet and is due again at the next hourly tick; one the user
-        /// asked for says what went wrong.
+        /// check that fails is only noted there and is due again at the next hourly tick; one the
+        /// user asked for says what went wrong.
         /// </summary>
         private async Task CheckForUpdatesAsync(bool requestedByUser)
         {
@@ -2669,6 +2672,7 @@ namespace ProxiFyreUI.Forms
             if (_cleanedUp || Disposing || IsDisposed)
                 return;
 
+            _automaticUpdateCheckFailed = latest == null && !requestedByUser;
             if (latest != null)
             {
                 _settings.LastUpdateCheckUtc = DateTime.UtcNow;
@@ -2703,7 +2707,7 @@ namespace ProxiFyreUI.Forms
                 ? _guiVersion
                 : _guiVersion + " (" + ReleaseVersion.Format(available) + " is available)";
             updateStatusLabel.Text = _updateCheckInProgress ? "Checking for a new release…" :
-                _updateCheckError ?? _updatePolicy.Describe(_settings);
+                _updateCheckError ?? _updatePolicy.Describe(_settings, _automaticUpdateCheckFailed);
             updateStatusLabel.ForeColor = !_updateCheckInProgress && _updateCheckError != null
                 ? _theme.Error
                 : _theme.Text;

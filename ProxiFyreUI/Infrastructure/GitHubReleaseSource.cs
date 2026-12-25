@@ -58,7 +58,8 @@ namespace ProxiFyreUI.Infrastructure
             // GitHub refuses requests without a User-Agent.
             _client.DefaultRequestHeaders.Add("User-Agent", "ProxiFyreUI");
             _client.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
-            _client.DefaultRequestHeaders.Add("X-GitHub-Api-Version", "2022-11-28");
+            // No X-GitHub-Api-Version: GitHub answers 410 to a version it has retired, which would
+            // end the check in every installed copy. Without it the oldest supported one is used.
         }
 
         internal static HttpClientHandler CreateHandler()

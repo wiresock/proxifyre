@@ -112,7 +112,23 @@ namespace ProxiFyreUI.Infrastructure
                    !IsAtMost(GetAvailableVersion(settings), settings.NotifiedReleaseVersion);
         }
 
-        internal string Describe(UiSettings settings)
+        /// <summary>
+        /// The result shown on the Settings tab. A failed automatic check is only noted, because
+        /// being offline is ordinary and the check is repeated by itself.
+        /// </summary>
+        internal string Describe(UiSettings settings, bool lastAutomaticCheckFailed = false)
+        {
+            // With the daily check turned off, nothing would be repeated.
+            if (!lastAutomaticCheckFailed || !settings.CheckForUpdates)
+                return DescribeResult(settings);
+            const string note = "The last automatic check did not succeed; " +
+                                "it is repeated every hour.";
+            return settings.LastUpdateCheckUtc == null && GetAvailableVersion(settings) == null
+                ? note
+                : DescribeResult(settings) + " " + note;
+        }
+
+        private string DescribeResult(UiSettings settings)
         {
             var available = GetAvailableVersion(settings);
             if (available != null)

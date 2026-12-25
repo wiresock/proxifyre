@@ -127,6 +127,27 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void FailedAutomaticCheckIsNotedNextToTheLastResult()
+        {
+            var policy = new UpdateCheckPolicy(new Version(2, 12, 0));
+            var settings = new UiSettings();
+            Assert.That(policy.Describe(settings, true),
+                Does.StartWith("The last automatic check").And.Not.Contain("Not checked yet"));
+
+            settings.LastUpdateCheckUtc = Now;
+            Assert.That(policy.Describe(settings, true),
+                Does.StartWith("No newer version.").And.Contain("The last automatic check"));
+
+            settings.LatestReleaseVersion = "2.13.0";
+            Assert.That(policy.Describe(settings, true),
+                Does.StartWith("Version 2.13.0 is available.").And.Contain("The last automatic check"));
+
+            settings.CheckForUpdates = false;
+            Assert.That(policy.Describe(settings, true), Is.EqualTo(policy.Describe(settings)),
+                "nothing is repeated when the daily check is off");
+        }
+
+        [Test]
         public void VersionIsTakenFromTheTagName()
         {
             Assert.That(GitHubReleaseSource.ParseLatestVersion(
@@ -174,6 +195,8 @@ namespace ProxiFyre.Tests
                 "https://api.github.com/repos/wiresock/proxifyre/releases/latest"));
             Assert.That(sent.Headers.UserAgent.ToString(), Is.EqualTo("ProxiFyreUI"));
             Assert.That(sent.Headers.Authorization, Is.Null);
+            // A pinned version stops working when GitHub retires it.
+            Assert.That(sent.Headers.Contains("X-GitHub-Api-Version"), Is.False);
         }
 
         [TestCase(HttpStatusCode.Forbidden, "Try again later")]
@@ -265,20 +288,36 @@ namespace ProxiFyre.Tests
 
         [Test]
         [Apartment(ApartmentState.STA)]
-        public void OnlyARequestedCheckReportsAFailure()
+        public void AutomaticFailureIsNotedAndARequestedOneIsExplained()
         {
-            WithMainForm(new StubReleaseSource(() => throw new UpdateCheckException("No network.")),
+            var offline = true;
+            WithMainForm(new StubReleaseSource(() => offline
+                    ? throw new UpdateCheckException("No network.")
+                    : new Version(1, 0, 0)),
                 (form, store) =>
                 {
                     var status = Field<Label>(form, "updateStatusLabel");
+                    var normalColor = status.ForeColor;
                     CheckForUpdates(form, false);
-                    Assert.That(status.Text, Is.EqualTo("Not checked yet."));
+                    Assert.That(status.Text, Does.StartWith("The last automatic check"));
+                    Assert.That(status.Text, Does.Not.Contain("No network."));
+                    Assert.That(status.ForeColor, Is.EqualTo(normalColor), "a note, not an error");
 
                     CheckForUpdates(form, true);
                     Assert.That(status.Text, Is.EqualTo("No network."));
+                    Assert.That(status.ForeColor, Is.Not.EqualTo(normalColor));
                     Assert.That(Field<Button>(form, "checkForUpdatesButton").Enabled, Is.True);
                     Assert.That(store.Load().LastUpdateCheckUtc, Is.Null,
                         "a failed check is due again");
+
+                    CheckForUpdates(form, false);
+                    Field<CheckBox>(form, "checkForUpdatesCheckBox").Checked = false;
+                    Assert.That(status.Text, Is.EqualTo("Not checked yet."), "no more automatic checks");
+
+                    offline = false;
+                    Field<CheckBox>(form, "checkForUpdatesCheckBox").Checked = true;
+                    Assert.That(status.Text, Does.StartWith("No newer version."));
+                    Assert.That(status.Text, Does.Not.Contain("The last automatic check"));
                 });
         }
 
