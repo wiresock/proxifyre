@@ -129,6 +129,7 @@ namespace ProxiFyreUI.Infrastructure
         private readonly Font _font;
         private Bitmap _iconBitmap;
         private Panel _scrollPanel;
+        private Label _messageLabel;
         private readonly string _messageText;
         private readonly MessageBoxButtons _buttons;
         private readonly MessageBoxIcon _icon;
@@ -198,6 +199,48 @@ namespace ProxiFyreUI.Infrastructure
                 _iconBitmap = null;
                 _font?.Dispose();
             }
+        }
+
+        protected override void OnLoad(EventArgs e)
+        {
+            // Positions the dialog, which can move it to a monitor with another DPI.
+            base.OnLoad(e);
+            FitMessage();
+        }
+
+        protected override void OnDpiChanged(DpiChangedEventArgs e)
+        {
+            base.OnDpiChanged(e);
+            FitMessage();
+        }
+
+        /// <summary>
+        /// Makes room for the message as it wraps now. The layout is measured once, in the
+        /// font for the system DPI; on a monitor with another DPI the label and the font are
+        /// scaled separately, and text widths do not scale linearly, so a line can wrap once
+        /// more than measured and push the last one out of the label.
+        /// </summary>
+        internal void FitMessage()
+        {
+            var needed = TextRenderer.MeasureText(_messageLabel.Text, _messageLabel.Font,
+                new Size(_messageLabel.Width, int.MaxValue), TextMeasureFlags).Height;
+            var missing = needed - _messageLabel.Height;
+            if (missing <= 0)
+                return;
+
+            _messageLabel.Height = needed;
+            // Inside the scrolling area only the scroll range grows.
+            if (_scrollPanel != null)
+                return;
+
+            foreach (Control control in Controls)
+            {
+                if (control is Button)
+                    control.Top += missing;
+            }
+            // Grow in both directions, so the dialog stays centered.
+            Top -= missing / 2;
+            ClientSize = new Size(ClientSize.Width, ClientSize.Height + missing);
         }
 
         protected override void OnShown(EventArgs e)
@@ -461,6 +504,7 @@ namespace ProxiFyreUI.Infrastructure
                 // Draw with the renderer the text was measured with.
                 UseCompatibleTextRendering = false
             };
+            _messageLabel = label;
             if (scrolls)
             {
                 label.Location = Point.Empty;
