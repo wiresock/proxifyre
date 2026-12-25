@@ -281,6 +281,138 @@ namespace ProxiFyre.Tests
             }
         }
 
+        // Gives the tests access to the protected drawing members.
+        private sealed class ProbedComboBox : ComboBox
+        {
+            public void DrawItemOn(Graphics graphics, Rectangle bounds, int index)
+            {
+                OnDrawItem(new DrawItemEventArgs(graphics, Font, bounds, index, DrawItemState.None));
+            }
+        }
+
+        private sealed class ProbedTextBox : DarkTextBox
+        {
+            public void PaintOn(Graphics graphics)
+            {
+                using (var e = new PaintEventArgs(graphics, ClientRectangle))
+                    OnPaint(e);
+            }
+        }
+
+        [Test]
+        public void DarkComboBoxShowsAnAmpersandInAnItem()
+        {
+            using (var comboBox = new ProbedComboBox())
+            {
+                comboBox.DropDownStyle = ComboBoxStyle.DropDownList;
+                comboBox.Items.Add("MMMM");
+                comboBox.Items.Add("MM&MM");
+                UiTheme.Dark.ApplyTo(comboBox);
+
+                // Taken as a mnemonic marker, the ampersand would not be drawn and both items
+                // would be equally wide.
+                Assert.That(RightmostInk(comboBox, 1), Is.GreaterThan(RightmostInk(comboBox, 0)));
+            }
+        }
+
+        private static int RightmostInk(ProbedComboBox comboBox, int index)
+        {
+            using (var bitmap = new Bitmap(200, 24))
+            using (var graphics = Graphics.FromImage(bitmap))
+            {
+                comboBox.DrawItemOn(graphics, new Rectangle(Point.Empty, bitmap.Size), index);
+                var background = UiTheme.Dark.Surface.ToArgb();
+                for (var x = bitmap.Width - 1; x >= 0; x--)
+                {
+                    for (var y = 0; y < bitmap.Height; y++)
+                    {
+                        if (bitmap.GetPixel(x, y).ToArgb() != background)
+                            return x;
+                    }
+                }
+                return -1;
+            }
+        }
+
+        [Test]
+        public void DisabledDarkTextBoxDoesNotCutOffDescendersWhenScaled()
+        {
+            var previous = UiTheme.Current;
+            try
+            {
+                UiTheme.Current = UiTheme.Dark;
+                // The 23px box, its padding and the 9pt font as they are at 150% scaling.
+                var actual = LowestInkOfDisabledText(34);
+
+                Assert.That(actual, Is.GreaterThan(0));
+                Assert.That(actual, Is.EqualTo(LowestInkOfDisabledText(80)));
+            }
+            finally
+            {
+                UiTheme.Current = previous;
+            }
+        }
+
+        private static int LowestInkOfDisabledText(int height)
+        {
+            using (var font = new Font("Segoe UI", 13.5f))
+            using (var textBox = new ProbedTextBox())
+            using (var bitmap = new Bitmap(200, height))
+            using (var graphics = Graphics.FromImage(bitmap))
+            {
+                textBox.Font = font;
+                textBox.Padding = new Padding(8, 6, 8, 6);
+                textBox.Size = bitmap.Size;
+                textBox.Text = "gypq[]";
+                textBox.Enabled = false;
+
+                graphics.Clear(textBox.BackColor);
+                textBox.PaintOn(graphics);
+
+                // Inside the border.
+                for (var y = height - 2; y > 0; y--)
+                {
+                    for (var x = 1; x < bitmap.Width - 1; x++)
+                    {
+                        if (bitmap.GetPixel(x, y).ToArgb() != textBox.BackColor.ToArgb())
+                            return y;
+                    }
+                }
+                return -1;
+            }
+        }
+
+        [Test]
+        public void MessageBoxMakesRoomWhenItsTextWrapsMoreThanMeasured()
+        {
+            using (var form = new DarkMessageBoxForm(
+                "Uninstall the ProxiFyre Windows service? The configuration and the logs are kept.",
+                "Uninstall service", MessageBoxButtons.YesNo, MessageBoxIcon.Warning,
+                MessageBoxDefaultButton.Button2))
+            using (var largerFont = new Font(form.Font.FontFamily, form.Font.Size * 2f))
+            {
+                var label = form.Controls.OfType<Label>().Single();
+                var fittingHeight = label.Height;
+                form.FitMessage();
+                Assert.That(label.Height, Is.EqualTo(fittingHeight), "a fitting label must be left alone");
+
+                // Stands in for a DPI change after which the text needs more lines.
+                label.Font = largerFont;
+                form.FitMessage();
+
+                var needed = TextRenderer.MeasureText(label.Text, label.Font,
+                    new Size(label.Width, int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPrefix);
+                Assert.That(label.Height, Is.GreaterThan(fittingHeight));
+                Assert.That(label.Height, Is.GreaterThanOrEqualTo(needed.Height));
+                foreach (var button in form.Controls.OfType<Button>())
+                {
+                    Assert.That(button.Top, Is.GreaterThanOrEqualTo(label.Bottom));
+                    Assert.That(form.ClientRectangle.Contains(button.Bounds), Is.True);
+                }
+            }
+        }
+
         [Test]
         public void MessageBoxExposesItsMessageToAssistiveTechnology()
         {

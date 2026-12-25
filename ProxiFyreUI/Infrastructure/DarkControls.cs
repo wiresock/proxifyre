@@ -378,8 +378,12 @@ namespace ProxiFyreUI.Infrastructure
             if (text.Length == 0)
                 return;
 
+            // A single line may run down to the border: the inner box keeps its preferred
+            // height and extends into the bottom padding too, and at display scaling above
+            // 100% the font's line is taller than what the scaled padding leaves.
+            var bottom = InnerTextBox.Multiline ? Padding.Bottom : 1;
             var bounds = new Rectangle(
-                Padding.Left, Padding.Top, Width - Padding.Horizontal, Height - Padding.Vertical);
+                Padding.Left, Padding.Top, Width - Padding.Horizontal, Height - Padding.Top - bottom);
             if (InnerTextBox.IsHandleCreated)
             {
                 var margins = SendMessage(InnerTextBox.Handle, EmGetMargins, IntPtr.Zero, IntPtr.Zero).ToInt64();

@@ -514,6 +514,12 @@ namespace ProxiFyreUI.Infrastructure
             }
         }
 
+        // Items are data (rule ids, application paths), not captions: an ampersand is shown
+        // as is, like the stock combo box does, instead of marking a mnemonic.
+        private const TextFormatFlags ComboBoxItemFlags =
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+
         private void OnComboBoxDrawItem(object sender, DrawItemEventArgs e)
         {
             var comboBox = (ComboBox)sender;
@@ -537,7 +543,7 @@ namespace ProxiFyreUI.Infrastructure
                 using (var background = new SolidBrush(enabled ? Surface : Color.FromArgb(0x23, 0x24, 0x26)))
                     e.Graphics.FillRectangle(background, e.Bounds);
                 TextRenderer.DrawText(e.Graphics, text, comboBox.Font, e.Bounds, enabled ? Text : SubtleText,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    ComboBoxItemFlags);
                 return;
             }
 
@@ -550,7 +556,7 @@ namespace ProxiFyreUI.Infrastructure
                 e.Graphics.FillRectangle(background, e.Bounds);
             var textColor = highlighted ? SelectionText : Text;
             TextRenderer.DrawText(e.Graphics, text, comboBox.Font, e.Bounds, textColor,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                ComboBoxItemFlags);
         }
 
         [DllImport("dwmapi.dll", PreserveSig = true)]
