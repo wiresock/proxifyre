@@ -489,6 +489,19 @@ namespace ProxiFyreUI.Infrastructure
         }
 
         /// <summary>
+        /// Shows every open form that is still cloaked, however far it is painted. For an
+        /// exception that interrupts <see cref="PaintAndUncloak"/>, on the UI thread.
+        /// </summary>
+        internal static void UncloakOpenForms()
+        {
+            foreach (Form form in Application.OpenForms)
+            {
+                if (form.IsHandleCreated)
+                    SetCloak(form.Handle, false);
+            }
+        }
+
+        /// <summary>
         /// Cloaks or uncloaks a window: a cloaked window is visible to itself and paints as
         /// usual, but the desktop window manager does not show it. Returns false where that is
         /// not supported (Windows 7); the window is then simply shown as it is painted.

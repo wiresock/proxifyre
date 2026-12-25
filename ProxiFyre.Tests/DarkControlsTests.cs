@@ -559,6 +559,42 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void FormIsUncloakedForTheMessageAboutAFailedFirstPaint()
+        {
+            var cloakedStates = new List<bool>();
+            using (var form = CreateFormWithChild(new List<bool>()))
+            {
+                var failures = 0;
+                form.Controls[0].Paint += (sender, e) =>
+                {
+                    if (failures++ == 0)
+                        throw new InvalidOperationException("The first paint fails.");
+                };
+                // What Program.OnThreadException does before it shows the message box.
+                ThreadExceptionEventHandler handler = (sender, e) =>
+                {
+                    cloakedStates.Add(IsCloaked(form));
+                    UiTheme.UncloakOpenForms();
+                    cloakedStates.Add(IsCloaked(form));
+                };
+                Application.ThreadException += handler;
+                try
+                {
+                    UiTheme.Dark.ApplyTo(form);
+                    form.Show();
+                    Application.DoEvents();
+                }
+                finally
+                {
+                    Application.ThreadException -= handler;
+                }
+
+                Assert.That(cloakedStates, Is.EqualTo(new[] { true, false }));
+                Assert.That(IsCloaked(form), Is.False);
+            }
+        }
+
+        [Test]
         public void LightFormIsNeverCloaked()
         {
             var cloakedAtChildPaint = new List<bool>();
