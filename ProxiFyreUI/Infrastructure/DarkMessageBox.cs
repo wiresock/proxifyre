@@ -195,18 +195,12 @@ namespace ProxiFyreUI.Infrastructure
 
             BackColor = _isDark ? theme.Background : SystemColors.Control;
             ForeColor = _isDark ? theme.Text : SystemColors.ControlText;
+            theme.PrepareForm(this);
 
             BuildLayout(theme, _messageText, buttons, icon, defaultButton, owner);
 
             ResumeLayout(false);
             PerformLayout();
-        }
-
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            if (_isDark)
-                UiTheme.SetImmersiveDarkMode(Handle, true);
         }
 
         protected override void Dispose(bool disposing)

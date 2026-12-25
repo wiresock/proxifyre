@@ -119,16 +119,10 @@ namespace ProxiFyreUI.Forms
 
         protected override async void OnShown(EventArgs e)
         {
+            // In the dark theme this paints and uncloaks the window (UiTheme.PrepareForm), so
+            // it has to come before the initialization, which can show a message box.
             base.OnShown(e);
             await InitializeAsync();
-        }
-
-        protected override void OnHandleCreated(EventArgs e)
-        {
-            base.OnHandleCreated(e);
-            // The title bar / window frame are drawn by the desktop window manager, so the dark
-            // mode must be requested once the native handle exists.
-            _theme.ApplyToForm(this);
         }
 
         private async Task InitializeAsync()
@@ -2765,8 +2759,11 @@ namespace ProxiFyreUI.Forms
 
         private void ShowMainWindow()
         {
-            Show();
-            WindowState = FormWindowState.Normal;
+            _theme.ShowAgain(this, () =>
+            {
+                Show();
+                WindowState = FormWindowState.Normal;
+            });
             BringToFront();
             Activate();
         }

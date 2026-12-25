@@ -160,6 +160,9 @@ namespace ProxiFyreUI
 
         private static void OnThreadException(object sender, ThreadExceptionEventArgs e)
         {
+            // The message box below is owned by the active window and inherits its cloak. If a
+            // window fails while its first frame is painted, the message would be invisible.
+            UiTheme.UncloakOpenForms();
             ShowFatalError(e.Exception);
         }
 
