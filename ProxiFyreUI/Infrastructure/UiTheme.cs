@@ -138,18 +138,29 @@ namespace ProxiFyreUI.Infrastructure
         /// </summary>
         public static UiTheme Resolve(UiThemeMode mode)
         {
-            return Resolve(mode, SystemInformation.HighContrast, GetSystemUsesDarkTheme);
+            return Resolve(mode, SystemInformation.HighContrast, GetSystemUsesDarkTheme, GetWindowsBuildNumber());
         }
+
+        /// <summary>
+        /// Windows 10 version 1809, the first build on which the window frame and title bar
+        /// can be drawn dark (see <see cref="SetImmersiveDarkMode"/>).
+        /// </summary>
+        internal const int FirstBuildWithDarkWindowFrame = 17763;
 
         /// <summary>
         /// The resolution rule behind <see cref="Resolve(UiThemeMode)"/>, with the Windows
         /// state passed in. When a Windows high-contrast theme is active, System resolves to
         /// the light palette whatever the apps mode says: the light palette is made of system
         /// colors and stock controls, so it follows the user's contrast scheme, while the dark
-        /// palette is fixed RGB values that would override it. An explicit Dark choice is
-        /// still honored.
+        /// palette is fixed RGB values that would override it. System also resolves to the
+        /// light palette on Windows builds before
+        /// <see cref="FirstBuildWithDarkWindowFrame"/>: the apps mode setting is older than
+        /// the dark window frame, and following it there would put a dark client area into a
+        /// light title bar without the user having asked this application for it. An explicit
+        /// Dark choice is still honored in both cases.
         /// </summary>
-        internal static UiTheme Resolve(UiThemeMode mode, bool highContrast, Func<bool> systemUsesDarkTheme)
+        internal static UiTheme Resolve(UiThemeMode mode, bool highContrast, Func<bool> systemUsesDarkTheme,
+            int windowsBuildNumber)
         {
             switch (mode)
             {
@@ -158,7 +169,49 @@ namespace ProxiFyreUI.Infrastructure
                 case UiThemeMode.Light:
                     return Light;
                 default:
-                    return !highContrast && systemUsesDarkTheme() ? Dark : Light;
+                    return !highContrast &&
+                           windowsBuildNumber >= FirstBuildWithDarkWindowFrame &&
+                           systemUsesDarkTheme()
+                        ? Dark
+                        : Light;
+            }
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct OsVersionInfo
+        {
+            public int Size;
+            public int MajorVersion;
+            public int MinorVersion;
+            public int BuildNumber;
+            public int PlatformId;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string ServicePack;
+        }
+
+        [DllImport("ntdll.dll")]
+        private static extern int RtlGetVersion(ref OsVersionInfo versionInfo);
+
+        /// <summary>
+        /// The build number of the running Windows (7601 for Windows 7 SP1, 17763 for
+        /// Windows 10 version 1809), or 0 when it cannot be read. Unlike
+        /// Environment.OSVersion, RtlGetVersion does not depend on the compatibility section
+        /// of the manifest of the process that hosts this assembly.
+        /// </summary>
+        internal static int GetWindowsBuildNumber()
+        {
+            try
+            {
+                var info = new OsVersionInfo { Size = Marshal.SizeOf(typeof(OsVersionInfo)) };
+                return RtlGetVersion(ref info) == 0 ? info.BuildNumber : 0;
+            }
+            catch (EntryPointNotFoundException)
+            {
+                return 0;
+            }
+            catch (DllNotFoundException)
+            {
+                return 0;
             }
         }
 

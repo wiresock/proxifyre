@@ -76,16 +76,40 @@ namespace ProxiFyre.Tests
         [Test]
         public void SystemModeFollowsTheAppsModeUnlessHighContrastIsActive()
         {
-            Assert.That(UiTheme.Resolve(UiThemeMode.System, false, () => true).IsDark, Is.True);
-            Assert.That(UiTheme.Resolve(UiThemeMode.System, false, () => false).IsDark, Is.False);
+            const int build = UiTheme.FirstBuildWithDarkWindowFrame;
+            Assert.That(UiTheme.Resolve(UiThemeMode.System, false, () => true, build).IsDark, Is.True);
+            Assert.That(UiTheme.Resolve(UiThemeMode.System, false, () => false, build).IsDark, Is.False);
 
             // The light palette is system colors and stock controls, so it follows a
             // high-contrast scheme; the dark palette's fixed colors would override it.
-            Assert.That(UiTheme.Resolve(UiThemeMode.System, true, () => true).IsDark, Is.False);
+            Assert.That(UiTheme.Resolve(UiThemeMode.System, true, () => true, build).IsDark, Is.False);
 
             // Explicit choices are honored either way.
-            Assert.That(UiTheme.Resolve(UiThemeMode.Dark, true, () => false).IsDark, Is.True);
-            Assert.That(UiTheme.Resolve(UiThemeMode.Light, false, () => true).IsDark, Is.False);
+            Assert.That(UiTheme.Resolve(UiThemeMode.Dark, true, () => false, build).IsDark, Is.True);
+            Assert.That(UiTheme.Resolve(UiThemeMode.Light, false, () => true, build).IsDark, Is.False);
+        }
+
+        [Test]
+        public void SystemModeStaysLightWhereTheWindowFrameCannotBeDark()
+        {
+            // Windows 10 versions 1607 to 1803 already have the apps mode setting, but their
+            // title bar stays light, so System must not turn the client area dark there.
+            const int firstDarkFrame = UiTheme.FirstBuildWithDarkWindowFrame;
+            Assert.That(UiTheme.Resolve(UiThemeMode.System, false, () => true, firstDarkFrame - 1).IsDark, Is.False);
+            Assert.That(UiTheme.Resolve(UiThemeMode.System, false, () => true, 14393).IsDark, Is.False);
+            // An unreadable build number (0) is treated like an old build.
+            Assert.That(UiTheme.Resolve(UiThemeMode.System, false, () => true, 0).IsDark, Is.False);
+            Assert.That(UiTheme.Resolve(UiThemeMode.System, false, () => true, 22631).IsDark, Is.True);
+
+            // Asking this application for the dark palette is still honored there.
+            Assert.That(UiTheme.Resolve(UiThemeMode.Dark, false, () => false, 7601).IsDark, Is.True);
+        }
+
+        [Test]
+        public void WindowsBuildNumberIsRead()
+        {
+            // Windows 7 (the oldest supported system) is build 7600; a failed read is 0.
+            Assert.That(UiTheme.GetWindowsBuildNumber(), Is.GreaterThanOrEqualTo(7600));
         }
 
         [Test]
