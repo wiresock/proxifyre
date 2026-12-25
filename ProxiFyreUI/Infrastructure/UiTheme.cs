@@ -400,6 +400,106 @@ namespace ProxiFyreUI.Infrastructure
         }
 
         /// <summary>
+        /// Prepares a form's window for this theme. The title bar and the window frame are
+        /// drawn by the desktop window manager and can only be themed once the native handle
+        /// exists, which for a form themed in its constructor is later than this call. In the
+        /// dark theme the form is also kept out of sight until its first frame is painted: a
+        /// new window has no content until its controls have handled their first paint
+        /// messages, one by one, and until then it shows as a white flash that fills in piece
+        /// by piece.
+        /// </summary>
+        internal void PrepareForm(Form form)
+        {
+            ApplyToForm(form);
+            // Shared handlers, removed before they are added, for the same reasons as in
+            // ApplyDarkScrollbars.
+            form.HandleCreated -= DarkFormHandleHandler;
+            form.Shown -= DarkFormShownHandler;
+            if (IsDark)
+            {
+                form.HandleCreated += DarkFormHandleHandler;
+                form.Shown += DarkFormShownHandler;
+            }
+        }
+
+        private static readonly EventHandler DarkFormHandleHandler = OnFormHandleCreatedInDarkMode;
+        private static readonly EventHandler DarkFormShownHandler = OnFormShownInDarkMode;
+
+        private static void OnFormHandleCreatedInDarkMode(object sender, EventArgs e)
+        {
+            var form = (Form)sender;
+            Dark.ApplyToForm(form);
+            // Shown is raised only once. A handle that is re-created later must not be cloaked,
+            // because nothing would uncloak it.
+            if (form.TopLevel && !form.RecreatingHandle)
+                SetCloak(form.Handle, true);
+        }
+
+        // Runs before the form's own work in OnShown (after base.OnShown) and before any later
+        // Shown handler. It has to: a dialog inherits the cloak of its owner, so a message box
+        // shown by that work would be invisible and the application would look hung.
+        private static void OnFormShownInDarkMode(object sender, EventArgs e)
+        {
+            PaintAndUncloak((Form)sender);
+        }
+
+        /// <summary>
+        /// Brings a hidden form back. It has to be painted again, and Shown is not raised for
+        /// it a second time, so in the dark theme it is cloaked here until that is done.
+        /// <paramref name="show"/> makes the form visible.
+        /// </summary>
+        internal void ShowAgain(Form form, Action show)
+        {
+            if (!IsDark || form.Visible || !form.IsHandleCreated)
+            {
+                show();
+                return;
+            }
+
+            SetCloak(form.Handle, true);
+            try
+            {
+                show();
+            }
+            finally
+            {
+                PaintAndUncloak(form);
+            }
+        }
+
+        /// <summary>
+        /// Paints the form and every control in it now, instead of when their paint messages
+        /// arrive, and then lets the desktop window manager show the finished frame.
+        /// </summary>
+        private static void PaintAndUncloak(Form form)
+        {
+            if (!form.IsHandleCreated)
+                return;
+
+            var handle = form.Handle;
+            try
+            {
+                RedrawWindow(handle, IntPtr.Zero, IntPtr.Zero,
+                    RdwInvalidate | RdwErase | RdwAllChildren | RdwUpdateNow);
+            }
+            finally
+            {
+                SetCloak(handle, false);
+            }
+        }
+
+        /// <summary>
+        /// Cloaks or uncloaks a window: a cloaked window is visible to itself and paints as
+        /// usual, but the desktop window manager does not show it. Returns false where that is
+        /// not supported (Windows 7); the window is then simply shown as it is painted.
+        /// </summary>
+        internal static bool SetCloak(IntPtr handle, bool cloak)
+        {
+            int value = cloak ? 1 : 0;
+            return DwmSetWindowAttribute(handle, DwmCloak, ref value, sizeof(int)) == 0;
+        }
+
+        /// <summary>
         /// Sets the DWM immersive dark mode attribute on a window. The documented attribute
         /// (20) exists from Windows 10 2004; builds 1809 to 1909 use the earlier, undocumented
         /// attribute 19 for the same thing, so it is tried when the first one is rejected.
@@ -620,6 +720,16 @@ namespace ProxiFyreUI.Infrastructure
 
         private const int DwmUseImmersiveDarkMode = 20;
         private const int DwmUseImmersiveDarkModeBefore2004 = 19;
+        private const int DwmCloak = 13;
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool RedrawWindow(IntPtr hwnd, IntPtr updateRect, IntPtr updateRegion, uint flags);
+
+        private const uint RdwInvalidate = 0x0001;
+        private const uint RdwErase = 0x0004;
+        private const uint RdwAllChildren = 0x0080;
+        private const uint RdwUpdateNow = 0x0100;
 
         private void ApplyToControlRecursive(Control control)
         {
@@ -700,7 +810,7 @@ namespace ProxiFyreUI.Infrastructure
                     case Form form:
                         form.BackColor = Background;
                         form.ForeColor = Text;
-                        ApplyToForm(form);
+                        PrepareForm(form);
                         break;
                     case DataGridView grid:
                         grid.BackgroundColor = Surface;
@@ -836,7 +946,7 @@ namespace ProxiFyreUI.Infrastructure
                     case Form form:
                         form.BackColor = Color.Empty;
                         form.ForeColor = Color.Empty;
-                        ApplyToForm(form);
+                        PrepareForm(form);
                         break;
                     case DataGridView grid:
                         // DataGridView rejects Color.Empty for these, so restore the stock

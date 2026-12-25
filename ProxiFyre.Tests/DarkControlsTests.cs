@@ -1,6 +1,8 @@
 using NUnit.Framework;
+using ProxiFyreUI.Forms;
 using ProxiFyreUI.Infrastructure;
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -460,6 +462,161 @@ namespace ProxiFyre.Tests
                 // A status strip is system-rendered by default.
                 Assert.That(statusStrip.RenderMode, Is.EqualTo(ToolStripRenderMode.System));
                 Assert.That(numeric.BorderStyle, Is.EqualTo(BorderStyle.Fixed3D));
+            }
+        }
+
+        private const int DwmUseImmersiveDarkMode = 20;
+        private const int DwmCloaked = 14;
+        private const int DwmCloakedByApp = 1;
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+
+        private static bool IsCloaked(Form form)
+        {
+            // Cloaking exists since Windows 8; on Windows 7 windows are shown as they paint.
+            Assume.That(UiTheme.GetWindowsBuildNumber(), Is.GreaterThanOrEqualTo(9200));
+            Assert.That(DwmGetWindowAttribute(form.Handle, DwmCloaked, out var value, sizeof(int)), Is.Zero);
+            return (value & DwmCloakedByApp) != 0;
+        }
+
+        private static Form CreateFormWithChild(List<bool> cloakedAtChildPaint)
+        {
+            var form = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(20, 20) };
+            var child = new Panel { Dock = DockStyle.Fill };
+            child.Paint += (sender, e) => cloakedAtChildPaint.Add(IsCloaked(form));
+            form.Controls.Add(child);
+            return form;
+        }
+
+        [Test]
+        public void DarkFormIsCloakedUntilItsControlsArePainted()
+        {
+            var cloakedAtChildPaint = new List<bool>();
+            using (var form = CreateFormWithChild(cloakedAtChildPaint))
+            {
+                UiTheme.Dark.ApplyTo(form);
+                var cloakedAtShown = true;
+                form.Shown += (sender, e) => cloakedAtShown = IsCloaked(form);
+
+                form.Show();
+                Assert.That(IsCloaked(form), Is.True, "nothing is painted yet");
+                Application.DoEvents();
+
+                Assert.That(cloakedAtChildPaint, Is.Not.Empty);
+                Assert.That(cloakedAtChildPaint[0], Is.True, "the first paint happens out of sight");
+                // A dialog opened from here would inherit the cloak and be invisible.
+                Assert.That(cloakedAtShown, Is.False, "later Shown handlers run with the form uncloaked");
+                Assert.That(IsCloaked(form), Is.False);
+            }
+        }
+
+        [Test]
+        public void DarkFormStaysUncloakedWhenItsHandleIsRecreated()
+        {
+            using (var form = CreateFormWithChild(new List<bool>()))
+            {
+                UiTheme.Dark.ApplyTo(form);
+                form.Show();
+                Application.DoEvents();
+                var firstHandle = form.Handle;
+
+                // Shown is not raised again for the new handle, so nothing would uncloak it.
+                form.ShowInTaskbar = false;
+                Application.DoEvents();
+
+                Assert.That(form.Handle, Is.Not.EqualTo(firstHandle));
+                Assert.That(IsCloaked(form), Is.False);
+            }
+        }
+
+        [Test]
+        public void HiddenDarkFormIsPaintedBeforeItIsShownAgain()
+        {
+            var cloakedAtChildPaint = new List<bool>();
+            using (var form = CreateFormWithChild(cloakedAtChildPaint))
+            {
+                UiTheme.Dark.ApplyTo(form);
+                form.Show();
+                Application.DoEvents();
+                form.Hide();
+                Application.DoEvents();
+                cloakedAtChildPaint.Clear();
+
+                UiTheme.Dark.ShowAgain(form, form.Show);
+
+                Assert.That(form.Visible, Is.True);
+                Assert.That(cloakedAtChildPaint, Is.Not.Empty);
+                Assert.That(cloakedAtChildPaint[0], Is.True);
+                Assert.That(IsCloaked(form), Is.False);
+
+                // A failure while showing must not leave an invisible window behind.
+                form.Hide();
+                Assert.Throws<InvalidOperationException>(() => UiTheme.Dark.ShowAgain(form,
+                    () => throw new InvalidOperationException()));
+                Assert.That(IsCloaked(form), Is.False);
+            }
+        }
+
+        [Test]
+        public void LightFormIsNeverCloaked()
+        {
+            var cloakedAtChildPaint = new List<bool>();
+            using (var form = CreateFormWithChild(cloakedAtChildPaint))
+            {
+                // Going back to the light theme takes the dark theme's handlers off again.
+                UiTheme.Dark.ApplyTo(form);
+                UiTheme.Light.ApplyTo(form);
+
+                form.Show();
+                Assert.That(IsCloaked(form), Is.False);
+                Application.DoEvents();
+                form.Hide();
+                UiTheme.Light.ShowAgain(form, form.Show);
+                Application.DoEvents();
+
+                Assert.That(cloakedAtChildPaint, Is.Not.Empty);
+                Assert.That(cloakedAtChildPaint, Has.None.True);
+            }
+        }
+
+        [Test]
+        public void EveryDarkDialogGetsADarkTitleBarAndIsCloakedAtFirst()
+        {
+            var previous = UiTheme.Current;
+            try
+            {
+                UiTheme.Current = UiTheme.Dark;
+                var forms = new Func<Form>[]
+                {
+                    () => new MainForm(),
+                    () => new InputDialog("Test", "Value:"),
+                    () => new ProcessPickerForm(),
+                    () => new ProxyRuleEditorForm(null, 0, null, false),
+                    () => new DarkMessageBoxForm("Text", "Caption", MessageBoxButtons.OK, MessageBoxIcon.None,
+                        MessageBoxDefaultButton.Button1)
+                };
+                foreach (var create in forms)
+                {
+                    using (var form = create())
+                    {
+                        // The main window resolves the theme from the saved settings.
+                        if (form is MainForm)
+                        {
+                            UiTheme.Current = UiTheme.Dark;
+                            UiTheme.Dark.ApplyTo(form);
+                        }
+
+                        Assert.That(IsCloaked(form), Is.True, form.GetType().Name);
+                        Assert.That(DwmGetWindowAttribute(form.Handle, DwmUseImmersiveDarkMode, out var dark,
+                            sizeof(int)), Is.Zero, form.GetType().Name);
+                        Assert.That(dark, Is.Not.Zero, form.GetType().Name);
+                    }
+                }
+            }
+            finally
+            {
+                UiTheme.Current = previous;
             }
         }
 
