@@ -1,6 +1,7 @@
 using Microsoft.Win32;
 using System;
 using System.Drawing;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Windows.Forms;
@@ -93,6 +94,10 @@ namespace ProxiFyreUI.Infrastructure
         // Hooked to each control's HandleCreated so the OS dark-scrollbar attribute is applied
         // even when the native handle is created after ApplyTo runs (e.g. from the constructor).
         private static readonly EventHandler DarkScrollbarHandler = OnControlHandleCreatedInDarkMode;
+
+        // Protected in Control, and the grids are stock DataGridViews.
+        private static readonly PropertyInfo DoubleBufferedProperty = typeof(Control).GetProperty(
+            "DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic);
 
         private UiTheme(bool isDark)
         {
@@ -813,6 +818,11 @@ namespace ProxiFyreUI.Infrastructure
 
         private void ApplyToControl(Control control)
         {
+            // A grid paints itself cell by cell. A ListBox is painted by Windows, so the property
+            // has no effect on it.
+            if (control is DataGridView)
+                DoubleBufferedProperty.SetValue(control, true, null);
+
             if (IsDark)
             {
                 // Blanket: force every control to a dark surface so no OS-default white shows

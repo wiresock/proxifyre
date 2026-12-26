@@ -3,6 +3,9 @@ using NUnit.Framework;
 using ProxiFyreUI.Infrastructure;
 using System;
 using System.Drawing;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
 
 namespace ProxiFyre.Tests
 {
@@ -152,6 +155,23 @@ namespace ProxiFyre.Tests
         {
             // ITU-R BT.709 relative luminance, 0..1.
             return (0.2126 * color.R + 0.7152 * color.G + 0.0722 * color.B) / 255.0;
+        }
+
+        [Test]
+        [Apartment(ApartmentState.STA)]
+        public void GridsAreDoubleBufferedInBothThemes()
+        {
+            var doubleBuffered = typeof(Control).GetProperty(
+                "DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic);
+            foreach (var theme in new[] { UiTheme.Light, UiTheme.Dark })
+            {
+                using (var grid = new DataGridView())
+                {
+                    theme.ApplyTo(grid);
+
+                    Assert.That(doubleBuffered.GetValue(grid), Is.True);
+                }
+            }
         }
     }
 }

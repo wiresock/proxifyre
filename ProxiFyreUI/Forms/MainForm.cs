@@ -611,14 +611,23 @@ namespace ProxiFyreUI.Forms
 
         private void RefreshExclusionsList(int selectIndex = -1)
         {
-            exclusionsListBox.Items.Clear();
             var exclusions = _workspace.Configuration?.Excludes;
-            if (exclusions == null)
-                return;
-            foreach (var exclusion in exclusions)
-                exclusionsListBox.Items.Add(exclusion ?? "<null entry>");
-            if (selectIndex >= 0 && selectIndex < exclusionsListBox.Items.Count)
-                exclusionsListBox.SelectedIndex = selectIndex;
+            // The list is rebuilt after every change; without this it is drawn empty in between.
+            exclusionsListBox.BeginUpdate();
+            try
+            {
+                exclusionsListBox.Items.Clear();
+                if (exclusions == null)
+                    return;
+                foreach (var exclusion in exclusions)
+                    exclusionsListBox.Items.Add(exclusion ?? "<null entry>");
+                if (selectIndex >= 0 && selectIndex < exclusionsListBox.Items.Count)
+                    exclusionsListBox.SelectedIndex = selectIndex;
+            }
+            finally
+            {
+                exclusionsListBox.EndUpdate();
+            }
             UpdateExclusionButtons();
         }
 
@@ -1017,6 +1026,48 @@ namespace ProxiFyreUI.Forms
             RefreshExclusionsList(Math.Min(index, configuration.Excludes.Count - 1));
         }
 
+        private void ExclusionsListBox_DoubleClick(object sender, EventArgs e)
+        {
+            // A double-click below the last entry is not on the selected one.
+            var index = exclusionsListBox.SelectedIndex;
+            if (index >= 0 && exclusionsListBox.GetItemRectangle(index).Contains(
+                    exclusionsListBox.PointToClient(MousePosition)))
+                EditSelectedExclusion();
+        }
+
+        private void EditSelectedExclusion()
+        {
+            if (ConfigurationMutationBlocked || _workspace.Configuration?.Excludes == null)
+                return;
+
+            var index = exclusionsListBox.SelectedIndex;
+            if (index < 0 || index >= _workspace.Configuration.Excludes.Count)
+                return;
+
+            var configuration = _workspace.Configuration;
+            var currentValue = configuration.Excludes[index] ?? string.Empty;
+            using (var dialog = new InputDialog("Edit exclusion",
+                "Edit the name, path substring, or pattern (C:\\Games\\**):", currentValue,
+                value => InputDialog.RepeatsAnotherEntry(configuration.Excludes, index, value)
+                    ? "An equivalent exclusion already exists."
+                    : null))
+            {
+                if (ShowConfigurationDialog(dialog) != DialogResult.OK || !CanCommitDialogMutation(configuration))
+                    return;
+
+                var updated = dialog.Value;
+                if (string.IsNullOrWhiteSpace(updated))
+                    return;
+
+                if (string.Equals(currentValue, updated, StringComparison.Ordinal))
+                    return;
+
+                configuration.Excludes[index] = updated;
+                MarkConfigurationChanged();
+                RefreshExclusionsList(index);
+            }
+        }
+
         private void ExclusionsListBox_KeyDown(object sender, KeyEventArgs e)
         {
             if (ConfigurationMutationBlocked)
@@ -1027,6 +1078,11 @@ namespace ProxiFyreUI.Forms
             if (e.KeyCode == Keys.Delete)
             {
                 RemoveExclusionButton_Click(sender, EventArgs.Empty);
+                e.Handled = true;
+            }
+            else if (e.KeyData == Keys.F2)
+            {
+                EditSelectedExclusion();
                 e.Handled = true;
             }
         }

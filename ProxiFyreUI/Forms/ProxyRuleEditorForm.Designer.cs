@@ -140,6 +140,8 @@ namespace ProxiFyreUI.Forms
             this.applicationsListBox.Size = new System.Drawing.Size(796, 64);
             this.applicationsListBox.TabIndex = 0;
             this.applicationsListBox.SelectedIndexChanged += new System.EventHandler(this.ApplicationsListBox_SelectedIndexChanged);
+            this.applicationsListBox.DoubleClick += new System.EventHandler(this.ApplicationsListBox_DoubleClick);
+            this.applicationsListBox.KeyDown += new System.Windows.Forms.KeyEventHandler(this.ApplicationsListBox_KeyDown);
             this.addRunningProcessButton.Location = new System.Drawing.Point(12, 96);
             this.addRunningProcessButton.Name = "addRunningProcessButton";
             this.addRunningProcessButton.Size = new System.Drawing.Size(132, 27);
