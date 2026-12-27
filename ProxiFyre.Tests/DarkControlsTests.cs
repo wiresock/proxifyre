@@ -337,6 +337,43 @@ namespace ProxiFyre.Tests
         }
 
         [Test]
+        public void TextBoxShowsTheWholeLineOfTheWindowFont(
+            [Values(1F, 1.25F, 1.5F, 1.75F, 2F, 2.5F, 3F)] float scale,
+            [Values(false, true)] bool dark)
+        {
+            var previous = UiTheme.Current;
+            try
+            {
+                UiTheme.Current = dark ? UiTheme.Dark : UiTheme.Light;
+                using (var font = new Font("Segoe UI", 9F * scale))
+                using (var form = new Form())
+                using (var textBox = new DarkTextBox { Size = new Size(200, 23) })
+                using (var stock = new TextBox { BorderStyle = textBox.InnerTextBox.BorderStyle })
+                {
+                    // The designer's order: the controls join the window while it still has the
+                    // default font, which has a shorter line, and the window gets its own later.
+                    form.Controls.Add(stock);
+                    form.Controls.Add(textBox);
+                    form.Font = font;
+                    textBox.Scale(new SizeF(scale, scale));
+
+                    var inner = textBox.InnerTextBox;
+                    Assert.Multiple(() =>
+                    {
+                        Assert.That(inner.Font, Is.EqualTo(font));
+                        Assert.That(inner.Height, Is.GreaterThanOrEqualTo(font.Height));
+                        Assert.That(inner.Height, Is.EqualTo(stock.Height));
+                        Assert.That(inner.Bottom, Is.LessThanOrEqualTo(textBox.ClientSize.Height));
+                    });
+                }
+            }
+            finally
+            {
+                UiTheme.Current = previous;
+            }
+        }
+
+        [Test]
         public void DisabledDarkTextBoxDoesNotCutOffDescendersWhenScaled()
         {
             var previous = UiTheme.Current;
