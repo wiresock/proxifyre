@@ -214,7 +214,10 @@ namespace ProxiFyreUI.Infrastructure
             // RefreshThemeColors keeps its BackColor in sync with the panel's surface and the
             // two are visually indistinguishable.
 
-            FontChanged += (s, e) => { InnerTextBox.Font = Font; };
+            // The inner box inherits this panel's font; do not assign it. An assignment from the
+            // panel's FontChanged comes before WinForms passes the change on and stops it there,
+            // so the inner box would draw with the new font at the height of the default one and
+            // cut off the bottom of the text.
             EnabledChanged += (s, e) => { InnerTextBox.Enabled = Enabled; RefreshThemeColors(); Invalidate(); };
 
             InnerTextBox.Enter += (s, e) => Invalidate();
