@@ -347,32 +347,47 @@ namespace ProxiFyreUI.Forms
 
         private void AddFolderButton_Click(object sender, EventArgs e)
         {
-            using (var dialog = new FolderBrowserDialog
+            string folder;
+            try
             {
-                Description = "Select a folder. Every program in it and in its subfolders will match this rule.",
-                ShowNewFolderButton = false
-            })
-            {
-                if (dialog.ShowDialog(this) == DialogResult.OK && !string.IsNullOrWhiteSpace(dialog.SelectedPath))
+                using (var dialog = new FolderPickerDialog
                 {
-                    var pattern = ApplicationMatchPattern.ToDirectoryPattern(dialog.SelectedPath);
-                    if (ApplicationMatchPattern.IsDriveRootDirectoryPattern(pattern))
-                    {
-                        var confirm = DarkMessageBox.Show(
-                            this,
-                            "The selected folder is the root of a drive, so this rule will match every program on that drive (" +
-                            pattern + "). Add it anyway?",
-                            "Add a whole drive",
-                            MessageBoxButtons.YesNo,
-                            MessageBoxIcon.Warning,
-                            MessageBoxDefaultButton.Button2);
-                        if (confirm != DialogResult.Yes)
-                            return;
-                    }
-
-                    AddApplications(new[] { pattern });
+                    Title = "Select a folder. Every program in it and in its subfolders will match this rule."
+                })
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+                        return;
+                    folder = dialog.SelectedPath;
                 }
             }
+            catch (Exception ex)
+            {
+                DarkMessageBox.Show(
+                    this,
+                    "Windows could not open the folder dialog (0x" + ex.HResult.ToString("X8") +
+                    "). Use \"Add manually\" and enter the folder as C:\\Folder\\**.",
+                    "Add folder",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+                return;
+            }
+
+            var pattern = ApplicationMatchPattern.ToDirectoryPattern(folder);
+            if (ApplicationMatchPattern.IsDriveRootDirectoryPattern(pattern))
+            {
+                var confirm = DarkMessageBox.Show(
+                    this,
+                    "The selected folder is the root of a drive, so this rule will match every program on that drive (" +
+                    pattern + "). Add it anyway?",
+                    "Add a whole drive",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2);
+                if (confirm != DialogResult.Yes)
+                    return;
+            }
+
+            AddApplications(new[] { pattern });
         }
 
         private void AddManualButton_Click(object sender, EventArgs e)

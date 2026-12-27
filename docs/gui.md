@@ -177,7 +177,7 @@ On a Windows test machine with the appropriate driver and administrator access:
    fixed-volume location described above. Launch `ProxiFyreUI.exe`, resolve a separately located
    protected engine, and load the sample configuration.
 3. Add, edit, duplicate, delete, and reorder rules. Confirm a catch-all saves as `"appNames": [""]`.
-   Use **Add folder...** on a folder and confirm the entry is `<folder>\**` and that a program started from a subfolder of it is routed by that rule. Add `C:/Windows/System32/curl.exe` manually and confirm it is saved as typed and routes `curl.exe`.
+   Use **Add folder...** and confirm that it opens the same kind of Windows dialog as **Add full path**, that canceling it adds nothing, and that choosing a drive root asks for confirmation. Choose a folder and confirm the entry is `<folder>\**` and that a program started from a subfolder of it is routed by that rule. Add `C:/Windows/System32/curl.exe` manually and confirm it is saved as typed and routes `curl.exe`.
 4. Confirm TLS fields and deliberately added unknown JSON fields survive load/save.
 5. Modify the live JSON externally and verify that save presents conflict choices.
 6. Verify service-not-installed state, then install/start/stop/restart the service where safe.
