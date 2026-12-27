@@ -91,6 +91,7 @@
     <Compile Include="DnsConfigurationTests.cs" />
     <Compile Include="EngineLocatorTests.cs" />
     <Compile Include="EngineCommandLinePolicyTests.cs" />
+    <Compile Include="FolderPickerDialogTests.cs" />
     <Compile Include="HighDpiLayoutTests.cs" />
     <Compile Include="IncludeChildrenConfigurationTests.cs" />
     <Compile Include="InvalidCertificateConfirmationPolicyTests.cs" />

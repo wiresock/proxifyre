@@ -63,6 +63,7 @@
     <Compile Include="Infrastructure\DesktopShellLauncher.cs" />
     <Compile Include="Infrastructure\DiagnosticsBuilder.cs" />
     <Compile Include="Infrastructure\EngineLocator.cs" />
+    <Compile Include="Infrastructure\FolderPickerDialog.cs" />
     <Compile Include="Infrastructure\GitHubReleaseSource.cs" />
     <Compile Include="Infrastructure\InvalidCertificateConfirmationPolicy.cs" />
     <Compile Include="Infrastructure\LogTailer.cs" />
