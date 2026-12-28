@@ -524,25 +524,24 @@ namespace ProxiFyreUI.Infrastructure
             _messageLabel = label;
             if (scrolls)
             {
-                label.Location = Point.Empty;
-                label.Size = new Size(textArea.Width - scrollBarWidth, textSize.Height);
                 _scrollPanel = new Panel
                 {
                     AutoScroll = true,
-                    Bounds = textArea,
                     BackColor = BackColor,
                     TabStop = false
                 };
+                Controls.Add(_scrollPanel);
+                _scrollPanel.Bounds = textArea;
                 _scrollPanel.Controls.Add(label);
+                label.Bounds = new Rectangle(0, 0, textArea.Width - scrollBarWidth, textSize.Height);
                 // Gives the panel's native scrollbar the dark theme.
                 if (_isDark)
                     theme.ApplyTo(_scrollPanel);
-                Controls.Add(_scrollPanel);
             }
             else
             {
-                label.Bounds = textArea;
                 Controls.Add(label);
+                label.Bounds = textArea;
             }
 
             var defaultResult = GetDefaultResult(buttons, defaultButton);
