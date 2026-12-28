@@ -39,10 +39,21 @@ if ($legacyDpiSettings.Count -ne 0) {
 }
 
 [xml]$manifest = [IO.File]::ReadAllText($manifestPath)
-$manifestDpiNodes = @($manifest.SelectNodes(
-    '//*[local-name()="dpiAware" or local-name()="dpiAwareness"]'))
-if ($manifestDpiNodes.Count -ne 0) {
-    throw 'The application manifest must not override the .NET Framework DPI configuration.'
+$namespaces = [System.Xml.XmlNamespaceManager]::new($manifest.NameTable)
+$namespaces.AddNamespace('asm', 'urn:schemas-microsoft-com:asm.v1')
+$namespaces.AddNamespace('app', 'urn:schemas-microsoft-com:asm.v3')
+$namespaces.AddNamespace('dpi2005', 'http://schemas.microsoft.com/SMI/2005/WindowsSettings')
+$namespaces.AddNamespace('dpi2016', 'http://schemas.microsoft.com/SMI/2016/WindowsSettings')
+$windowsSettings = $manifest.SelectSingleNode('/asm:assembly/app:application/app:windowsSettings', $namespaces)
+if ($null -eq $windowsSettings) {
+    throw 'The native UI launcher manifest must declare Windows settings.'
+}
+
+$legacyManifestDpi = @($windowsSettings.SelectNodes('dpi2005:dpiAware', $namespaces))
+$modernManifestDpi = @($windowsSettings.SelectNodes('dpi2016:dpiAwareness', $namespaces))
+if ($legacyManifestDpi.Count -ne 1 -or $legacyManifestDpi[0].InnerText -cne 'true/pm' -or
+    $modernManifestDpi.Count -ne 1 -or $modernManifestDpi[0].InnerText -cne 'PerMonitorV2, PerMonitor') {
+    throw 'The native UI launcher manifest must enable PerMonitorV2 with per-monitor fallbacks.'
 }
 
 $windows10Compatibility = $manifest.SelectSingleNode(
