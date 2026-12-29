@@ -25,6 +25,8 @@
         </Page>
         <Page Name="Install">
             <Hypertext Name="EulaHyperlink" X="11" Y="121" Width="-11" Height="51" TabStop="yes" FontId="3" HideWhenDisabled="yes">#(loc.InstallLicenseLinkText)</Hypertext>
+            <Label Name="MirroredWslNotice" X="11" Y="175" Width="-11" Height="60" FontId="3" DisablePrefix="yes"
+                   VisibleCondition="ProxiFyreFseAdapterUp AND NOT (WindowsPacketFilterServiceImagePath AND WindowsPacketFilterDriverVersion &gt;= v3.6.1.0 AND WindowsPacketFilterDriverVersion &lt; v4.0.0.0)">Installing Windows Packet Filter may interrupt mirrored WSL networking. Save work, quit Docker Desktop and run wsl --shutdown before installing. This stops all WSL distributions.</Label>
             <Checkbox Name="EulaAcceptCheckbox" X="-11" Y="-41" Width="260" Height="17" TabStop="yes" FontId="3" HideWhenDisabled="yes">#(loc.InstallAcceptCheckbox)</Checkbox>
             <Button Name="InstallUpdateButton" X="11" Y="-11" Width="200" Height="23" TabStop="yes" FontId="0" EnableCondition="WixStdBAUpdateAvailable" HideWhenDisabled="yes">#(loc.UpdateButton)</Button>
             <Button Name="OptionsButton" X="-171" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0" VisibleCondition="NOT WixStdBASuppressOptionsUI">

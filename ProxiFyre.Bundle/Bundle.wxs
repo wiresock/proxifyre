@@ -90,6 +90,8 @@
       <?error Unsupported ProductArchitecture for the native setup condition. ?>
     <?endif?>
 
+    <Variable Name="ProxiFyreFseAdapterUp" Type="numeric" Value="0" />
+
     <!--
       Search the native System32 path even from the x86 bundle. The driver API
       encoding used by this repository is compatible from 3.6.1 through the

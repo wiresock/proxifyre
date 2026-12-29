@@ -8,6 +8,7 @@
 #include <cwchar>
 #include <new>
 
+#include "MirroredNetworking.h"
 #include "dutil.h"
 #include "dictutil.h"
 #include "BootstrapperApplicationBase.h"
@@ -548,6 +549,14 @@ extern "C" HRESULT WINAPI BAFunctionsCreate(
         functions->Release();
         BalUninitialize();
         return created;
+    }
+
+    if (arguments->pCommand->display == BOOTSTRAPPER_DISPLAY_FULL &&
+        arguments->pCommand->action == BOOTSTRAPPER_ACTION_INSTALL &&
+        ProxiFyre::Setup::HasActiveFseAdapter())
+    {
+        if (FAILED(arguments->pEngine->SetVariableNumeric(L"ProxiFyreFseAdapterUp", 1)))
+            BalLog(BOOTSTRAPPER_LOG_LEVEL_STANDARD, "Could not enable the mirrored WSL notice.");
     }
 
     results->pfnBAFunctionsProc = BalBaseBAFunctionsProc;
