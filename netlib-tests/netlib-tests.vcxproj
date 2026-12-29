@@ -91,6 +91,7 @@
     <ClInclude Include="test_support.h" />
     <ClInclude Include="allocation_fault.h" />
     <ClInclude Include="..\ProxiFyreUILauncher\SecurityPolicy.h" />
+    <ClInclude Include="..\ProxiFyreSetupBootstrapper\MirroredNetworking.h" />
     <ClInclude Include="..\netlib\test\iphelper\fake_ownership_source.h" />
     <ClInclude Include="..\netlib\test\iphelper\os_tables.h" />
     <ClInclude Include="..\netlib\test\iphelper\process_lookup_cases.h" />
@@ -104,6 +105,7 @@
     <ClCompile Include="helper_lifecycle_test.cpp" />
     <ClCompile Include="helper_process_test.cpp" />
     <ClCompile Include="launcher_security_policy_test.cpp" />
+    <ClCompile Include="mirrored_networking_test.cpp" />
     <ClCompile Include="..\netlib\test\iphelper\os_tables_test.cpp" />
     <ClCompile Include="..\netlib\test\iphelper\owner_memo_lookup_test.cpp" />
     <ClCompile Include="..\netlib\test\iphelper\owner_memo_test.cpp" />

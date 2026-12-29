@@ -507,6 +507,14 @@ try {
             'NOT (WindowsPacketFilterServiceImagePath AND WindowsPacketFilterDriverVersion >= v3.6.1.0 AND WindowsPacketFilterDriverVersion < v4.0.0.0)') {
         throw 'The WPF package lifecycle or compatibility condition changed unexpectedly.'
     }
+    $wslNotice = $themeWindow.SelectSingleNode(
+        "thm:Page[@Name='Install']/thm:Label[@Name='MirroredWslNotice']", $themeNamespace)
+    if ($null -eq $wslNotice -or
+        $wslNotice.GetAttribute('VisibleCondition') -cne
+            ('ProxiFyreFseAdapterUp AND ' + $wpfPackage.GetAttribute('InstallCondition')) -or
+        $wslNotice.InnerText -notmatch 'wsl --shutdown') {
+        throw 'The mirrored WSL notice must follow the Windows Packet Filter prerequisite condition.'
+    }
     if ($proxifyrePayload.GetAttribute('Packaging') -cne 'embedded' -or
         $proxifyrePackage.GetAttribute('Version') -cne $Version -or
         $proxifyrePackage.GetAttribute('Permanent') -cne 'no' -or

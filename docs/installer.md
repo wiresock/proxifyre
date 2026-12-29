@@ -176,6 +176,20 @@ ProxiFyre requires the `NDISRD` service and a compatible Windows Packet Filter 3
 
 An installed-but-stopped `NDISRD` service is valid. The MSI records it as a service dependency, allowing the Service Control Manager to start it when `ProxiFyreService` is started.
 
+### WSL 2 mirrored networking
+
+Installing a network filter can interrupt connectivity. If Windows Packet Filter is needed and an active `vEthernet (FSE HostVnic)` or `vSwitch (FSE Switch)` is visible, interactive setup shows a notice on the Install page. The host vNIC may be absent from the interface table even when the switch is visible. These names are only a hint: renamed adapters can be missed and an FSE switch does not prove WSL is running. The notice does not change package selection, launch WSL or stop workloads.
+
+Before installing, save work in all distributions, stop containers and quit Docker Desktop and other WSL clients. From Windows, [`wsl --shutdown`](https://learn.microsoft.com/windows/wsl/basic-commands#shutdown) stops **all** distributions and the WSL 2 VM. Start WSL again after setup.
+
+If Windows still works but mirrored WSL loses both outbound access and connections to Windows:
+
+1. After saving work and quitting WSL clients as above, run `wsl --shutdown` again. Start a distribution, allow time for the interfaces to initialize and check `wslinfo --networking-mode` if available. Test a known Windows listener on `127.0.0.1` and an independent outbound connection. DNS alone is not a connectivity test.
+2. If that fails, try restarting Windows before considering host network maintenance. Keep the mirrored configuration; reinstalling ProxiFyre is not a network reset.
+3. In [one reported case](https://github.com/microsoft/WSL/issues/42078#issuecomment-8173214089), ordinary WSL restarts were insufficient. With Docker and WSL stopped and no running VMs or attached endpoints, an administrator removed only the individually verified idle, temporary FSE mirrored networks. WSL recreated them at the next start. This recovered both directions of localhost and outbound HTTPS with the filter still enabled. It does **not** establish the cause.
+
+That last operation affects the whole host and can leave a partial reset. Do not bulk-delete HNS networks, remove endpoints, or change Docker, NAT, ICS or custom networks. If ownership or idle state is uncertain, collect diagnostics for [WSL support](https://github.com/microsoft/WSL/issues/42078) instead. Setup performs no recovery operations.
+
 ### Burn acquisition and verification
 
 The bootstrapper is built against the official Windows Packet Filter **3.6.2.1** MSI assets published in the upstream [`v3.6.2` release](https://github.com/wiresock/ndisapi/releases/tag/v3.6.2):
@@ -289,6 +303,7 @@ Coverage labels used below:
 
 | Scenario | Expected result | Coverage |
 | --- | --- | --- |
+| Interactive setup with an active FSE adapter | A mirrored WSL notice appears before Install only when the Windows Packet Filter prerequisite condition is true. It does not appear in passive or quiet mode. | Native adapter tests and packaged theme condition check; visibility and layout are manual. |
 | Setup on Windows 7 RTM | Setup exits immediately with an actionable Windows 7 SP1/update message and acquires nothing. | Manual on a disposable VM; the compiled WixStdBA condition is automated/static. |
 | Clean online setup on fully updated Windows 7 SP1 with TLS 1.2 initially disabled in Internet Options | Setup enables TLS 1.2 and preserves the normal HTTPS retry budget. Only exhausted VC CDN `12029` retries get one final HTTP attempt of the same content-addressed Microsoft URL, followed by exact SHA-512 verification; WPF remains HTTPS, and setup restores `SecureProtocols` byte-for-byte (including absence) after caching or cancellation. | Manual on a disposable Windows 7 SP1 VM; source-override scoping, error/retry gate, embedded digest, CPU architecture, exports, and static-runtime dependencies of the helper are automated/static. |
 | Online setup with WinINet LAN flags malformed as zero, no proxy/PAC/WPAD intent, and prerequisites missing | The engine extension applies DIRECT only inside the Burn process; both pinned payloads download through their platform-specific transports and verify, while a separate process and HKCU/HKLM Internet settings remain byte-for-byte unchanged. | Manual fault-injection VM test; extension embedding, exact validated DLL hash, CPU architecture, exports, system-only dependencies, and separate source safety guards are automated/static. |
