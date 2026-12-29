@@ -145,6 +145,8 @@ if (-not (Test-Path -LiteralPath $launcherPath -PathType Leaf)) {
 $launcherText = [Text.Encoding]::Unicode.GetString(
     [IO.File]::ReadAllBytes($launcherPath))
 foreach ($label in @(
+    'could not verify that the path below is protected',
+    'Get-LocalUser -SID ',
     'Rejected path:',
     'Trustee SID:',
     'ACE mask:',

@@ -683,6 +683,17 @@ namespace
 
     void ShowPayloadVerificationFailure(const std::wstring& details)
     {
+        if (!details.empty())
+        {
+            std::wstring message =
+                L"ProxiFyre UI could not verify that the path below is protected.\r\n"
+                L"Ask an administrator to review its owner and permissions. Reinstalling "
+                L"does not repair permissions on a drive root or other parent directory."
+                L"\r\n\r\nVerification details:\r\n";
+            message += details;
+            ShowFailure(message.c_str());
+            return;
+        }
 #ifdef _DEBUG
         std::wstring message =
             L"The ProxiFyre UI payload is incomplete, contains an unexpected executable module, or failed its fixed integrity checks.";
@@ -690,11 +701,6 @@ namespace
         std::wstring message =
             L"The ProxiFyre UI payload is incomplete, contains an unexpected executable module, failed its fixed integrity checks, or is not in a protected per-machine directory. Install it with the official setup. A Release ZIP must be placed in an administrator-protected fixed-volume directory before the elevated GUI can run.";
 #endif
-        if (!details.empty())
-        {
-            message += L"\r\n\r\nVerification details:\r\n";
-            message += details;
-        }
         ShowFailure(message.c_str());
     }
 
