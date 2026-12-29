@@ -263,6 +263,19 @@ namespace
         EXPECT_TRUE(contains(payload.reason, L"FILE_WRITE_DATA/FILE_ADD_FILE")) << payload.reason;
     }
 
+    TEST(LauncherSecurityPolicyTest, AccountAceOnAncestorOffersLocalLookupWithoutChangingRights)
+    {
+        const auto result = evaluate(L"O:SYD:P(A;;FA;;;S-1-5-21-1-2-3-1002)",
+            kAncestorDangerousRights, false);
+        ASSERT_FALSE(result.accepted);
+        EXPECT_TRUE(contains(result.reason, L"Trustee SID: S-1-5-21-1-2-3-1002")) << result.reason;
+        EXPECT_TRUE(contains(result.reason, L"ACE mask: 0x001F01FF")) << result.reason;
+        EXPECT_TRUE(contains(result.reason, L"Prohibited rights: 0x000D0040")) << result.reason;
+        EXPECT_TRUE(contains(result.reason, L"ACE origin: explicit")) << result.reason;
+        EXPECT_TRUE(contains(result.reason, L"Get-LocalUser -SID S-1-5-21-1-2-3-1002")) << result.reason;
+        EXPECT_TRUE(contains(result.reason, L"Get-LocalGroup")) << result.reason;
+    }
+
     TEST(LauncherSecurityPolicyTest, InheritedModifyEntryIsRejectedWithItsOrigin)
     {
         const auto result = evaluate(L"O:BAD:AI(A;ID;FA;;;SY)(A;ID;0x1301bf;;;AU)",
@@ -270,6 +283,7 @@ namespace
         EXPECT_FALSE(result.accepted);
         EXPECT_TRUE(contains(result.reason, L"Prohibited rights: 0x00010000 (DELETE)"))
             << result.reason;
+        EXPECT_FALSE(contains(result.reason, L"Get-LocalUser")) << result.reason;
         EXPECT_TRUE(contains(result.reason, L"ACE origin: inherited")) << result.reason;
         EXPECT_FALSE(contains(result.reason, L"inherit-only")) << result.reason;
     }

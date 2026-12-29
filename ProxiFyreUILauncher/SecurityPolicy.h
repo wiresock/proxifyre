@@ -335,9 +335,10 @@ namespace ProxiFyre::Launcher
                     !IsTrustedMachineIdentity(identity))
                 {
                     protectedSecurity = false;
+                    const std::wstring trustee = FormatSid(identity);
                     failureReason = RejectedPathPrefix(path) +
                         L"an untrusted allow ACE grants prohibited mutation access.\r\n"
-                        L"Trustee SID: " + FormatSid(identity) +
+                        L"Trustee SID: " + trustee +
                         L"\r\nACE mask: " + FormatAccessMask(mask) +
                         L"\r\nProhibited rights: " +
                         FormatAccessMask(mask & dangerousRights) +
@@ -348,6 +349,13 @@ namespace ProxiFyre::Launcher
                         ((header->AceFlags & INHERIT_ONLY_ACE) != 0
                             ? std::wstring(L", inherit-only (applies to new files and subdirectories)")
                             : std::wstring());
+                    if (trustee.rfind(L"S-1-5-21-", 0) == 0 && *GetSidSubAuthorityCount(identity) == 5)
+                    {
+                        failureReason +=
+                            L"\r\n\r\nTo check for a local user in Windows PowerShell:\r\n"
+                            L"Get-LocalUser -SID " + trustee +
+                            L"\r\nFor a local group, use Get-LocalGroup with the same SID.";
+                    }
                     break;
                 }
             }
